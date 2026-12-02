@@ -204,7 +204,16 @@ public sealed class NativeShimTests
         var p = m.Normalize(ParamValues.Of(codec == "lzma" ? [("dict", 4L << 20), ("fb", 32L)] : [("level", 3L)]));
         var input = EncoderVectorTests.Input("text-2m");
         var seen = new List<long>();
-        m.Encode(input, p, new CodecContext { MaxThreads = threads, Progress = seen.Add });
+        NativeEncode.TestAllowHelperThread = threads == 2;   // the library's two-thread mode (unused by Osmium)
+        try
+        {
+            m.Encode(input, p, new CodecContext { MaxThreads = threads, Progress = seen.Add });
+            Assert.Equal((uint)threads, NativeEncode.LastStats.ThreadsUsed);
+        }
+        finally
+        {
+            NativeEncode.TestAllowHelperThread = false;
+        }
         Assert.True(seen.Count >= 2, $"only {seen.Count} progress calls");
         for (int i = 1; i < seen.Count; i++) Assert.True(seen[i] >= seen[i - 1], "progress went backwards");
         Assert.Equal(input.Length, seen[^1]);
@@ -225,6 +234,7 @@ public sealed class NativeShimTests
         // This tests cancellation, not the memory estimate (zstd 22 at window 27 needs about 706 MiB, more than its
         // estimate allows: see NativeMemoryTests).
         NativeEncode.TestMemCap = 2UL << 30;
+        NativeEncode.TestAllowHelperThread = threads == 2;   // the library's two-thread mode (unused by Osmium)
         using var cts = new CancellationTokenSource();
         var sw = new Stopwatch();
         int calls = 0;
@@ -240,10 +250,12 @@ public sealed class NativeShimTests
         try
         {
             Assert.ThrowsAny<OperationCanceledException>(() => m.Encode(input, p, ctx));
+            Assert.Equal((uint)threads, NativeEncode.LastStats.ThreadsUsed);
         }
         finally
         {
             NativeEncode.TestMemCap = null;
+            NativeEncode.TestAllowHelperThread = false;
         }
         sw.Stop();
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"the encoder took {sw.Elapsed.TotalMilliseconds:F0} ms to stop");
@@ -314,11 +326,12 @@ public sealed class NativeShimTests
         var m = (MethodBase)MethodRegistry.Default.Get("lzma");
         var p = m.Normalize(ParamValues.Of(("dict", 4L << 20), ("fb", 64L)));
         var input = EncoderVectorTests.Input("mixed-2m");
-        var reference = m.Encode(input, p, new CodecContext { MaxThreads = 2 });
-        Assert.Equal(2u, NativeEncode.LastStats.ThreadsUsed);
-        NativeEncode.TestLzmaFlags = Osn.LzmaFlagTestThreadError;
+        NativeEncode.TestAllowHelperThread = true;   // the library's two-thread mode (unused by Osmium)
         try
         {
+            var reference = m.Encode(input, p, new CodecContext { MaxThreads = 2 });
+            Assert.Equal(2u, NativeEncode.LastStats.ThreadsUsed);
+            NativeEncode.TestLzmaFlags = Osn.LzmaFlagTestThreadError;
             var output = m.Encode(input, p, new CodecContext { MaxThreads = 2 });
             Assert.Equal(1u, NativeEncode.LastStats.ThreadRetries);
             Assert.Equal(1u, NativeEncode.LastStats.ThreadsUsed);
@@ -327,6 +340,7 @@ public sealed class NativeShimTests
         finally
         {
             NativeEncode.TestLzmaFlags = 0;
+            NativeEncode.TestAllowHelperThread = false;
         }
     }
 

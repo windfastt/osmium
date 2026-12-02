@@ -60,7 +60,15 @@ public sealed class NativeMemoryTests
         var input = VectorInputs.Large(len, 21);
         using var cts = new CancellationTokenSource();
         var ctx = new CodecContext { Token = cts.Token, MaxThreads = threads, Progress = _ => cts.Cancel() };
-        Assert.ThrowsAny<OperationCanceledException>(() => m.Encode(input, p, ctx));
+        NativeEncode.TestAllowHelperThread = threads == 2;   // the library's two-thread mode (unused by Osmium)
+        try
+        {
+            Assert.ThrowsAny<OperationCanceledException>(() => m.Encode(input, p, ctx));
+        }
+        finally
+        {
+            NativeEncode.TestAllowHelperThread = false;
+        }
         var stats = NativeEncode.LastStats;
         ulong bound = NativeBounds.Lzma(len);
         long estimate = m.EncodeMemory(p, len);

@@ -126,8 +126,11 @@ block* is on (the default). With it off, an encoder fault would go unnoticed, as
 - Zstandard reads the input in place (`ZSTD_c_stableInBuffer`, one context per call, never reused or reset) and gets
   it in whole blocks, with one final call that adds nothing; so its output does not depend on how the input is fed,
   and no window-sized copy of the input is allocated.
-- LZMA may run its match finder on a helper thread (only for a block of at least 1 MiB, when the caller allows two
-  threads and no other native LZMA encode has the helper); the bytes are the same with one or two threads.
+- LZMA encodes with one thread. The library can run the match finder on a helper thread, but for some inputs (40 MiB
+  of mixed data at a 32 MiB dictionary) the LZMA SDK then writes other bytes, deterministic but not those of one
+  thread; so Osmium never uses it, and a block's bytes never depend on what else runs at the time. The two-thread mode
+  stays tested (the self-test, the thread sanitizer, the leftover-thread test) in case a later generation uses it
+  for every block alike.
 - The self-test runs under the thread sanitizer (parallel encodes with the helper thread) and under the address and
   undefined-behaviour sanitizers. Known upstream idioms are excused, each for the LZMA SDK's files only and each
   explained where it is set: the helper thread's stop flag (`tests/tsan.supp`), and unaligned loads and shifts of
@@ -142,8 +145,9 @@ An encoder generation is a fixed set of encoder implementations and settings wit
 
 The two generations write different bytes for the same block (native LZMA blocks are usually slightly smaller;
 native Zstandard frames record the content size, 3 bytes more), and both decode to the same data with any
-decoder. Within a generation the output never changes, on any platform: the same vectors must pass on Linux x64,
-Windows x64 and Windows ARM64, at one and two LZMA threads, and for every Zstandard chunk size.
+decoder. Within a generation the output never changes, on any platform: the same vectors (small and large) and the
+same 2,000-case sweep per codec must pass on Linux x64, Windows x64 and Windows ARM64, for every Zstandard chunk
+size.
 
 **Rule: every change to a setting of the interface layer bumps both the generation id and the ABI number in
 `generation.txt`** (the match finder cycles `mc`, `contentSizeFlag`, the chunk size if it ever affected output, the

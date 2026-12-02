@@ -159,13 +159,23 @@ public sealed class EncoderVectorTests
         {
             var (m, p) = Prepare(c);
             var input = Input(c.Input);
-            var one = m.Encode(input, p, new CodecContext { MaxThreads = 1 });
-            Assert.Equal(1u, NativeEncode.LastStats.ThreadsUsed);
+            var one = m.Encode(input, p, new CodecContext { MaxThreads = 2 });
+            Assert.Equal(1u, NativeEncode.LastStats.ThreadsUsed);   // Osmium never uses the helper thread
             if (c.Codec == "lzma")
             {
-                var two = m.Encode(input, p, new CodecContext { MaxThreads = 2 });
-                Assert.Equal(input.Length >= 1 << 20 ? 2u : 1u, NativeEncode.LastStats.ThreadsUsed);
-                Assert.True(one.AsSpan().SequenceEqual(two), $"{c.Id}: one and two threads wrote different bytes");
+                // The library's two-thread mode, which Osmium does not use, writes the same bytes on these inputs
+                // (not on every larger one; see NativeEncode.TestAllowHelperThread).
+                NativeEncode.TestAllowHelperThread = true;
+                try
+                {
+                    var two = m.Encode(input, p, new CodecContext { MaxThreads = 2 });
+                    Assert.Equal(input.Length >= 1 << 20 ? 2u : 1u, NativeEncode.LastStats.ThreadsUsed);
+                    Assert.True(one.AsSpan().SequenceEqual(two), $"{c.Id}: one and two threads wrote different bytes");
+                }
+                finally
+                {
+                    NativeEncode.TestAllowHelperThread = false;
+                }
             }
             CheckDecodes(c, m, p, input, one);
             lines.Add(Line(c, input, one, p, m));

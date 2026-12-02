@@ -154,6 +154,8 @@ public static partial class Program
 
     private static int Threads()
     {
+        // Osmium never uses the helper thread; the library's two-thread mode is what this checks for leftover threads.
+        NativeEncode.TestAllowHelperThread = true;
         var reg = MethodRegistry.Default;
         var spec = PipelineSpec.Parse("lzma(dict=16M,fb=32)", reg);
         var codec = (MethodBase)spec.Codec.Method;

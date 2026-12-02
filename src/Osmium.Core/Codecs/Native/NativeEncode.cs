@@ -27,6 +27,11 @@ internal static unsafe class NativeEncode
 
     /// <summary>Tests only: flags added to the next LZMA calls on this thread (OSN_LZMA_FLAG_TEST_*).</summary>
     [ThreadStatic] internal static uint TestLzmaFlags;
+    /// <summary>Tests only: lets this thread's LZMA encodes use the match finder's helper thread under the policy
+    /// below. Off in Osmium: for some inputs (40 MiB of mixed data at a 32 MiB dictionary) the helper thread makes the
+    /// LZMA SDK write other bytes, deterministic but not those of one thread, so using it would make a block's bytes
+    /// depend on what else ran at the time. native-1 encodes LZMA with one thread.</summary>
+    [ThreadStatic] internal static bool TestAllowHelperThread;
     /// <summary>Tests only: replaces the memory cap of the next calls on this thread.</summary>
     [ThreadStatic] internal static ulong? TestMemCap;
     /// <summary>The statistics of the last native encode on this thread (tests and measurements).</summary>
@@ -81,9 +86,11 @@ internal static unsafe class NativeEncode
         var output = GC.AllocateUninitializedArray<byte>(NativeBounds.ArrayLength(bound));
         ulong memCap = TestMemCap ?? MemCap(encodeMemory, bound);
 
-        // The helper thread only for a block of at least 1 MiB, when the caller allows two threads and no other
-        // native LZMA encode in the process has it (claimed with one compare-exchange, released in finally).
-        bool helper = ctx.MaxThreads >= 2 && n >= HelperThreadMinimum && Interlocked.CompareExchange(ref s_helperInUse, 1, 0) == 0;
+        // The helper thread (tests only, see TestAllowHelperThread) for a block of at least 1 MiB, when the caller
+        // allows two threads and no other native LZMA encode in the process has it (claimed with one compare-exchange,
+        // released in finally).
+        bool helper = TestAllowHelperThread && ctx.MaxThreads >= 2 && n >= HelperThreadMinimum
+            && Interlocked.CompareExchange(ref s_helperInUse, 1, 0) == 0;
         try
         {
             var p = new OsnLzmaParams
