@@ -36,6 +36,9 @@ internal sealed record LoaderOptions
     public required int ExpectedAbi { get; init; }
     public required string ExpectedGeneration { get; init; }
     public required string ExpectedVersions { get; init; }
+    /// <summary>Tests only: called with the path while the file is held, after the hash matched and before it is
+    /// loaded (to check that nobody can replace or delete it then).</summary>
+    public Action<string>? WhileHeld { get; init; }
 }
 
 internal readonly record struct LoadResult(NativeStatus Status, string Message, NativeApi? Api, string? Path);
@@ -60,7 +63,11 @@ internal static class NativeLibraryLoader
     /// <summary>True when this process runs from a single-file bundle (or from its extraction folder).</summary>
     public static bool IsSingleFile()
     {
+        // An empty Location is exactly how a bundled assembly is recognised (the single-file analyzer's IL3000
+        // warns about relying on it as a path, which this does not).
+#pragma warning disable IL3000
         if (string.IsNullOrEmpty(typeof(NativeLibraryLoader).Assembly.Location)) return true;
+#pragma warning restore IL3000
         // A bundle that extracts its assemblies runs them from a temporary folder: the program itself is elsewhere.
         // (A program started through the dotnet host, as tests and "dotnet x.dll" are, is never a bundle.)
         string? process = Environment.ProcessPath;
@@ -131,6 +138,7 @@ internal static class NativeLibraryLoader
             if (!string.Equals(actual, o.ExpectedSha256, StringComparison.Ordinal))
                 return new(NativeStatus.Mismatch,
                     $"{Path.GetFileName(path)} has SHA-256 {actual}; this build of Osmium expects {o.ExpectedSha256}", null, path);
+            o.WhileHeld?.Invoke(path);
 
             nint handle;
             if (o.Windows)
