@@ -102,6 +102,10 @@ if ($Fuzz) {
     if (Test-Path $fuzzOut) { Remove-Item -Recurse -Force $fuzzOut }
     New-Item -ItemType Directory -Force (Join-Path $fuzzOut 'findings') | Out-Null
     Invoke-Checked 'seeds' { & $python -I (Join-Path $root 'native/fuzz/make_seeds.py') (Join-Path $fuzzOut 'seeds') }
+    # The AddressSanitizer runtime DLL the harnesses load (dynamic C runtime), beside them.
+    $asanDll = Join-Path $env:VCToolsInstallDir 'bin\Hostx64\x64\clang_rt.asan_dynamic-x86_64.dll'
+    if (-not (Test-Path $asanDll)) { throw "the AddressSanitizer runtime is not at $asanDll" }
+    Copy-Item $asanDll $fuzzOut
     foreach ($h in $harnesses) {
         Copy-Item (Join-Path $build "$h.exe") $fuzzOut
         if ($FuzzSeconds -le 0) { continue }
