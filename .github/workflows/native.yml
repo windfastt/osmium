@@ -252,10 +252,99 @@ jobs:
           $t = 'artifacts/native-test/win-arm64/osn_selftest.exe'
           & $t; if ($LASTEXITCODE) { throw 'self-test failed' }
           & $t --parallel 4 --repeat 20 --only-parallel; if ($LASTEXITCODE) { throw 'parallel repetitions differ' }
-      - name: Independent decoders on Linux (xz, 7-Zip, zstd)
+      - name: Independent decoders on Linux (xz, 7-Zip, zstd; CrossDecodeTests requires them in CI)
         if: matrix.target == 'linux-x64'
         run: |
           xz --version | head -1; 7z | head -2; zstd --version
+
+  # The vectors at the sizes Osmium ships (LargeVectorTests) and the 2,000-case sweep per codec (SweepTests), on all
+  # three platforms. Both are part of the merge gate.
+  large-vectors:
+    name: Large vectors ${{ matrix.target }}
+    needs: build
+    if: inputs.mode != 'build'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: windows-2025, target: win-x64 }
+          - { os: windows-11-arm, target: win-arm64 }
+    steps:
+      - uses: actions/checkout@v5
+      - id: dotnet
+        uses: actions/setup-dotnet@v5
+        continue-on-error: true
+        with:
+          global-json-file: global.json
+      - if: steps.dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: artifacts/native/${{ matrix.target }}
+      - run: dotnet build Osmium.sln -c Release
+      - name: managed-1 and native-1 large vectors
+        env:
+          OSMIUM_ENCODERS: native
+        run: dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.LargeVectorTests --explicit only
+
+  sweep:
+    name: Sweep ${{ matrix.target }}
+    needs: build
+    if: inputs.mode != 'build'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: linux-x64 }
+          - { os: windows-2025, target: win-x64 }
+          - { os: windows-11-arm, target: win-arm64 }
+    steps:
+      - uses: actions/checkout@v5
+      - id: dotnet
+        uses: actions/setup-dotnet@v5
+        continue-on-error: true
+        with:
+          global-json-file: global.json
+      - if: steps.dotnet.outcome == 'failure'
+        uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - uses: actions/download-artifact@v7
+        with:
+          name: native-${{ matrix.target }}
+          path: artifacts/native/${{ matrix.target }}
+      - run: dotnet build Osmium.sln -c Release
+      - name: 2,000 cases per codec
+        env:
+          OSMIUM_ENCODERS: native
+          OSMIUM_SWEEP_OUT: artifacts/native-sweep/${{ matrix.target }}.txt
+        run: dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.SweepTests --explicit only
+      - uses: actions/upload-artifact@v6
+        with:
+          name: native-sweep-${{ matrix.target }}
+          path: artifacts/native-sweep/
+          if-no-files-found: error
+
+  sweep-compare:
+    name: Sweep identical on all platforms
+    needs: sweep
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: native-sweep-*
+          path: sweep
+          merge-multiple: true
+      - run: python3 -I native/sweep/compare.py sweep/linux-x64.txt sweep/win-x64.txt sweep/win-arm64.txt
 
   sanitizers:
     name: Sanitizers (${{ matrix.sanitize }})

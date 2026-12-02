@@ -123,6 +123,15 @@ public static class VectorInputs
         return b;
     }
 
+    /// <summary>A 4 KiB piece of <see cref="Text"/> repeated: large and highly compressible.</summary>
+    public static byte[] Repeated(int n, ulong seed)
+    {
+        var piece = Text(4096, seed);
+        var b = new byte[n];
+        for (int i = 0; i < n; i += piece.Length) Array.Copy(piece, 0, b, i, Math.Min(piece.Length, n - i));
+        return b;
+    }
+
     /// <summary>Large inputs for the large vectors and the memory tests, generated in memory: <paramref name="n"/>
     /// bytes of <see cref="Mixed"/> pieces with far repeats (every 8 MiB repeats a piece from much earlier, so long
     /// windows and long-distance matching have something to find).</summary>
