@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Osmium.Core.Crypto;
+using Osmium.Desktop.Serialization;
 
 namespace Osmium.Desktop.Settings;
 
@@ -293,20 +295,16 @@ public sealed class OsmiumSettings
     /// <summary>Unknown properties from newer versions survive a round-trip.</summary>
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
-    public OsmiumSettings Clone() => JsonSerializer.Deserialize<OsmiumSettings>(JsonSerializer.Serialize(this, SettingsStore.Json), SettingsStore.Json)!;
+    public OsmiumSettings Clone() => JsonSerializer.Deserialize(JsonSerializer.Serialize(this, SettingsStore.Info), SettingsStore.Info)!;
 }
 
 /// <summary>Atomic JSON persistence with corrupt-file recovery.</summary>
 public sealed class SettingsStore(string path)
 {
-    internal static readonly JsonSerializerOptions Json = new()
-    {
-        WriteIndented = true,
-        Converters = { new JsonStringEnumConverter() },
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-    };
+    /// <summary>The options settings.json is read and written with (see <see cref="DesktopSettingsJson"/>).</summary>
+    internal static readonly JsonSerializerOptions Json = DesktopSettingsJson.Default.Options;
+
+    internal static JsonTypeInfo<OsmiumSettings> Info => DesktopSettingsJson.Default.OsmiumSettings;
 
     public string Path => path;
     public string? LastError { get; private set; }
@@ -316,7 +314,7 @@ public sealed class SettingsStore(string path)
         if (!File.Exists(path)) return new OsmiumSettings();
         try
         {
-            return JsonSerializer.Deserialize<OsmiumSettings>(File.ReadAllText(path), Json) ?? new OsmiumSettings();
+            return JsonSerializer.Deserialize(File.ReadAllText(path), Info) ?? new OsmiumSettings();
         }
         catch (Exception e) when (e is JsonException or IOException or NotSupportedException)
         {
@@ -330,7 +328,7 @@ public sealed class SettingsStore(string path)
     {
         Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
         var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(s, Json));
+        File.WriteAllText(tmp, JsonSerializer.Serialize(s, Info));
         File.Move(tmp, path, overwrite: true);
     }
 }
