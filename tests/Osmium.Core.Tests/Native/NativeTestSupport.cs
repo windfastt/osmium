@@ -35,6 +35,11 @@ internal static class NativeTestSupport
 
     public static string LibraryFileName => NativeLibraryLoader.FileName(RuntimeInformation.ProcessArchitecture, OperatingSystem.IsWindows());
 
+    /// <summary>True when this build of Osmium knows the SHA-256 of a native library for this process (it was built
+    /// with the library in artifacts/native/), false for a build without one. The probe is built in the same
+    /// solution build, so the same holds for it.</summary>
+    public static bool BuildPinsLibrary => NativeLibraryLoader.Defaults().ExpectedSha256 != null;
+
     /// <summary>The test-only marker library built by native/build.sh --tests (or build.ps1 -Tests), or null.</summary>
     public static string? MarkerLibrary()
     {

@@ -90,7 +90,8 @@ public sealed class NativeProcessTests
         var r = Run(exe, ["encode"], Env(("OSMIUM_ENCODERS", "native")));
         Assert.StartsWith("error: The native encoders are required but cannot be used", r["lzma"]);
         Assert.StartsWith("error: The native encoders are required", r["zstd"]);
-        Assert.Contains("not in the program folder", r["lzma"]);
+        // A build with the library pins its hash and finds no file; a build without it never looks.
+        Assert.Contains(NativeTestSupport.BuildPinsLibrary ? "not in the program folder" : "made without the native library", r["lzma"]);
     }
 
     [Fact]
@@ -200,17 +201,40 @@ public sealed class NativeProcessTests
         Assert.StartsWith("ok", real["lzma"]);
     }
 
+    /// <summary>A program folder with non-ASCII names, as long as the system lets a program start from. Windows
+    /// starts no program whose path, or whose working folder, is longer than MAX_PATH (260 characters with the
+    /// terminating zero), long paths enabled or not, so Osmium never runs from a longer folder there: the folder is
+    /// made as long as every file of the program allows, and a library in a longer folder is covered in this process
+    /// (NativeLoaderTests.ALibraryInAFolderLongerThanMaxPathIsOpenedAndChecked). On Linux the folder is longer than
+    /// 260 characters.</summary>
     [Fact]
     public void ALongAndNonAsciiProgramFolderWorks()
     {
         RequireLibrary();
         using var t = new NativeTestSupport.TempFolder();
         string folder = t.Path;
-        foreach (var part in new[] { "Programme é ü ß", "日本語のフォルダ", "Ωmega Σ", new string('x', 60), new string('y', 60), new string('z', 60) })
+        foreach (var part in new[] { "Programme é ü ß", "日本語のフォルダ", "Ωmega Σ" })
             folder = Path.Combine(folder, part);
-        Assert.True(folder.Length > 260, $"only {folder.Length} characters");
+        if (OperatingSystem.IsWindows())
+        {
+            // Room for one more folder name such that every file of the program stays at 259 characters or fewer.
+            int longest = Directory.GetFiles(LoadProbe.BinDirectory()).Max(f => Path.GetFileName(f).Length);
+            int room = 259 - folder.Length - 1 - longest - 1;
+            if (room < 1) Assert.Skip($"the temporary folder {t.Path} leaves no room under MAX_PATH");
+            folder = Path.Combine(folder, new string('x', Math.Min(room, 200)));
+            Assert.True(Path.Combine(folder, LoadProbe.ExeName).Length < 260);
+        }
+        else
+        {
+            foreach (var part in new[] { new string('x', 60), new string('y', 60), new string('z', 60) })
+                folder = Path.Combine(folder, part);
+            Assert.True(folder.Length > 260, $"only {folder.Length} characters");
+        }
         var exe = LoadProbe.CopyTo(folder, library: true);
-        var r = Run(exe, ["load", folder]);
+        var s = Run(exe, ["status"], cwd: t.Path);
+        Assert.Equal("Active", s["status"]);
+        Assert.Equal(NativeLibraryLoader.CanonicalFolder(folder), s["program_folder"]);
+        var r = Run(exe, ["load", folder], cwd: t.Path);
         Assert.Equal("Active", r["status"]);
         Assert.Equal(Path.GetFullPath(Path.Combine(folder, NativeTestSupport.LibraryFileName)), r["path"]);
     }

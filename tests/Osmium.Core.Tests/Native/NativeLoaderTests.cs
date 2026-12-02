@@ -173,6 +173,41 @@ public sealed class NativeLoaderTests
         Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(shortName, Path.Combine(app, "osmium.exe"), out _));
     }
 
+    private sealed class StoppedBeforeTheLoad : Exception { }
+
+    /// <summary>The loader's own path handling in a folder longer than MAX_PATH (and longer than the loader's first
+    /// buffer for the real path): the folder is confirmed and the library is opened, hashed and held there. No program
+    /// can start from such a folder on Windows, but a program folder reached through a link can resolve to one. The
+    /// test stops before the system loader runs, so no library from a temporary folder stays loaded in this
+    /// process.</summary>
+    [Fact]
+    public void ALibraryInAFolderLongerThanMaxPathIsOpenedAndChecked()
+    {
+        string sha = RealSha256();
+        using var t = new NativeTestSupport.TempFolder();
+        string folder = t.Path;
+        foreach (var part in new[] { "Programme é ü ß", "日本語のフォルダ", "Ωmega Σ", new string('x', 150), new string('y', 150), new string('z', 150) })
+            folder = Path.Combine(folder, part);
+        Directory.CreateDirectory(folder);
+        File.Copy(RealLibrary, Path.Combine(folder, NativeTestSupport.LibraryFileName));
+        string? confirmed = NativeLibraryLoader.ConfirmProgramFolder(folder, Path.Combine(folder, "osmium.exe"), out var why);
+        Assert.True(confirmed != null, why);
+        Assert.True(confirmed.Length > 512, $"only {confirmed.Length} characters");
+        Assert.Equal(confirmed, NativeLibraryLoader.CanonicalFolder(Path.Combine(folder, "sub", "..")));
+
+        string? held = null;
+        Assert.Throws<StoppedBeforeTheLoad>(() => NativeLibraryLoader.TryLoad(Options(confirmed, sha) with
+        {
+            WhileHeld = p => { held = p; throw new StoppedBeforeTheLoad(); },
+        }));
+        Assert.Equal(Path.Combine(confirmed, NativeTestSupport.LibraryFileName), held);
+
+        // Another file there is refused by its hash, as anywhere.
+        var mismatch = NativeLibraryLoader.TryLoad(Options(confirmed, new string('0', 64)));
+        Assert.Equal(NativeStatus.Mismatch, mismatch.Status);
+        Assert.Null(mismatch.Api);
+    }
+
     [Theory]
     [InlineData("abi")]
     [InlineData("generation")]
