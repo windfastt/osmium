@@ -15,7 +15,7 @@ internal static class NativeEstimate
     /// table, except for the fast strategy and the row match finder (greedy to lazy2 above window 14), which keeps one
     /// tag byte per hash entry instead; for the optimal strategies the 3-byte hash table and the parser's state; the
     /// long-distance tables when they are asked for or zstd turns them on (optimal strategies at window 27 and above),
-    /// 2^(window - 4) bytes for fast to greedy, 2^(window - 3) for lazy and lazy2, 2^(window - 2) for btlazy2 to
+    /// 2^(window - 4) bytes for fast and dfast, 2^(window - 3) for greedy, lazy and lazy2, 2^(window - 2) for btlazy2 to
     /// btultra and 2^(window - 1) for btultra2 (as measured with Zstandard 1.5.7); an eighth more and 2 MiB for the
     /// per-block buffers. Blocks of up to 256 KiB use other zstd parameter tables, so for
     /// them every table is counted. The wrapper's bound-sized output comes on top, and the exact-length copy is made
@@ -35,7 +35,7 @@ internal static class NativeEstimate
         if (small || strategy >= 7) tables += (4L << Math.Min(17, w)) + (256L << 10);
         if (ldm || strategy >= 7 && w >= 27)
         {
-            int k = 4 - (strategy >= 4 ? 1 : 0) - (strategy >= 6 ? 1 : 0) - (strategy >= 9 ? 1 : 0);
+            int k = 4 - (strategy >= 3 ? 1 : 0) - (strategy >= 6 ? 1 : 0) - (strategy >= 9 ? 1 : 0);
             tables += 1L << Math.Max(10, w - k);
         }
         long native = tables + tables / 8 + 2 * OneMiB;
