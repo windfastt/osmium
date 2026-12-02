@@ -19,7 +19,7 @@ public static class AboutInfo
     }
 
     /// <summary>
-    /// The first 8 hex digits of the engine fingerprint, as logged at startup. Cluster workers only work together
+    /// The first 8 hex digits of the engine fingerprint, as logged with the first job. Cluster workers only work together
     /// when their fingerprints are equal.
     /// </summary>
     public static string EngineFingerprint() => Convert.ToHexString(Protocol.EngineFingerprint())[..8];

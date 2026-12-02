@@ -58,6 +58,7 @@ internal sealed class TrayApp : ApplicationContext
         LoadRules();
 
         Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile ?? AppPaths.HistoryFile, new ShellRecycler());
+        Jobs.FirstJobStarting += () => AppLog.Info($"Engine fingerprint {Osmium.Desktop.AboutInfo.EngineFingerprint()}");
         Jobs.JobFinished += j => _ui.Post(_ => OnJobFinished(j), null);
         Jobs.BusyChanged += busy => _ui.Post(_ => OnBusyChanged(busy), null);
         Jobs.PasswordPrompt = archive =>
@@ -90,7 +91,9 @@ internal sealed class TrayApp : ApplicationContext
 
         if (startup.Kind == "invoke") HandleMessage(new IpcMessage { Verb = startup.Verb, Profile = startup.Profile, Args = startup.Paths ?? [] });
         else if (startup.Kind != "tray") ShowMain();
-        AppLog.Info($"Osmium started ({(AppPaths.Portable ? "portable" : "installed")}), engine fingerprint {Osmium.Desktop.AboutInfo.EngineFingerprint()}");
+        // The engine fingerprint names the encoders, and computing it chooses them for the process: it is logged with
+        // the first job (Jobs.FirstJobStarting), never at start.
+        AppLog.Info($"Osmium started ({(AppPaths.Portable ? "portable" : "installed")})");
     }
 
     private static Icon LoadAppIcon()
