@@ -124,7 +124,9 @@ if(MSVC)
   set(OSN_UPSTREAM_WARN /W3)
   set(OSN_SHIM_WARN /W4 /WX /sdl)
   if(OSN_ANALYZE)
-    list(APPEND OSN_SHIM_WARN /analyze)   # findings in the interface layer are errors (/WX)
+    # Findings in the interface layer are errors (/WX). The system headers it includes by angle brackets (the
+    # Windows SDK and the C runtime) are not analysed and give no warnings, so only this project's code is judged.
+    list(APPEND OSN_SHIM_WARN /analyze /external:anglebrackets /external:W0 /analyze:external-)
   endif()
   set(OSN_LINK_FLAGS /GUARD:CF /DYNAMICBASE /HIGHENTROPYVA /NXCOMPAT /Brepro /DEBUG:FULL
       "/PDBALTPATH:osmium_native-${OSN_ARCH}.pdb" /OPT:REF /OPT:ICF /INCREMENTAL:NO /DEPENDENTLOADFLAG:0x800
@@ -161,14 +163,23 @@ else()
       -Wmissing-prototypes -Wcast-qual -Wformat=2 -Werror)
   set(OSN_LINK_FLAGS -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--build-id=sha1 -Wl,--gc-sections -Wl,--no-undefined
       "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/osmium_native.map")
+  # Sanitizer link flags, for the test programs only (sanitizer builds link no library, see below).
   set(OSN_SAN_LINK)
   if(OSN_SANITIZE)
     list(APPEND OSN_SAN_LINK "-fsanitize=${OSN_SANITIZE}")
     if(OSN_SANITIZE MATCHES "undefined")
       list(APPEND OSN_SAN_LINK -fno-sanitize-recover=undefined)
     endif()
-    list(APPEND OSN_LINK_FLAGS ${OSN_SAN_LINK})
   endif()
+endif()
+
+# Sanitizer and fuzz builds produce test programs only, each linked statically with the library's objects: clang
+# links no sanitizer runtime into a shared object (the runtime comes from the executable), so the library's
+# -Wl,--no-undefined could not hold, and nothing would load a sanitized library. No sanitized library is built.
+if(OSN_SANITIZE OR OSN_FUZZ OR OSN_FUZZ_REPLAY)
+  set(OSN_LINK_LIBRARY OFF)
+else()
+  set(OSN_LINK_LIBRARY ON)
 endif()
 
 set(OSN_INCLUDES "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_BINARY_DIR}/generated" "${LZ}" "${ZS}"
@@ -198,6 +209,9 @@ set_source_files_properties(${OSN_ZSTD_SOURCES} PROPERTIES COMPILE_OPTIONS "${OS
 set_source_files_properties(${OSN_LZMA_SOURCES} PROPERTIES COMPILE_OPTIONS "${OSN_UPSTREAM_WARN};${OSN_LZMA_SAN_EXCEPTIONS}")
 set_source_files_properties(${OSN_SHIM_SOURCES} PROPERTIES COMPILE_OPTIONS "${OSN_SHIM_WARN}")
 set_target_properties(osn_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
+if(NOT OSN_LINK_LIBRARY)
+  set_target_properties(osn_core PROPERTIES EXCLUDE_FROM_ALL ON)   # built only for the self-test that links it
+endif()
 
 set(OSN_LIB_EXTRA)
 if(WIN32)
@@ -210,11 +224,13 @@ if(WIN32)
   configure_file("${CMAKE_CURRENT_SOURCE_DIR}/src/osmium_native.rc.in" "${CMAKE_CURRENT_BINARY_DIR}/osmium_native.rc" @ONLY)
   list(APPEND OSN_LIB_EXTRA "${CMAKE_CURRENT_BINARY_DIR}/osmium_native.rc")
 endif()
-add_library(osmium_native SHARED $<TARGET_OBJECTS:osn_core> ${OSN_LIB_EXTRA})
-set_target_properties(osmium_native PROPERTIES OUTPUT_NAME "osmium_native-${OSN_ARCH}" LINKER_LANGUAGE C)
-target_link_options(osmium_native PRIVATE ${OSN_LINK_FLAGS})
-if(NOT WIN32)
-  set_target_properties(osmium_native PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/osmium_native.map")
+if(OSN_LINK_LIBRARY)
+  add_library(osmium_native SHARED $<TARGET_OBJECTS:osn_core> ${OSN_LIB_EXTRA})
+  set_target_properties(osmium_native PROPERTIES OUTPUT_NAME "osmium_native-${OSN_ARCH}" LINKER_LANGUAGE C)
+  target_link_options(osmium_native PRIVATE ${OSN_LINK_FLAGS})
+  if(NOT WIN32)
+    set_target_properties(osmium_native PROPERTIES LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/osmium_native.map")
+  endif()
 endif()
 
 # ------------------------------------------------------------------------------ tests (never shipped)
@@ -239,12 +255,14 @@ if(OSN_BUILD_TESTS)
 
   # A library with the right exports whose start-up code writes a file named by OSMIUM_MARKER_FILE: the loader
   # tests place it where a planted copy could be and check that its code never runs.
-  add_library(osn_marker SHARED tests/marker.c)
-  set_target_properties(osn_marker PROPERTIES OUTPUT_NAME "osmium_native_marker-${OSN_ARCH}")
-  target_include_directories(osn_marker PRIVATE ${OSN_INCLUDES})
-  target_compile_options(osn_marker PRIVATE ${OSN_C_FLAGS} ${OSN_TEST_STD})
-  if(WIN32)
-    target_sources(osn_marker PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/osmium_native.def")
+  if(OSN_LINK_LIBRARY)
+    add_library(osn_marker SHARED tests/marker.c)
+    set_target_properties(osn_marker PROPERTIES OUTPUT_NAME "osmium_native_marker-${OSN_ARCH}")
+    target_include_directories(osn_marker PRIVATE ${OSN_INCLUDES})
+    target_compile_options(osn_marker PRIVATE ${OSN_C_FLAGS} ${OSN_TEST_STD})
+    if(WIN32)
+      target_sources(osn_marker PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/osmium_native.def")
+    endif()
   endif()
 endif()
 
