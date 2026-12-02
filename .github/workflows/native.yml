@@ -221,6 +221,15 @@ jobs:
           fi
       - name: Build
         run: dotnet build Osmium.sln -c Release
+      - name: Single-file probe for the planting test (the library must stay beside it, outside the bundle)
+        shell: pwsh
+        run: |
+          dotnet publish tests/Osmium.Native.LoadProbe -c Release -r ${{ matrix.target }} --self-contained false -p:PublishSingleFile=true -o artifacts/probe-single
+          if ($LASTEXITCODE) { throw 'single-file publish failed' }
+          Get-ChildItem artifacts/probe-single | Format-Table Name, Length
+          if (-not (Get-ChildItem artifacts/probe-single | Where-Object Name -match 'osmium_native')) { throw 'the native library went into the single-file bundle' }
+          $exe = Get-ChildItem artifacts/probe-single -File | Where-Object Name -match '^Osmium\.Native\.LoadProbe(\.exe)?$' | Select-Object -First 1
+          "OSMIUM_LOADPROBE_SINGLEFILE=$($exe.FullName)" >> $env:GITHUB_ENV
       - name: Core tests with the native encoders (required, never skipped)
         env:
           OSMIUM_ENCODERS: native
