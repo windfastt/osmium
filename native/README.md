@@ -43,6 +43,7 @@ that knows its methods, 0.1.1 included.
 | `check_binary.sh`, `check_binary.ps1` | Imports, hardening flags, exports, and that no decoder is present |
 | `check_sources.py` | Licence and copyright lines of every upstream file, and forbidden references in the interface layer |
 | `tests/`, `fuzz/`, `sweep/` | The self-test, the fetch checks, the fuzz harnesses and the cross-platform output sweep |
+| `bench/` | Measurement tools for `native-bench.yml`: library builds compared in one process by per-thread CPU cycles (`osn_bench.c`), and the encoder generations timed against 7-Zip (`s8.ps1`) |
 
 ## Building
 

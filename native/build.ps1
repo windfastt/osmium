@@ -14,6 +14,11 @@
 .PARAMETER From      Take the upstream archives from this folder instead of downloading them.
 .PARAMETER Tests     Also build the self-test and the marker library into artifacts/native-test/win-<arch>/.
 .PARAMETER Analyze   Only compile the interface layer with /analyze; findings fail. Produces no library.
+.PARAMETER Fuzz      x64 only: build the fuzz harnesses with /fsanitize=address and /fsanitize=fuzzer into
+                     artifacts/native-fuzz/win-x64/, write the seed inputs there and run each harness for FuzzSeconds
+                     (0: build only). Produces no library.
+.PARAMETER NoSpectre Measurements only: build without /Qspectre into artifacts/native-nospectre/win-<arch>/, to
+                     measure its cost (native-bench.yml). Never shipped.
 .PARAMETER Version   Osmium version for the version resource.
 #>
 param(
@@ -22,6 +27,9 @@ param(
     [string]$From = '',
     [switch]$Tests,
     [switch]$Analyze,
+    [switch]$Fuzz,
+    [int]$FuzzSeconds = 0,
+    [switch]$NoSpectre,
     [string]$Version = '0.0.0'
 )
 $ErrorActionPreference = 'Stop'
@@ -70,7 +78,8 @@ else { Invoke-Checked 'fetch_sources' { & $python -I (Join-Path $root 'native/fe
 Invoke-Checked 'check_sources' { & $python -I (Join-Path $root 'native/check_sources.py') }
 
 # ---------------------------------------------------------------------------------------------------- configure, build
-$suffix = if ($Compiler -eq 'clang-cl') { '-clangcl' } elseif ($Analyze) { '-analyze' } else { '' }
+if ($Fuzz -and ($Arch -ne 'x64' -or $Compiler -ne 'msvc')) { throw '-Fuzz is built for x64 with MSVC only' }
+$suffix = if ($Compiler -eq 'clang-cl') { '-clangcl' } elseif ($Analyze) { '-analyze' } elseif ($Fuzz) { '-fuzz' } elseif ($NoSpectre) { '-nospectre' } else { '' }
 $build = Join-Path $root "artifacts/native-build/$rid$suffix"
 if (Test-Path $build) { Remove-Item -Recurse -Force $build }
 $cmakeArgs = @('-S', (Join-Path $root 'native'), '-B', $build, '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release',
@@ -82,7 +91,28 @@ if ($Compiler -eq 'clang-cl') {
     $cmakeArgs += @('-DCMAKE_C_COMPILER=cl')
 }
 if ($Analyze) { $cmakeArgs += @('-DOSN_ANALYZE=ON') }
+if ($Fuzz) { $cmakeArgs += @('-DOSN_FUZZ=ON') }
+if ($NoSpectre) { $cmakeArgs += @('-DOSN_BENCH_NO_SPECTRE=ON') }
 Invoke-Checked 'cmake configure' { cmake @cmakeArgs }
+
+if ($Fuzz) {
+    $harnesses = 'fuzz_lzma_encode', 'fuzz_zstd_encode', 'fuzz_shim_args'
+    Invoke-Checked 'fuzz build' { ninja -C $build -j $jobs @harnesses }
+    $fuzzOut = Join-Path $root 'artifacts/native-fuzz/win-x64'
+    if (Test-Path $fuzzOut) { Remove-Item -Recurse -Force $fuzzOut }
+    New-Item -ItemType Directory -Force (Join-Path $fuzzOut 'findings') | Out-Null
+    Invoke-Checked 'seeds' { & $python -I (Join-Path $root 'native/fuzz/make_seeds.py') (Join-Path $fuzzOut 'seeds') }
+    foreach ($h in $harnesses) {
+        Copy-Item (Join-Path $build "$h.exe") $fuzzOut
+        if ($FuzzSeconds -le 0) { continue }
+        $corpus = Join-Path $fuzzOut "corpus/$h"
+        New-Item -ItemType Directory -Force $corpus | Out-Null
+        Write-Host "== $h for $FuzzSeconds s (AddressSanitizer)"
+        Invoke-Checked $h { & (Join-Path $fuzzOut "$h.exe") "-max_total_time=$FuzzSeconds" -timeout=60 -rss_limit_mb=2560 `
+            "-artifact_prefix=$(Join-Path $fuzzOut 'findings')\$h-" $corpus (Join-Path $fuzzOut "seeds/$h") }
+    }
+    exit 0
+}
 
 if ($Analyze) {
     Invoke-Checked 'analyze' { ninja -C $build -j $jobs osn_core }
@@ -104,7 +134,7 @@ $map = Join-Path $build "osmium_native-$Arch.map"
 Invoke-Checked 'check_binary' { & (Join-Path $root 'native/check_binary.ps1') -Dll $dll -Arch $Arch -Map $map -Compiler $Compiler }
 
 # ---------------------------------------------------------------------------------------------------- output
-$outBase = if ($Compiler -eq 'clang-cl') { 'artifacts/native-clangcl' } else { 'artifacts/native' }
+$outBase = if ($Compiler -eq 'clang-cl') { 'artifacts/native-clangcl' } elseif ($NoSpectre) { 'artifacts/native-nospectre' } else { 'artifacts/native' }
 $out = Join-Path $root "$outBase/$rid"
 $symbols = Join-Path $root "artifacts/native-symbols/$rid$suffix"
 foreach ($d in @($out, $symbols)) {
@@ -151,7 +181,8 @@ if ($Tests) {
     $testOut = Join-Path $root "artifacts/native-test/$rid$suffix"
     if (Test-Path $testOut) { Remove-Item -Recurse -Force $testOut }
     New-Item -ItemType Directory -Force $testOut | Out-Null
-    Copy-Item (Join-Path $build "osmium_native_marker-$Arch.dll"), (Join-Path $build 'osn_selftest.exe') $testOut
+    Copy-Item (Join-Path $build "osmium_native_marker-$Arch.dll"), (Join-Path $build 'osn_selftest.exe'),
+        (Join-Path $build 'osn_bench.exe') $testOut
     if ($Arch -eq $hostArch) {
         Invoke-Checked 'self-test' { & (Join-Path $build 'osn_selftest.exe') }
     } else {

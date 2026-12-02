@@ -133,7 +133,7 @@ if [ $tests = 1 ]; then
   test_out="$root/artifacts/native-test/$rid"
   rm -rf "$test_out"
   mkdir -p "$test_out"
-  cp "$build/libosmium_native_marker-x64.so" "$build/osn_selftest" "$test_out/"
+  cp "$build/libosmium_native_marker-x64.so" "$build/osn_selftest" "$build/osn_bench" "$test_out/"
   echo "== self-test"
   "$build/osn_selftest"
 fi
