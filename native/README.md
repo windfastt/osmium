@@ -129,7 +129,11 @@ block* is on (the default). With it off, an encoder fault would go unnoticed, as
 - Every call allocates through its own counting allocator, which refuses any allocation past the call's cap. The
   cap is the method's memory estimate minus the bound-sized output buffer, plus 1 MiB: the input is counted by the
   pipeline, and the exact-length copy of the output is made after the native memory is freed, so input, output and
-  native memory together stay within what Osmium reserves for the block.
+  native memory together stay within what Osmium reserves for the block. Zstandard's estimate follows the encoder
+  that runs: the native encoder knows the block's size, so zstd shrinks its match tables to the window and makes no
+  copy of the input, and its estimate (`NativeEstimate.Zstd`) is that much smaller: for level 22 on a 16 MiB block,
+  300 MiB plus the output where the built-in encoder's is 821 MiB (the library allocates 257 MiB). The tests keep
+  the estimate never below and at most a quarter above the measured peak.
 - Zstandard reads the input in place (`ZSTD_c_stableInBuffer`, one context per call, never reused or reset) and gets
   it in whole blocks, with one final call that adds nothing; so its output does not depend on how the input is fed,
   and no window-sized copy of the input is allocated.

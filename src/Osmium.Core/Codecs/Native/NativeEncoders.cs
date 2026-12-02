@@ -63,6 +63,10 @@ public static class NativeEncoders
             : $"built in ({d.Message})";
     }
 
+    /// <summary>True when the native encoders run in this process (decides the generation if nothing did yet), for
+    /// the memory estimates that differ between the two encoders.</summary>
+    internal static bool EncodesNatively => Decide().Api != null;
+
     /// <summary>The library to encode with, or null for the built-in encoders. In <see cref="EncoderMode.Native"/>
     /// mode without a library it throws with the reason.</summary>
     internal static NativeApi? ForEncode()

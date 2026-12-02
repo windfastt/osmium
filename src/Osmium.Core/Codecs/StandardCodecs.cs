@@ -201,19 +201,34 @@ public sealed class ZstdCodec : MethodBase
         (22, 23, 7), (22, 23, 8), (22, 24, 9), (23, 25, 9), (24, 26, 9), (25, 27, 9),
     ];
 
-    /// <summary>
-    /// What encoding <paramref name="len"/> bytes takes besides the input. The encoder is not told the input's size,
-    /// so zstd sizes its hash and chain tables by the level alone, whatever the window (level 22 takes 640 MiB even for
-    /// a small sample); a long-distance table joins them when asked for, and on its own for the optimal strategies
-    /// (levels 16–22) once the window reaches 128 MiB. Then the encoder's copy of the window, the output while it grows
-    /// (twice the input at worst), an eighth more than the tables, and 16 MiB for the rest.
-    /// </summary>
+    /// <summary>What encoding <paramref name="len"/> bytes takes besides the input, for the encoder that runs in
+    /// this process: the native encoder's figure (NativeEstimate.Zstd; it is told the size and needs much less) or
+    /// the built-in encoder's (<see cref="BuiltInEncodeMemory"/>).</summary>
     public override long EncodeMemory(ParamValues p, long len)
+    {
+        if (!Native.NativeEncoders.EncodesNatively) return BuiltInEncodeMemory(p, len);
+        var (w, hash, chain, strategy) = Tables(p, len);
+        return Native.NativeEstimate.Zstd(hash, chain, strategy, w, Get(p, "ldm") != 0, len);
+    }
+
+    private (int Window, int Hash, int Chain, int Strategy) Tables(ParamValues p, long len)
     {
         int w = Wlog(p, len, Get(p, "wlog"));
         var (hash, chain, strategy) = LevelTables[Math.Clamp((int)Get(p, "level"), 1, LevelTables.Length) - 1];
         long chosen = Get(p, "strategy");
-        if (chosen > 0) strategy = (byte)chosen;
+        return (w, hash, chain, chosen > 0 ? (int)chosen : strategy);
+    }
+
+    /// <summary>
+    /// What the built-in encoder takes for <paramref name="len"/> bytes besides the input. The encoder is not told the
+    /// input's size, so zstd sizes its hash and chain tables by the level alone, whatever the window (level 22 takes
+    /// 640 MiB even for a small sample); a long-distance table joins them when asked for, and on its own for the
+    /// optimal strategies (levels 16–22) once the window reaches 128 MiB. Then the encoder's copy of the window, the
+    /// output while it grows (twice the input at worst), an eighth more than the tables, and 16 MiB for the rest.
+    /// </summary>
+    public long BuiltInEncodeMemory(ParamValues p, long len)
+    {
+        var (w, hash, chain, strategy) = Tables(p, len);
         // The hash and chain tables, the row match finder's tags and the optimal parser's state.
         long tables = (4L << hash) + (4L << chain) + (1L << hash) + (1L << 20);
         if (Get(p, "ldm") != 0 || strategy >= 7 && w >= 27) tables += 1L << Math.Max(20, w - 1);

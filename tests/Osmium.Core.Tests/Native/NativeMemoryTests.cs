@@ -112,6 +112,10 @@ public sealed class NativeMemoryTests
         Assert.True(stats.PeakBytes <= cap, $"{id}: native peak {stats.PeakBytes} above the cap {cap}");
         Assert.True(len + (long)bound + (long)stats.PeakBytes <= reservation, $"{id}: input, output and native memory exceed the reservation");
         Assert.Equal(0UL, stats.LiveBytesAfter);
+        // The native estimate stays close: where the match tables outweigh the output, at most a quarter above the peak.
+        long native = estimate - (long)bound;
+        if (stats.PeakBytes > (ulong)len)
+            Assert.True(native <= (long)(stats.PeakBytes * 1.25) + (2 << 20), $"{id}: estimate {native} far above the peak {stats.PeakBytes}");
     }
 
     /// <summary>Levels 20 to 22 with windows of 2^24 and 2^27 (where zstd also turns on long-distance matching): the
