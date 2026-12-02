@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using System.Reflection;
 
@@ -118,44 +119,74 @@ public sealed class SettingDescriptor
 
 public static class SettingReflector
 {
+    /// <summary>
+    /// The category properties of <see cref="OsmiumSettings"/>, in declaration order. Each entry knows its section's
+    /// type at compile time, so the reflection below over that type's properties and validators stays visible to the
+    /// trimming and native-build analysis. A test checks this list against the properties reflection finds.
+    /// </summary>
+    internal static readonly IReadOnlyList<SettingsCategoryEntry> CategoryList =
+    [
+        Entry(nameof(OsmiumSettings.General), s => s.General),
+        Entry(nameof(OsmiumSettings.Compression), s => s.Compression),
+        Entry(nameof(OsmiumSettings.Codecs), s => s.Codecs),
+        Entry(nameof(OsmiumSettings.Filters), s => s.Filters),
+        Entry(nameof(OsmiumSettings.Analysis), s => s.Analysis),
+        Entry(nameof(OsmiumSettings.Performance), s => s.Performance),
+        Entry(nameof(OsmiumSettings.Security), s => s.Security),
+        Entry(nameof(OsmiumSettings.Integration), s => s.Integration),
+        Entry(nameof(OsmiumSettings.Watch), s => s.Watch),
+        Entry(nameof(OsmiumSettings.Cluster), s => s.Cluster),
+        Entry(nameof(OsmiumSettings.Experimental), s => s.Experimental),
+    ];
+
+    private const DynamicallyAccessedMemberTypes SectionMembers = DynamicallyAccessedMemberTypes.PublicProperties
+        | DynamicallyAccessedMemberTypes.PublicParameterlessConstructor | DynamicallyAccessedMemberTypes.PublicMethods;
+
+    private static SettingsCategoryEntry Entry<[DynamicallyAccessedMembers(SectionMembers)] T>(string property, Func<OsmiumSettings, T> section)
+        where T : class, new() =>
+        new(property, typeof(T), (root, list) => DescribeCategory(list, property, section(root)));
+
     /// <summary>Builds descriptors for every [Setting] property of every [SettingsCategory] sub-object.</summary>
-    public static List<SettingDescriptor> Describe(object root)
+    public static List<SettingDescriptor> Describe(OsmiumSettings root)
     {
         var list = new List<SettingDescriptor>();
-        foreach (var catProp in root.GetType().GetProperties().Where(p => p.PropertyType.GetCustomAttribute<SettingsCategoryAttribute>() is not null))
-        {
-            var cat = catProp.PropertyType.GetCustomAttribute<SettingsCategoryAttribute>()!;
-            var section = catProp.GetValue(root)!;
-            var defaults = Activator.CreateInstance(catProp.PropertyType)!;
-            foreach (var p in catProp.PropertyType.GetProperties())
-            {
-                var a = p.GetCustomAttribute<SettingAttribute>();
-                if (a is null) continue;
-                var pp = p;
-                list.Add(new SettingDescriptor
-                {
-                    Category = cat.Name, Key = $"{catProp.Name}.{p.Name}", Label = a.Label, Description = a.Description,
-                    Group = a.Group, ValueType = p.PropertyType, Min = a.Min, Max = a.Max, Step = a.Step, Unit = a.Unit,
-                    Experimental = a.Experimental, RequiresRestart = a.RequiresRestart, Advanced = a.Advanced, Dangerous = a.Dangerous,
-                    WarningText = a.WarningText, WarnWhenOff = a.WarnWhenOff, VisibleWhen = a.VisibleWhen, EnabledWhen = a.EnabledWhen, Editor = a.Editor,
-                    Keywords = a.Keywords, Default = p.GetValue(defaults),
-                    Get = () => pp.GetValue(section), Set = v => pp.SetValue(section, Coerce(v, pp.PropertyType)),
-                    Choices = p.PropertyType.IsEnum ? Enum.GetNames(p.PropertyType) : null,
-                    TextValidator = a.Validator is null ? null : ValidatorOf(catProp.PropertyType, a.Validator),
-                });
-            }
-        }
+        foreach (var c in CategoryList)
+            if (c.Type.GetCustomAttribute<SettingsCategoryAttribute>() is not null) c.Describe(root, list);
         return list;
     }
 
-    private static Func<string, string?> ValidatorOf(Type section, string method) =>
+    private static void DescribeCategory<[DynamicallyAccessedMembers(SectionMembers)] T>(List<SettingDescriptor> list, string property, T section)
+        where T : class, new()
+    {
+        var cat = typeof(T).GetCustomAttribute<SettingsCategoryAttribute>()!;
+        var defaults = new T();
+        foreach (var p in typeof(T).GetProperties())
+        {
+            var a = p.GetCustomAttribute<SettingAttribute>();
+            if (a is null) continue;
+            var pp = p;
+            list.Add(new SettingDescriptor
+            {
+                Category = cat.Name, Key = $"{property}.{p.Name}", Label = a.Label, Description = a.Description,
+                Group = a.Group, ValueType = p.PropertyType, Min = a.Min, Max = a.Max, Step = a.Step, Unit = a.Unit,
+                Experimental = a.Experimental, RequiresRestart = a.RequiresRestart, Advanced = a.Advanced, Dangerous = a.Dangerous,
+                WarningText = a.WarningText, WarnWhenOff = a.WarnWhenOff, VisibleWhen = a.VisibleWhen, EnabledWhen = a.EnabledWhen, Editor = a.Editor,
+                Keywords = a.Keywords, Default = p.GetValue(defaults),
+                Get = () => pp.GetValue(section), Set = v => pp.SetValue(section, Coerce(v, pp.PropertyType)),
+                Choices = p.PropertyType.IsEnum ? Enum.GetNames(p.PropertyType) : null,
+                TextValidator = a.Validator is null ? null : ValidatorOf(typeof(T), a.Validator),
+            });
+        }
+    }
+
+    private static Func<string, string?> ValidatorOf([DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.PublicMethods)] Type section, string method) =>
         (section.GetMethod(method, BindingFlags.Public | BindingFlags.Static, [typeof(string)]) is { } m && m.ReturnType == typeof(string)
             ? m.CreateDelegate<Func<string, string?>>()
             : throw new InvalidOperationException($"{section.Name}.{method}: expected public static string? {method}(string)."));
 
-    public static IReadOnlyList<(string Name, int Order, string? Glyph, string? Description)> Categories(object root) =>
-        root.GetType().GetProperties()
-            .Select(p => p.PropertyType.GetCustomAttribute<SettingsCategoryAttribute>())
+    public static IReadOnlyList<(string Name, int Order, string? Glyph, string? Description)> Categories(OsmiumSettings root) =>
+        CategoryList
+            .Select(c => c.Type.GetCustomAttribute<SettingsCategoryAttribute>())
             .Where(a => a is not null)
             .Select(a => (a!.Name, a.Order, a.Glyph, a.Description))
             .OrderBy(c => c.Order).ToList();
@@ -185,3 +216,6 @@ public static class SettingReflector
         return negate ? !result : result;
     }
 }
+
+/// <summary>One category property of <see cref="OsmiumSettings"/>: its name, its section type and how to describe it.</summary>
+internal sealed record SettingsCategoryEntry(string Property, Type Type, Action<OsmiumSettings, List<SettingDescriptor>> Describe);
