@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Osmium.Core.Codecs.Native;
 
@@ -16,8 +15,19 @@ internal static class NativeTestSupport
         Assert.Skip($"The native encoders are not active ({NativeEncoders.StatusMessage}); CI runs this with OSMIUM_ENCODERS=native.");
     }
 
-    public static string RepoRoot([CallerFilePath] string here = "") =>
-        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", "..", ".."));
+    /// <summary>The Osmium checkout these tests were built in: the nearest folder above the test program that holds
+    /// Osmium.sln and native/generation.txt. (Not the source file's path: CI builds map source paths to "/_/".)</summary>
+    public static string RepoRoot()
+    {
+        for (var d = new DirectoryInfo(AppContext.BaseDirectory); d != null; d = d.Parent)
+            if (File.Exists(Path.Combine(d.FullName, "Osmium.sln")) && File.Exists(Path.Combine(d.FullName, "native", "generation.txt")))
+                return d.FullName;
+        throw new InvalidOperationException($"No Osmium checkout above {AppContext.BaseDirectory}.");
+    }
+
+    /// <summary>A folder of this test project's sources, in the checkout.</summary>
+    public static string SourceFolder(params string[] parts) =>
+        Path.Combine([RepoRoot(), "tests", "Osmium.Core.Tests", .. parts]);
 
     public static string Rid => OperatingSystem.IsWindows()
         ? (RuntimeInformation.ProcessArchitecture == Architecture.Arm64 ? "win-arm64" : "win-x64")

@@ -1,4 +1,3 @@
-using System.Runtime.CompilerServices;
 using System.Text;
 using Osmium.Core.Codecs;
 using Osmium.Core.Codecs.Native;
@@ -217,7 +216,8 @@ internal static class VectorFile
 {
     public const string RegenerateVariable = "OSMIUM_REGENERATE_VECTORS";
 
-    public static string Folder([CallerFilePath] string here = "") => Path.Combine(Path.GetDirectoryName(here)!, "Vectors");
+    /// <summary>Native/Vectors in the checkout: where the vectors are read from and regenerated to.</summary>
+    public static string Folder() => NativeTestSupport.SourceFolder("Native", "Vectors");
 
     public static string PathOf(EncoderGeneration g, string suffix = "") => Path.Combine(Folder(), g.Id + suffix + ".txt");
 

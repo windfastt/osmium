@@ -52,7 +52,7 @@ _Static_assert(sizeof(osn_zstd_params) == 32, "osn_zstd_params layout is part of
 _Static_assert(sizeof(osn_stats) == 40, "osn_stats layout is part of the ABI");
 
 /* Stand-ins for a NULL buffer of length 0, so upstream code never does arithmetic on a null pointer. */
-static const uint8_t osn_no_input[1];
+static const uint8_t osn_no_input[1] = { 0 };
 
 int32_t osn_abi(void) { return OSN_ABI; }
 const char* osn_generation(void) { return OSN_GENERATION; }
