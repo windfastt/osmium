@@ -295,7 +295,7 @@ if(OSN_FUZZ OR OSN_FUZZ_REPLAY)
     if(NOT OSN_FUZZ OR OSN_FUZZ_REPLAY OR OSN_CLANG_CL)
       message(FATAL_ERROR "With MSVC only OSN_FUZZ (libFuzzer) is built, with cl")
     endif()
-    set(OSN_FUZZ_C_FLAGS /O2 /Z7 /utf-8 /fsanitize=address /fsanitize=fuzzer)
+    set(OSN_FUZZ_C_FLAGS /O2 /Z7 /utf-8 /std:c11 /fsanitize=address /fsanitize=fuzzer)   # the release build's C standard
   elseif(OSN_FUZZ)
     set(OSN_FUZZ_COMPILE -fsanitize=fuzzer-no-link)
     list(APPEND OSN_FUZZ_LINK -fsanitize=fuzzer)
