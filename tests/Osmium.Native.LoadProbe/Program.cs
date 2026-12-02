@@ -34,6 +34,7 @@ public static partial class Program
                 case "load": return Load(args[1], held: false);
                 case "held": return Load(args[1], held: true);
                 case "threads": return Threads();
+                case "compress": return await CompressAsync(args[1], args[2], args[3]);
                 case "worker": return await WorkerAsync(int.Parse(args[1]), args[2]);
                 case "connect": return await ConnectAsync(int.Parse(args[1]), args[2]);
                 default: Console.Error.WriteLine("unknown command"); return 2;
@@ -257,6 +258,26 @@ public static partial class Program
     [LibraryImport("ntdll.dll")]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static partial int NtQueryInformationThread(nint thread, int infoClass, out nint info, int length, nint returnLength);
+
+    // ------------------------------------------------------------------ archives
+
+    private static async Task<int> CompressAsync(string source, string archive, string profile)
+    {
+        var scan = Osmium.Core.Planning.Scanner.Scan([source]);
+        var plan = await new Osmium.Core.Planning.Planner(new Osmium.Core.Planning.PlanOptions
+        {
+            Profile = Osmium.Core.Planning.Profile.ByName(profile), Threads = 2, MemoryBudget = 2L << 30,
+        }).BuildAsync(scan, CancellationToken.None);
+        var r = await Osmium.Core.Planning.ArchiveBuilder.BuildAsync(plan, new Osmium.Core.Planning.BuildOptions
+        {
+            OutputPath = archive, Threads = 2, MemoryBudget = 2L << 30,
+        }, CancellationToken.None);
+        Print("generation", NativeEncoders.ActiveGeneration.Id);
+        Print("archive", r.Path);
+        Print("size", r.OutputBytes);
+        Print("blocks", r.Blocks);
+        return 0;
+    }
 
     // ------------------------------------------------------------------ cluster
 
