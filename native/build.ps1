@@ -33,6 +33,11 @@ param(
     [string]$Version = '0.0.0'
 )
 $ErrorActionPreference = 'Stop'
+# The Visual Studio environment is imported into this process below; the caller's environment is restored on the way
+# out, so running the script again in the same session does not grow PATH, INCLUDE and LIB past cmd's line limit.
+$savedEnvironment = @{}
+foreach ($e in Get-ChildItem env:) { $savedEnvironment[$e.Name] = $e.Value }
+try {
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 $rid = "win-$Arch"
 $jobs = if ($env:OSN_JOBS) { $env:OSN_JOBS } else { '2' }
@@ -192,4 +197,10 @@ if ($Tests) {
     } else {
         Write-Host "The self-test for $Arch runs on an $Arch machine (artifacts/native-test/$rid)."
     }
+}
+} finally {
+    foreach ($e in @(Get-ChildItem env:)) {
+        if (-not $savedEnvironment.ContainsKey($e.Name)) { Remove-Item -LiteralPath "env:$($e.Name)" -ErrorAction SilentlyContinue }
+    }
+    foreach ($name in $savedEnvironment.Keys) { Set-Item -LiteralPath "env:$name" -Value $savedEnvironment[$name] }
 }

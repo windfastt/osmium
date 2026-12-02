@@ -126,8 +126,11 @@ jobs:
           key: native-sources-${{ hashFiles('native/sources.lock') }}
       - shell: pwsh
         run: |
-          ./native/build.ps1 -Arch x64 -Analyze
-          ./native/build.ps1 -Arch arm64 -Analyze
+          # Each in a fresh process, so no Visual Studio environment carries over.
+          pwsh -NoProfile -File native/build.ps1 -Arch x64 -Analyze
+          if ($LASTEXITCODE) { throw 'x64 analysis failed' }
+          pwsh -NoProfile -File native/build.ps1 -Arch arm64 -Analyze
+          if ($LASTEXITCODE) { throw 'arm64 analysis failed' }
 
   repro:
     name: Reproducible ${{ matrix.target }}
@@ -174,8 +177,11 @@ jobs:
         if: matrix.target != 'linux-x64'
         shell: pwsh
         run: |
-          ./one/native/build.ps1 -Arch ${{ matrix.arch }} -From "$env:GITHUB_WORKSPACE/artifacts/native-cache"
-          ./elsewhere/second-checkout/native/build.ps1 -Arch ${{ matrix.arch }} -From "$env:GITHUB_WORKSPACE/artifacts/native-cache"
+          # Each in a fresh process, so no Visual Studio environment carries over.
+          pwsh -NoProfile -File one/native/build.ps1 -Arch ${{ matrix.arch }} -From "$env:GITHUB_WORKSPACE/artifacts/native-cache"
+          if ($LASTEXITCODE) { throw 'the first build failed' }
+          pwsh -NoProfile -File elsewhere/second-checkout/native/build.ps1 -Arch ${{ matrix.arch }} -From "$env:GITHUB_WORKSPACE/artifacts/native-cache"
+          if ($LASTEXITCODE) { throw 'the second build failed' }
       - name: Compare the two builds on this runner (must be byte-identical)
         shell: bash
         run: |

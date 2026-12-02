@@ -43,11 +43,13 @@ jobs:
       - name: MSVC (shipped flags) and MSVC without /Qspectre for x64 and ARM64; clang-cl for ARM64
         shell: pwsh
         run: |
-          ./native/build.ps1 -Arch x64 -Tests
-          ./native/build.ps1 -Arch x64 -NoSpectre
-          ./native/build.ps1 -Arch arm64 -Tests
-          ./native/build.ps1 -Arch arm64 -NoSpectre
-          ./native/build.ps1 -Arch arm64 -Compiler clang-cl
+          # Each variant in a fresh process, so no Visual Studio environment carries over from the one before.
+          $variants = @('-Arch', 'x64', '-Tests'), @('-Arch', 'x64', '-NoSpectre'), @('-Arch', 'arm64', '-Tests'),
+                      @('-Arch', 'arm64', '-NoSpectre'), @('-Arch', 'arm64', '-Compiler', 'clang-cl')
+          foreach ($v in $variants) {
+            pwsh -NoProfile -File native/build.ps1 @v
+            if ($LASTEXITCODE) { throw "build.ps1 $($v -join ' ') failed" }
+          }
       - uses: actions/upload-artifact@v6
         with:
           name: bench-libraries
