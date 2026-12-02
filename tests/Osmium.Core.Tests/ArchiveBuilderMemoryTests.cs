@@ -55,10 +55,13 @@ public class ArchiveBuilderMemoryTests
         {
             OutputPath = t.Sub("a.osa"), MemoryBudget = budget, Threads = 8, Compressor = compressor,
         }, Ct), Ct);
-        // Wait until all other blocks have started, or none has started for a second.
-        int seen = -1;
+        // Wait until all other blocks have started, or, once one has started, none has started for a second. On a slow
+        // machine (x64 under emulation) the first start can take seconds, so the quiet second only counts after it.
+        int seen = 0;
         var quiet = Stopwatch.StartNew();
-        while (compressor.OthersStarted < blocks - 1 && quiet.Elapsed < TimeSpan.FromSeconds(1))
+        var total = Stopwatch.StartNew();
+        while (compressor.OthersStarted < blocks - 1 && total.Elapsed < TimeSpan.FromSeconds(60)
+               && (compressor.OthersStarted == 0 || quiet.Elapsed < TimeSpan.FromSeconds(1)))
         {
             await Task.Delay(50, Ct);
             if (compressor.OthersStarted != seen) (seen, quiet) = (compressor.OthersStarted, Stopwatch.StartNew());
