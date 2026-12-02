@@ -7,7 +7,7 @@ namespace Osmium.Core.IO;
 /// What kind of file a name or an open handle is, and its file id, as the system tells it: statx(2) on Linux (one
 /// layout on every architecture), fstat(2) on macOS, GetFileType on Windows.
 /// </summary>
-internal static class FileStat
+internal static partial class FileStat
 {
     private const uint TypeMask = 0xF000, RegularType = 0x8000;
 
@@ -126,10 +126,10 @@ internal static class FileStat
 
     private const uint FileTypeDisk = 0x0001;
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern uint GetFileType(SafeFileHandle file);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    private static partial uint GetFileType(SafeFileHandle file);
 
-    private static class Linux
+    private static partial class Linux
     {
         private const int AtFdCwd = -100, AtSymlinkNoFollow = 0x100, AtEmptyPath = 0x1000;
         private const uint StatxType = 0x1, StatxIno = 0x100;
@@ -151,11 +151,11 @@ internal static class FileStat
 
         public static void Close(int fd) => close(fd);
 
-        [DllImport("libc", SetLastError = true)]
-        private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+        [LibraryImport("libc", SetLastError = true)]
+        private static partial int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
 
-        [DllImport("libc", SetLastError = true)]
-        private static extern int close(int fd);
+        [LibraryImport("libc", SetLastError = true)]
+        private static partial int close(int fd);
 
         [StructLayout(LayoutKind.Explicit, Size = 256)]
         private struct Statx
@@ -191,13 +191,13 @@ internal static class FileStat
             return true;
         }
 
-        [DllImport("libc", SetLastError = true)]
-        private static extern int statx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, out Statx buf);
+        [LibraryImport("libc", SetLastError = true)]
+        private static partial int statx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, out Statx buf);
     }
 
     /// <summary>fstat(2) with 64-bit inodes, the only kind on Apple silicon and the "$INODE64" one on Intel: st_dev, then
     /// st_mode, then st_ino.</summary>
-    private static class Mac
+    private static partial class Mac
     {
         private static bool missing;
 
@@ -228,10 +228,10 @@ internal static class FileStat
             return true;
         }
 
-        [DllImport("libc", EntryPoint = "fstat", SetLastError = true)]
-        private static extern int fstat(int fd, out StatBuf buf);
+        [LibraryImport("libc", EntryPoint = "fstat", SetLastError = true)]
+        private static partial int fstat(int fd, out StatBuf buf);
 
-        [DllImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
-        private static extern int fstat64(int fd, out StatBuf buf);
+        [LibraryImport("libc", EntryPoint = "fstat$INODE64", SetLastError = true)]
+        private static partial int fstat64(int fd, out StatBuf buf);
     }
 }

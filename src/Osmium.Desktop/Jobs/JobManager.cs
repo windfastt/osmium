@@ -5,6 +5,7 @@ using Osmium.Core.Container;
 using Osmium.Core.Distributed;
 using Osmium.Core.Pipeline;
 using Osmium.Core.Planning;
+using Osmium.Desktop.Serialization;
 using Osmium.Desktop.Settings;
 
 namespace Osmium.Desktop.Jobs;
@@ -553,7 +554,7 @@ public sealed class JobManager : IDisposable
         }
     }
 
-    private sealed record HistoryEntry(string Name, JobKind Kind, JobState State, long In, long Out, string? Output, DateTime Created, double Seconds, string? Error,
+    internal sealed record HistoryEntry(string Name, JobKind Kind, JobState State, long In, long Out, string? Output, DateTime Created, double Seconds, string? Error,
         RecycleSummary? Recycle = null);
 
     private void SaveHistory()
@@ -566,7 +567,7 @@ public sealed class JobManager : IDisposable
                 h = _jobs.Where(j => !(j.State is JobState.Queued or JobState.Running or JobState.Paused)).TakeLast(50)
                     .Select(j => new HistoryEntry(Snap(j).Name, j.Request.Kind, j.State, j.In, j.Out, j.Output, j.Created, j.Clock.Elapsed.TotalSeconds, j.Error, j.Recycle)).ToList();
             Directory.CreateDirectory(Path.GetDirectoryName(_historyFile)!);
-            File.WriteAllText(_historyFile, JsonSerializer.Serialize(h));
+            File.WriteAllText(_historyFile, JsonSerializer.Serialize(h, DesktopJson.Default.ListHistoryEntry));
         }
         catch (IOException) { }
     }
@@ -576,7 +577,7 @@ public sealed class JobManager : IDisposable
         if (_historyFile is null || !File.Exists(_historyFile)) return;
         try
         {
-            foreach (var h in JsonSerializer.Deserialize<List<HistoryEntry>>(File.ReadAllText(_historyFile)) ?? [])
+            foreach (var h in JsonSerializer.Deserialize(File.ReadAllText(_historyFile), DesktopJson.Default.ListHistoryEntry) ?? [])
             {
                 var j = new Job(new JobRequest { Kind = h.Kind, Name = h.Name, Output = h.Output ?? "" })
                 {

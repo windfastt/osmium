@@ -5,6 +5,8 @@
     <CheckForOverflowUnderflow>false</CheckForOverflowUnderflow>
     <RootNamespace>Osmium.Core</RootNamespace>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <!-- Runs the trimming, single-file and native-build analyzers in every build: the apps ship as native code. -->
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
@@ -14,5 +16,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Osmium.Core.Tests" />
+    <!-- The two executables write Core's part of the parity document (Serialization/CoreParity.cs). -->
+    <InternalsVisibleTo Include="Osmium.App" />
+    <InternalsVisibleTo Include="Osmium.Window" />
   </ItemGroup>
 </Project>

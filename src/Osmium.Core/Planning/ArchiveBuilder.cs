@@ -5,6 +5,7 @@ using System.Text.Json;
 using Osmium.Core.Container;
 using Osmium.Core.Crypto;
 using Osmium.Core.Pipeline;
+using Osmium.Core.Serialization;
 
 namespace Osmium.Core.Planning;
 
@@ -308,7 +309,7 @@ public static class ArchiveBuilder
             ["profile"] = Encoding.UTF8.GetBytes(plan.Profile.Name),
             ["created"] = Encoding.UTF8.GetBytes(DateTime.UtcNow.ToString("O")),
         };
-        if (o.StorePlanLog) meta["plan"] = JsonSerializer.SerializeToUtf8Bytes(planLog);
+        if (o.StorePlanLog) meta["plan"] = JsonSerializer.SerializeToUtf8Bytes(planLog, CoreJson.Default.ListString);
         Report("Writing index");
         writer.Finish(entries, meta);
         o.TestBeforeCheck?.Invoke(writer.TempPath);

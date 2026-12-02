@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
+using Osmium.Desktop.Serialization;
 
 namespace Osmium.Desktop.Ipc;
 
@@ -21,7 +23,7 @@ public sealed record IpcMessage
 public static class IpcProtocol
 {
     public const int MaxMessage = 4 << 20;
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private static JsonTypeInfo<IpcMessage> Json => DesktopIpcJson.Default.IpcMessage;
 
     public static string PipeName(string userKey, int sessionId) => $"Osmium.App.{Sanitize(userKey)}.{sessionId}";
 
@@ -46,7 +48,7 @@ public static class IpcProtocol
         if (n <= 0 || n > MaxMessage) throw new InvalidDataException("Invalid IPC message length.");
         var body = new byte[n];
         await s.ReadExactlyAsync(body, ct);
-        var m = JsonSerializer.Deserialize<IpcMessage>(body, Json) ?? throw new InvalidDataException("Empty IPC message.");
+        var m = JsonSerializer.Deserialize(body, Json) ?? throw new InvalidDataException("Empty IPC message.");
         // Only absolute paths are accepted: a relative path would be resolved against the tray app's directory.
         if (m.Args.Any(a => !Path.IsPathFullyQualified(a))) throw new InvalidDataException("IPC paths must be absolute.");
         return m;

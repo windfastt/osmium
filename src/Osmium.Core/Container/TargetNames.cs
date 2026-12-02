@@ -11,7 +11,7 @@ namespace Osmium.Core.Container;
 /// name is on no disk entry, is no entry's own name and was not chosen before. Folders that already exist below the
 /// destination are checked for links: nothing is written through a symbolic link or junction already there.
 /// </summary>
-internal sealed class TargetNames
+internal sealed partial class TargetNames
 {
     /// <summary>The name comparison of the file system: case-insensitive on Windows and macOS.</summary>
     public static StringComparer DefaultComparer =>
@@ -286,22 +286,31 @@ internal sealed class TargetNames
 
     private const int FileIdInfo = 18;
 
+    /// <summary>FILETIME: two 32-bit halves, so the structures that hold it stay blittable for the generated calls.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime
+    {
+        public uint Low, High;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct ByHandleFileInformation
     {
         public uint FileAttributes;
-        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime, LastAccessTime, LastWriteTime;
+        public FileTime CreationTime, LastAccessTime, LastWriteTime;
         public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, [Out] byte[] info, int size);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, [Out] byte[] info, int size);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
 
-    [DllImport("libc.so.6", SetLastError = true)]
-    private static extern int fstat(int fd, [Out] byte[] stat);
+    [LibraryImport("libc.so.6", SetLastError = true)]
+    private static partial int fstat(int fd, [Out] byte[] stat);
 
     /// <summary>The longest file name the systems take, and the widest number a free name gets (" (1000000)").</summary>
     private const int MaxName = 255;
@@ -323,21 +332,22 @@ internal sealed class TargetNames
         return (data.dwFileAttributes & (uint)FileAttributes.ReparsePoint) != 0 && (data.dwReserved0 & NameSurrogateBit) != 0;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct Win32FindData
+    [StructLayout(LayoutKind.Sequential)]
+    private unsafe struct Win32FindData
     {
         public uint dwFileAttributes;
-        public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime, ftLastAccessTime, ftLastWriteTime;
+        public FileTime ftCreationTime, ftLastAccessTime, ftLastWriteTime;
         public uint nFileSizeHigh, nFileSizeLow;
         public uint dwReserved0; // the reparse tag when FILE_ATTRIBUTE_REPARSE_POINT is set
         public uint dwReserved1;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string cFileName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
+        public fixed ushort cFileName[260]; // UTF-16 code units; the names are not read
+        public fixed ushort cAlternateFileName[14];
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr FindFirstFileW(string fileName, out Win32FindData data);
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial IntPtr FindFirstFileW(string fileName, out Win32FindData data);
 
-    [DllImport("kernel32.dll")]
-    private static extern bool FindClose(IntPtr handle);
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FindClose(IntPtr handle);
 }

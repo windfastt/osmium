@@ -1,9 +1,11 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using System.Text.RegularExpressions;
 using Osmium.Core.Analysis;
 using Osmium.Core.Pipeline;
+using Osmium.Core.Serialization;
 
 namespace Osmium.Core.Planning;
 
@@ -176,18 +178,7 @@ public sealed class RuleSet
     public int Version { get; set; } = 1;
     public List<Rule> Rules { get; set; } = [];
 
-    private static readonly JsonSerializerOptions Json = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        ReadCommentHandling = JsonCommentHandling.Skip,
-        AllowTrailingCommas = true,
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
-        // rules.json is a file people edit: keep '&', '<', '+', quotes in globs and non-ASCII names readable instead of
-        // writing &-style escapes (it is never embedded in HTML).
-        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
-    };
+    private static JsonTypeInfo<RuleSet> Json => CoreRulesJson.Relaxed.RuleSet;
 
     public static RuleSet Load(string path, int layer = LayerGlobal)
     {
