@@ -39,7 +39,9 @@ public class CodecMemoryTests
     [InlineData(22, 27, 1, 72, 929.3)]
     public void ZstdEstimateCoversTheBuiltInEncoder(int level, int wlog, int ldm, int mib, double peakMiB)
     {
-        double estimate = EstimateMiB($"zstd(level={level},wlog={wlog},ldm={ldm})", (long)mib << 20);
+        // The built-in encoder's own estimate: EncodeMemory gives the native encoder's when that one runs.
+        var codec = PipelineSpec.Parse($"zstd(level={level},wlog={wlog},ldm={ldm})", Reg).Codec;
+        double estimate = ((Osmium.Core.Codecs.ZstdCodec)codec.Method).BuiltInEncodeMemory(codec.Params, (long)mib << 20) / 1048576.0;
         Assert.True(estimate >= peakMiB * 1.1, $"{estimate:F1} MiB estimated, {peakMiB} MiB measured");
         Assert.True(estimate <= peakMiB * 1.5 + 16, $"{estimate:F1} MiB estimated, {peakMiB} MiB measured");
     }

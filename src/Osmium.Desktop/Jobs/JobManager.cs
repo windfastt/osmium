@@ -103,6 +103,12 @@ public sealed class JobManager : IDisposable
     private bool _pausedAll;
 
     public event Action<JobSnapshot>? JobFinished;
+
+    /// <summary>Raised once, when the first job of this manager starts running (on the job loop's thread). The app logs
+    /// the engine fingerprint here rather than at start: computing it chooses the encoders for the process, which must
+    /// wait until the settings that choose them have been applied.</summary>
+    public event Action? FirstJobStarting;
+    private int _firstJobStarted;
     public event Action<bool>? BusyChanged;
     public Func<string, string?>? PasswordPrompt { get; set; }
 
@@ -221,6 +227,11 @@ public sealed class JobManager : IDisposable
 
     private async Task RunAsync(Job j)
     {
+        if (Interlocked.Exchange(ref _firstJobStarted, 1) == 0)
+        {
+            try { FirstJobStarting?.Invoke(); }
+            catch (Exception e) when (e is not OutOfMemoryException) { lock (j.Log) j.Log.Add("warning: " + e.Message); }
+        }
         j.State = j.Gate.IsPaused ? JobState.Paused : JobState.Running;
         j.Clock.Start();
         var ct = CancellationTokenSource.CreateLinkedTokenSource(j.Cts.Token, _shutdown.Token).Token;

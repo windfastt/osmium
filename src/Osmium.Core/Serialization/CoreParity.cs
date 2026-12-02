@@ -45,6 +45,8 @@ internal static class CoreParity
     internal static async Task WriteAsync(Utf8JsonWriter w, string workDir, IEnumerable<string> archives, CancellationToken ct)
     {
         WriteJson(w);
+        // The encoders that made the codec outputs below: two documents compare only within one generation.
+        w.WriteString("encoderGeneration", Osmium.Core.Codecs.Native.EncoderGeneration.Active.Id);
         WriteCodecs(w, ct);
         WriteArchives(w, archives);
         await WritePlanAsync(w, workDir, ct);

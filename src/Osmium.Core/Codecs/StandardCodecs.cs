@@ -201,19 +201,34 @@ public sealed class ZstdCodec : MethodBase
         (22, 23, 7), (22, 23, 8), (22, 24, 9), (23, 25, 9), (24, 26, 9), (25, 27, 9),
     ];
 
-    /// <summary>
-    /// What encoding <paramref name="len"/> bytes takes besides the input. The encoder is not told the input's size,
-    /// so zstd sizes its hash and chain tables by the level alone, whatever the window (level 22 takes 640 MiB even for
-    /// a small sample); a long-distance table joins them when asked for, and on its own for the optimal strategies
-    /// (levels 16–22) once the window reaches 128 MiB. Then the encoder's copy of the window, the output while it grows
-    /// (twice the input at worst), an eighth more than the tables, and 16 MiB for the rest.
-    /// </summary>
+    /// <summary>What encoding <paramref name="len"/> bytes takes besides the input, for the encoder that runs in
+    /// this process: the native encoder's figure (NativeEstimate.Zstd; it is told the size and needs much less) or
+    /// the built-in encoder's (<see cref="BuiltInEncodeMemory"/>).</summary>
     public override long EncodeMemory(ParamValues p, long len)
+    {
+        if (!Native.NativeEncoders.EncodesNatively) return BuiltInEncodeMemory(p, len);
+        var (w, hash, chain, strategy) = Tables(p, len);
+        return Native.NativeEstimate.Zstd(hash, chain, strategy, w, Get(p, "ldm") != 0, len);
+    }
+
+    private (int Window, int Hash, int Chain, int Strategy) Tables(ParamValues p, long len)
     {
         int w = Wlog(p, len, Get(p, "wlog"));
         var (hash, chain, strategy) = LevelTables[Math.Clamp((int)Get(p, "level"), 1, LevelTables.Length) - 1];
         long chosen = Get(p, "strategy");
-        if (chosen > 0) strategy = (byte)chosen;
+        return (w, hash, chain, chosen > 0 ? (int)chosen : strategy);
+    }
+
+    /// <summary>
+    /// What the built-in encoder takes for <paramref name="len"/> bytes besides the input. The encoder is not told the
+    /// input's size, so zstd sizes its hash and chain tables by the level alone, whatever the window (level 22 takes
+    /// 640 MiB even for a small sample); a long-distance table joins them when asked for, and on its own for the
+    /// optimal strategies (levels 16–22) once the window reaches 128 MiB. Then the encoder's copy of the window, the
+    /// output while it grows (twice the input at worst), an eighth more than the tables, and 16 MiB for the rest.
+    /// </summary>
+    public long BuiltInEncodeMemory(ParamValues p, long len)
+    {
+        var (w, hash, chain, strategy) = Tables(p, len);
         // The hash and chain tables, the row match finder's tags and the optimal parser's state.
         long tables = (4L << hash) + (4L << chain) + (1L << hash) + (1L << 20);
         if (Get(p, "ldm") != 0 || strategy >= 7 && w >= 27) tables += 1L << Math.Max(20, w - 1);
@@ -224,6 +239,21 @@ public sealed class ZstdCodec : MethodBase
     public override long DecodeMemory(ParamValues p, long len) => Math.Min(1L << Wlog(p, len, Get(p, "wlog")), len) + len + (8L << 20);
 
     public override byte[] Encode(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
+    {
+        var native = Native.NativeEncoders.ForEncode();
+        if (native == null) return EncodeManaged(input, p, ctx);
+        bool ldm = Get(p, "ldm") != 0;
+        long mm = Get(p, "ldmmin");
+        var output = Native.NativeEncode.Zstd(native, input,
+            new Native.ZstdSettings((int)Get(p, "level"), Wlog(p, input.Length, Get(p, "wlog")), ldm,
+                ldm && mm > 0 ? (int)Math.Clamp(mm, 4, 4096) : 0, (int)Get(p, "strategy")),
+            EncodeMemory(p, input.Length), ctx);
+        ctx.Checkpoint(input.Length);
+        return output;
+    }
+
+    /// <summary>The built-in encoder (generation managed-1): the fallback, and what the managed-1 vectors pin.</summary>
+    internal byte[] EncodeManaged(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
     {
         var ms = new MemoryStream(Math.Max(256, input.Length / 3));
         using (var cs = new CompressionStream(ms, (int)Get(p, "level"), leaveOpen: true))
@@ -306,6 +336,19 @@ public sealed class LzmaCodec : MethodBase
     }
 
     public override byte[] Encode(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
+    {
+        var native = Native.NativeEncoders.ForEncode();
+        if (native == null) return EncodeManaged(input, p, ctx);
+        var output = Native.NativeEncode.Lzma(native, input,
+            new Native.LzmaSettings(EffectiveDict(Get(p, "dict"), input.Length), (int)Get(p, "lc"), (int)Get(p, "lp"),
+                (int)Get(p, "pb"), (int)Get(p, "fb"), (int)Get(p, "mf")),
+            EncodeMemory(p, input.Length), ctx);
+        ctx.Checkpoint(input.Length);
+        return output;
+    }
+
+    /// <summary>The built-in encoder (generation managed-1): the fallback, and what the managed-1 vectors pin.</summary>
+    internal byte[] EncodeManaged(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
     {
         int dict = EffectiveDict(Get(p, "dict"), input.Length);
         var enc = new SevenZip.Compression.LZMA.Encoder();
