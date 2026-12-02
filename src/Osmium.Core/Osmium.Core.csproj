@@ -16,5 +16,8 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Osmium.Core.Tests" />
+    <!-- The two executables write Core's part of the parity document (Serialization/CoreParity.cs). -->
+    <InternalsVisibleTo Include="Osmium.App" />
+    <InternalsVisibleTo Include="Osmium.Window" />
   </ItemGroup>
 </Project>
