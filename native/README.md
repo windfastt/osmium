@@ -61,7 +61,9 @@ ever run, and no prebuilt binary is used. `build-info.txt` beside the library re
 flags, the source hashes and the library's SHA-256. When Osmium.Core is built, it compiles the SHA-256 from
 `build-info.txt` into itself (`NativeExpected.g.cs`); a library built later, or by someone else, is refused.
 
-Shipped libraries are built by CI only, on pinned runner images, twice on fresh runners, and must be byte-identical.
+Shipped libraries are built by CI only. Each is built twice on one runner, from checkouts in two different folders,
+and the two must be byte-identical; it is also compared with the build from another runner whenever both runners
+have the same toolset (runner images roll forward, so they sometimes do not).
 
 ## How Osmium loads it
 

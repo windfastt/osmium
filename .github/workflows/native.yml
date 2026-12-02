@@ -1,9 +1,10 @@
 name: Native encoders
 
 # Builds osmium_native (native/README.md) from the pinned upstream sources for linux-x64, win-x64 and win-arm64,
-# checks the binaries, rebuilds each on a fresh runner and compares the bytes, and runs the tests on Linux x64,
-# Windows x64, Windows ARM64 and x64 under emulation on Windows ARM64: the native-1 and managed-1 vectors must pass
-# on all of them. Runner labels are pinned (never -latest), so two builds never land on different images.
+# checks the binaries, builds each twice on one runner from two folders and compares the bytes (and with the build
+# job's copy from another runner when both have the same toolset), and runs the tests on Linux x64, Windows x64,
+# Windows ARM64 and x64 under emulation on Windows ARM64: the native-1 and managed-1 vectors must pass on all of
+# them. Runner labels are pinned (never -latest); the images behind a label still roll forward now and then.
 
 on:
   push:
@@ -140,36 +141,65 @@ jobs:
           - { target: linux-x64, os: ubuntu-24.04 }
           - { target: win-x64, os: windows-2025, arch: x64 }
           - { target: win-arm64, os: windows-2025, arch: arm64 }
+    # The gate: two builds on this runner, from two checkouts in different folders (so a build path that leaks
+    # into the binary shows), must be byte-identical. The build job's library, from another runner, is extra
+    # evidence: compared when both runners have the same toolset, noted otherwise (runner images cannot be pinned
+    # to a toolset, and a rollout can land between two jobs).
     steps:
       - uses: actions/checkout@v5
+        with:
+          path: one
+      - uses: actions/checkout@v5
+        with:
+          path: elsewhere/second-checkout
       - uses: actions/download-artifact@v7
         with:
           name: native-${{ matrix.target }}
-          path: first
+          path: other-runner
       - uses: actions/cache@v4
         with:
           path: artifacts/native-cache
-          key: native-sources-${{ hashFiles('native/sources.lock') }}
-      - name: Rebuild (Linux)
-        if: matrix.target == 'linux-x64'
-        run: native/build.sh
-      - name: Rebuild (Windows)
-        if: matrix.target != 'linux-x64'
-        shell: pwsh
-        run: ./native/build.ps1 -Arch ${{ matrix.arch }}
-      - name: Compare the two builds (toolsets first; different toolsets make the comparison inconclusive)
+          key: native-sources-${{ hashFiles('one/native/sources.lock') }}
+      - name: Upstream archives (cached or downloaded, each checked against native/sources.lock)
         shell: bash
         run: |
-          first=first/build-info.txt
-          second=artifacts/native/${{ matrix.target }}/build-info.txt
+          if [ "$RUNNER_OS" = Windows ]; then py=python; else py=python3; fi
+          "$py" -I one/native/fetch_sources.py --cache "$GITHUB_WORKSPACE/artifacts/native-cache"
+      - name: Two builds (Linux)
+        if: matrix.target == 'linux-x64'
+        run: |
+          one/native/build.sh --from "$GITHUB_WORKSPACE/artifacts/native-cache"
+          elsewhere/second-checkout/native/build.sh --from "$GITHUB_WORKSPACE/artifacts/native-cache"
+      - name: Two builds (Windows)
+        if: matrix.target != 'linux-x64'
+        shell: pwsh
+        run: |
+          ./one/native/build.ps1 -Arch ${{ matrix.arch }} -From "$env:GITHUB_WORKSPACE/artifacts/native-cache"
+          ./elsewhere/second-checkout/native/build.ps1 -Arch ${{ matrix.arch }} -From "$env:GITHUB_WORKSPACE/artifacts/native-cache"
+      - name: Compare the two builds on this runner (must be byte-identical)
+        shell: bash
+        run: |
+          a=one/artifacts/native/${{ matrix.target }}
+          b=elsewhere/second-checkout/artifacts/native/${{ matrix.target }}
+          file=$(sed -n 's/^file=//p' "$a/build-info.txt" | tr -d '\r')   # build.ps1 writes CRLF
+          ha=$(sha256sum < "$a/$file" | cut -d' ' -f1); hb=$(sha256sum < "$b/$file" | cut -d' ' -f1)
+          echo "$ha  $a/$file"; echo "$hb  $b/$file"
+          [ -n "$ha" ] && [ "$ha" = "$hb" ] || { echo "::error::two builds of one commit on one runner differ (from $a and $b)"; exit 1; }
+      - name: Compare with the build job's library from another runner (when the toolsets are the same)
+        shell: bash
+        run: |
+          first=other-runner/build-info.txt
+          second=one/artifacts/native/${{ matrix.target }}/build-info.txt
           keys='compiler_version|msvc_toolset|visual_studio|cmake|ninja|compiler'
-          diff <(grep -E "^($keys)=" "$first") <(grep -E "^($keys)=" "$second") > toolset.diff || true
+          diff <(grep -E "^($keys)=" "$first" | tr -d '\r') <(grep -E "^($keys)=" "$second" | tr -d '\r') > toolset.diff || true
           if [ -s toolset.diff ]; then
-            echo "::error::inconclusive: the two runners have different toolsets"; cat toolset.diff; exit 1
+            cat toolset.diff
+            echo "::notice title=Cross-runner comparison not made::the two runners have different toolsets:%0A$(sed ':a;N;$!ba;s/\n/%0A/g' toolset.diff)"
+            exit 0
           fi
-          a=$(sed -n 's/^sha256=//p' "$first"); b=$(sed -n 's/^sha256=//p' "$second")
-          echo "first  $a"; echo "second $b"
-          [ "$a" = "$b" ] || { echo "::error::the rebuild differs"; exit 1; }
+          a=$(sed -n 's/^sha256=//p' "$first" | tr -d '\r'); b=$(sed -n 's/^sha256=//p' "$second" | tr -d '\r')
+          echo "other runner $a"; echo "this runner  $b"
+          [ "$a" = "$b" ] || { echo "::error::the same toolset on another runner built a different library"; exit 1; }
 
   test:
     name: Tests ${{ matrix.name }}
