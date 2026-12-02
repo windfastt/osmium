@@ -172,8 +172,10 @@ internal static unsafe class NativeEncode
                 throw new OutOfMemoryException($"The native {codec} encoder ran out of memory.");
             case Osn.EMemCap:
                 throw new InvalidOperationException(
-                    "The native encoder needed more memory than Osmium allows for this block. Turn on Use only the " +
-                    "built-in encoders (or run with --encoders managed) and report this.");
+                    $"The native {codec} encoder needed more memory than Osmium allows for this block: Osmium's memory " +
+                    "estimate for these settings is too low, so please report this. The limit is set by that estimate, " +
+                    "not by a setting; to compress now, set the environment variable OSMIUM_ENCODERS=managed, which " +
+                    "uses the built-in encoders.");
             case Osn.EOutputFull:
                 throw new InvalidOperationException(
                     $"Native {codec} encoder: the output of a {length}-byte block did not fit in its bound of {bound} bytes.");
