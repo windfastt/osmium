@@ -408,3 +408,23 @@ jobs:
           OSN_PARALLEL: 4
           OSN_REPEAT: 3
         run: native/build.sh --sanitize '${{ matrix.sanitize }}'
+
+  msvc-asan:
+    name: MSVC AddressSanitizer and libFuzzer smoke (win-x64)
+    if: inputs.mode != 'build'
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: artifacts/native-cache
+          key: native-sources-${{ hashFiles('native/sources.lock') }}
+      - name: The fuzz harnesses built by MSVC with /fsanitize=address,fuzzer, three minutes each
+        shell: pwsh
+        run: ./native/build.ps1 -Arch x64 -Fuzz -FuzzSeconds 180
+      - uses: actions/upload-artifact@v6
+        if: failure()
+        with:
+          name: msvc-asan-findings
+          path: artifacts/native-fuzz/win-x64/findings/
+          if-no-files-found: ignore
