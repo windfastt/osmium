@@ -12,7 +12,7 @@ public enum NativeStatus
 {
     /// <summary>The library is loaded and every check passed.</summary>
     Active,
-    /// <summary>Not looked for: the built-in encoders were chosen, or this is a single-file build.</summary>
+    /// <summary>Not looked for: the built-in encoders were chosen, or the program folder could not be confirmed.</summary>
     Disabled,
     /// <summary>No library beside the program, or this build of Osmium knows no library hash for this architecture.</summary>
     NotFound,
@@ -30,7 +30,8 @@ internal sealed record LoaderOptions
     public required string BaseDirectory { get; init; }
     public required Architecture Architecture { get; init; }
     public required bool Windows { get; init; }
-    public required bool SingleFile { get; init; }
+    /// <summary>Why the program folder could not be confirmed (nothing is then looked for), or null.</summary>
+    public required string? ProgramFolderProblem { get; init; }
     /// <summary>Lower-case hex SHA-256 the file must have; null when this build was made without the library.</summary>
     public required string? ExpectedSha256 { get; init; }
     public required int ExpectedAbi { get; init; }
@@ -47,7 +48,8 @@ internal readonly record struct LoadResult(NativeStatus Status, string Message, 
 /// Loads osmium_native from exactly one path, the program's own folder plus the file name for the process
 /// architecture, and only after the file's SHA-256 matched the value compiled into Osmium.Core: no code of any other
 /// file ever runs. The file is held open with writes and deletes denied from the hash until after the load, and the
-/// loaded module's file identity is compared with it afterwards. Single-file builds load nothing.
+/// loaded module's file identity is compared with it afterwards. When the program folder cannot be confirmed (see
+/// ConfirmProgramFolder), nothing is looked for.
 /// </summary>
 internal static class NativeLibraryLoader
 {
@@ -60,37 +62,102 @@ internal static class NativeLibraryLoader
         return windows ? $"osmium_native-{a}.dll" : $"libosmium_native-{a}.so";
     }
 
-    /// <summary>True when this process runs from a single-file bundle (or from its extraction folder).</summary>
-    public static bool IsSingleFile()
+    /// <summary>
+    /// The program's folder: <paramref name="baseDirectory"/> (AppContext.BaseDirectory), confirmed by the folder of
+    /// the running program (<paramref name="processPath"/>, Environment.ProcessPath). Both must be the same canonical
+    /// folder, otherwise null and the reason: a bundle that extracts itself runs from a temporary folder, and a
+    /// program started through another host ("dotnet x.dll") cannot show where it is. Normal, single-file and
+    /// native AOT builds all pass (Assembly.Location, empty in the last two, is not used).
+    /// </summary>
+    public static string? ConfirmProgramFolder(string? baseDirectory, string? processPath, out string reason)
     {
-        // An empty Location is exactly how a bundled assembly is recognised (the single-file analyzer's IL3000
-        // warns about relying on it as a path, which this does not).
-#pragma warning disable IL3000
-        if (string.IsNullOrEmpty(typeof(NativeLibraryLoader).Assembly.Location)) return true;
-#pragma warning restore IL3000
-        // A bundle that extracts its assemblies runs them from a temporary folder: the program itself is elsewhere.
-        // (A program started through the dotnet host, as tests and "dotnet x.dll" are, is never a bundle.)
-        string? process = Environment.ProcessPath;
-        if (string.IsNullOrEmpty(process)) return false;
-        string name = Path.GetFileNameWithoutExtension(process);
-        if (name.Equals("dotnet", StringComparison.OrdinalIgnoreCase)) return false;
-        string? dir = Path.GetDirectoryName(process);
-        if (dir == null) return false;
+        reason = "";
+        if (string.IsNullOrEmpty(baseDirectory)) { reason = "the program folder is unknown"; return null; }
+        if (string.IsNullOrEmpty(processPath)) { reason = "the running program's path is unknown"; return null; }
+        string? processDir = Path.GetDirectoryName(processPath);
+        if (string.IsNullOrEmpty(processDir)) { reason = "the running program's folder is unknown"; return null; }
+        string a, b;
+        try
+        {
+            a = CanonicalFolder(baseDirectory);
+            b = CanonicalFolder(processDir);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            reason = "the program folder could not be resolved: " + e.Message;
+            return null;
+        }
         var cmp = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        return !string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)),
-            Path.TrimEndingDirectorySeparator(Path.GetFullPath(AppContext.BaseDirectory)), cmp);
+        if (!string.Equals(a, b, cmp))
+        {
+            reason = $"the program folder {a} is not the folder of the running program, {b}";
+            return null;
+        }
+        return a;
+    }
+
+    /// <summary>The folder's real path, as the system resolves it, without a trailing separator: every link and
+    /// junction on the way is followed and, on Windows, short (8.3) names and letter case become the stored ones, so
+    /// two spellings of one folder give one string. Throws IOException when the folder cannot be opened.</summary>
+    internal static string CanonicalFolder(string folder)
+    {
+        string full = Path.GetFullPath(folder);
+        return Path.TrimEndingDirectorySeparator(OperatingSystem.IsWindows() ? FinalPathWindows(full) : RealPathUnix(full));
+    }
+
+    private static unsafe string FinalPathWindows(string full)
+    {
+        string longPath = full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal) ? full
+            : full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..]
+            : @"\\?\" + full;
+        using SafeFileHandle folder = Kernel32.CreateFile(longPath, Kernel32.FileReadAttributes,
+            (uint)(FileShare.ReadWrite | FileShare.Delete), 0, Kernel32.OpenExisting, Kernel32.FileFlagBackupSemantics, 0);
+        if (folder.IsInvalid) throw new IOException($"{full} could not be opened (error {Marshal.GetLastPInvokeError()})");
+        char[] buffer = new char[512];
+        while (true)
+        {
+            uint n;
+            fixed (char* p = buffer) n = Kernel32.GetFinalPathNameByHandle(folder, p, (uint)buffer.Length, 0);
+            if (n == 0) throw new IOException($"the real path of {full} is unknown (error {Marshal.GetLastPInvokeError()})");
+            if (n < (uint)buffer.Length)
+            {
+                // Success: n characters without the terminating zero, in the \\?\ form.
+                string s = new(buffer, 0, (int)n);
+                return s.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + s[8..]
+                    : s.StartsWith(@"\\?\", StringComparison.Ordinal) ? s[4..]
+                    : s;
+            }
+            // Too small: n is the size needed, with the zero. No Windows path is longer than 32,767 characters.
+            if (n > 32_768) throw new IOException($"the real path of {full} is longer than any Windows path");
+            buffer = new char[n];
+        }
+    }
+
+    private static unsafe string RealPathUnix(string full)
+    {
+        byte* real = Libc.RealPath(full, null);
+        if (real == null) throw new IOException($"the real path of {full} is unknown (error {Marshal.GetLastPInvokeError()})");
+        try
+        {
+            return Marshal.PtrToStringUTF8((nint)real)!;
+        }
+        finally
+        {
+            NativeMemory.Free(real);
+        }
     }
 
     public static LoaderOptions Defaults()
     {
         var arch = RuntimeInformation.ProcessArchitecture;
         bool windows = OperatingSystem.IsWindows();
+        string? folder = ConfirmProgramFolder(AppContext.BaseDirectory, Environment.ProcessPath, out string problem);
         return new LoaderOptions
         {
-            BaseDirectory = AppContext.BaseDirectory,
+            BaseDirectory = folder ?? AppContext.BaseDirectory,
             Architecture = arch,
             Windows = windows,
-            SingleFile = IsSingleFile(),
+            ProgramFolderProblem = folder == null ? problem : null,
             ExpectedSha256 = NativeExpected.Sha256For(windows ? (arch == Architecture.Arm64 ? "win-arm64" : "win-x64") :
                 arch == Architecture.X64 ? "linux-x64" : "none"),
             ExpectedAbi = NativeExpected.Abi,
@@ -101,8 +168,8 @@ internal static class NativeLibraryLoader
 
     public static LoadResult TryLoad(LoaderOptions o)
     {
-        if (o.SingleFile)
-            return new(NativeStatus.Disabled, "single-file build: the native library is never loaded", null, null);
+        if (o.ProgramFolderProblem != null)
+            return new(NativeStatus.Disabled, "the native library is not looked for: " + o.ProgramFolderProblem, null, null);
         if (o.Architecture is not (Architecture.X64 or Architecture.Arm64) || (!o.Windows && o.Architecture != Architecture.X64))
             return new(NativeStatus.NotFound, $"no native library is built for {RuntimeInformation.OSDescription} {o.Architecture}", null, null);
         if (o.ExpectedSha256 == null)

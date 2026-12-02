@@ -67,9 +67,13 @@ Shipped libraries are built by CI only, on pinned runner images, twice on fresh 
 
 The decision to load is made before any code of the file runs:
 
-1. A **single-file build** (the standalone `osmium-<version>-<rid>.exe`) never looks for the library, whatever lies
-   beside it: such a file usually sits in Downloads, where a planted copy could wait. It uses the built-in encoders
-   and says so in `osmium version`.
+1. Osmium confirms its own folder: the folder the runtime reports (`AppContext.BaseDirectory`) must be the folder of
+   the running program file (`Environment.ProcessPath`), both resolved to their real path (links, junctions, short
+   8.3 names and letter case as the file system stores them). Normal, single-file and native AOT builds pass. A
+   bundle that extracts itself to a temporary folder, or a program started through another host (`dotnet x.dll`),
+   does not, and then nothing is looked for: the built-in encoders are used, and `osmium version` says why. A
+   single-file program, such as the standalone `osmium-<version>-<rid>.exe` that usually sits in Downloads, is checked
+   like any other: a library planted beside it fails step 4 and never runs.
 2. Osmium.Core knows the SHA-256 of the library it was built with. If it was built without one, nothing is loaded.
 3. Exactly one path is opened: the program's own folder plus `osmium_native-<arch>.dll` for the process's
    architecture (an x64 process on an ARM64 PC loads the x64 file). Never the current folder, `PATH`, the temporary

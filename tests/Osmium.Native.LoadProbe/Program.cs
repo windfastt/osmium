@@ -70,7 +70,7 @@ public static partial class Program
         Print("generation", NativeEncoders.ActiveGeneration.Id);
         Print("message", NativeEncoders.StatusMessage);
         Print("describe", NativeEncoders.Describe());
-        Print("single_file", NativeLibraryLoader.IsSingleFile());
+        Print("program_folder", NativeLibraryLoader.ConfirmProgramFolder(AppContext.BaseDirectory, Environment.ProcessPath, out var why) ?? "unconfirmed: " + why);
         Print("mapped", LibraryMapped());
         Print("fingerprint", Convert.ToHexString(Protocol.EngineFingerprint()));
     }

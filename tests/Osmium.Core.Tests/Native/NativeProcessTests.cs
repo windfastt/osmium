@@ -156,32 +156,48 @@ public sealed class NativeProcessTests
         Assert.False(File.Exists(markerFile), "code of the planted library ran");
     }
 
-    /// <summary>The standalone CLI is a single-file program that usually sits in Downloads. A library beside a
-    /// single-file build is never looked at: its code never runs, whatever its name.</summary>
-    [Fact]
-    public void ASingleFileBuildNeverLoadsALibraryBesideIt()
+    /// <summary>The standalone CLI is a single-file program that usually sits in Downloads, where a planted library
+    /// could wait, and the app's jobs run in a native AOT program. In both, assemblies have no location; the program
+    /// confirms its folder like any other build and loads only the library whose hash it knows: a planted one is
+    /// refused before any of its code runs; the real one beside it is used.</summary>
+    [Theory]
+    [InlineData("single-file", "OSMIUM_LOADPROBE_SINGLEFILE", "-p:PublishSingleFile=true --self-contained false")]
+    [InlineData("native AOT", "OSMIUM_LOADPROBE_AOT", "-p:PublishAot=true")]
+    public void AProgramWithoutAssemblyFilesLoadsOnlyTheCheckedLibraryBesideIt(string build, string variable, string publish)
     {
-        string? single = Environment.GetEnvironmentVariable("OSMIUM_LOADPROBE_SINGLEFILE");
-        if (string.IsNullOrEmpty(single))
+        string? probe = Environment.GetEnvironmentVariable(variable);
+        if (probe != null && probe.StartsWith("none:", StringComparison.Ordinal))
+            Assert.Skip($"no {build} probe on this runner ({probe[5..].Trim()})");
+        if (string.IsNullOrEmpty(probe))
         {
-            if (NativeEncoders.Mode == EncoderMode.Native) Assert.Fail("OSMIUM_LOADPROBE_SINGLEFILE is not set (native.yml publishes the single-file probe).");
-            Assert.Skip("needs the single-file probe: dotnet publish tests/Osmium.Native.LoadProbe -p:PublishSingleFile=true, path in OSMIUM_LOADPROBE_SINGLEFILE");
+            if (NativeEncoders.Mode == EncoderMode.Native) Assert.Fail($"{variable} is not set (native.yml publishes the {build} probe, or sets \"none: <why>\").");
+            Assert.Skip($"needs the {build} probe: dotnet publish tests/Osmium.Native.LoadProbe -r <rid> {publish}, path in {variable}");
         }
+        RequireLibrary();
         string? marker = NativeTestSupport.MarkerLibrary();
         if (marker == null) Assert.Fail("the marker library is not built");
         using var t = new NativeTestSupport.TempFolder();
-        string exe = Path.Combine(t.Path, Path.GetFileName(single));
-        File.Copy(single, exe);
-        File.Copy(marker, Path.Combine(t.Path, NativeTestSupport.LibraryFileName));
+        string exe = Path.Combine(t.Path, Path.GetFileName(probe));
+        File.Copy(probe, exe);
+        string lib = Path.Combine(t.Path, NativeTestSupport.LibraryFileName);
+        File.Copy(marker, lib);
         string markerFile = Path.Combine(t.Path, "marker.txt");
         var r = Run(exe, ["encode"], Env(("OSMIUM_MARKER_FILE", markerFile)));
         Assert.Equal("managed-1", r["generation"]);
         Assert.Equal("False", r["mapped"]);
-        Assert.False(File.Exists(markerFile), "code of the library beside the single-file program ran");
-        var s = Run(exe, ["status"], Env(("OSMIUM_ENCODERS", "native")));
-        Assert.Equal("Disabled", s["status"]);
-        Assert.Equal("True", s["single_file"]);
-        Assert.Contains("single-file", s["message"]);
+        Assert.False(File.Exists(markerFile), $"code of the library planted beside the {build} program ran");
+        var s = Run(exe, ["status"], Env(("OSMIUM_MARKER_FILE", markerFile)));
+        Assert.Equal("Mismatch", s["status"]);
+        Assert.Equal(NativeLibraryLoader.CanonicalFolder(t.Path), s["program_folder"]);
+        Assert.False(File.Exists(markerFile));
+
+        // Not loaded: on Windows a loaded file could not be deleted.
+        File.Delete(lib);
+        File.Copy(LibraryHere, lib);
+        var real = Run(exe, ["encode"]);
+        Assert.Equal("native-1", real["generation"]);
+        Assert.Equal("True", real["mapped"]);
+        Assert.StartsWith("ok", real["lzma"]);
     }
 
     [Fact]

@@ -44,6 +44,32 @@ internal static class NativeTestSupport
         return File.Exists(path) ? path : null;
     }
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetShortPathNameW(string longPath, char[] shortPath, int size);
+
+    /// <summary>Windows: the short (8.3) spelling of an existing path, or null.</summary>
+    public static string? ShortPath(string path)
+    {
+        var buffer = new char[1024];
+        int n = GetShortPathNameW(path, buffer, buffer.Length);
+        return n == 0 || n >= buffer.Length ? null : new string(buffer, 0, n);
+    }
+
+    /// <summary>Windows: a junction at <paramref name="link"/> to the folder <paramref name="target"/> (unlike a
+    /// symbolic link, it needs no privilege).</summary>
+    public static void CreateJunction(string link, string target)
+    {
+        using var p = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe")
+        {
+            ArgumentList = { "/c", "mklink", "/J", link, target },
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+        })!;
+        p.StandardOutput.ReadToEnd();
+        p.WaitForExit();
+        Assert.Equal(0, p.ExitCode);
+    }
+
     /// <summary>A new empty folder under the system temporary folder, deleted by <see cref="IDisposable.Dispose"/>.</summary>
     public sealed class TempFolder : IDisposable
     {

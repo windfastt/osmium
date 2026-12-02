@@ -180,10 +180,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { name: linux-x64, os: ubuntu-24.04, target: linux-x64, dotnet_arch: '' }
-          - { name: win-x64, os: windows-2025, target: win-x64, dotnet_arch: '' }
-          - { name: win-arm64 (native), os: windows-11-arm, target: win-arm64, dotnet_arch: '' }
-          - { name: win-x64 under emulation on ARM64, os: windows-11-arm, target: win-x64, dotnet_arch: x64 }
+          - { name: linux-x64, os: ubuntu-24.04, target: linux-x64, dotnet_arch: '', aot: true }
+          - { name: win-x64, os: windows-2025, target: win-x64, dotnet_arch: '', aot: true }
+          - { name: win-arm64 (native), os: windows-11-arm, target: win-arm64, dotnet_arch: '', aot: true }
+          - { name: win-x64 under emulation on ARM64, os: windows-11-arm, target: win-x64, dotnet_arch: x64, aot: false }
     steps:
       - uses: actions/checkout@v5
       # PowerShell on the ARM64 runner image occasionally crashes at startup while setup-dotnet runs; one retry.
@@ -230,6 +230,19 @@ jobs:
           if (-not (Get-ChildItem artifacts/probe-single | Where-Object Name -match 'osmium_native')) { throw 'the native library went into the single-file bundle' }
           $exe = Get-ChildItem artifacts/probe-single -File | Where-Object Name -match '^Osmium\.Native\.LoadProbe(\.exe)?$' | Select-Object -First 1
           "OSMIUM_LOADPROBE_SINGLEFILE=$($exe.FullName)" >> $env:GITHUB_ENV
+      - name: Native AOT probe for the same test (the app's jobs run in a native AOT program)
+        shell: pwsh
+        run: |
+          if ('${{ matrix.aot }}' -ne 'true') {
+            # An x64 .NET on an ARM64 runner: the x64 native toolchain is not what this leg checks.
+            "OSMIUM_LOADPROBE_AOT=none: x64 .NET under emulation; the x64 and ARM64 legs publish one" >> $env:GITHUB_ENV
+            exit 0
+          }
+          dotnet publish tests/Osmium.Native.LoadProbe -c Release -r ${{ matrix.target }} -p:PublishAot=true -o artifacts/probe-aot
+          if ($LASTEXITCODE) { throw 'native AOT publish failed' }
+          Get-ChildItem artifacts/probe-aot | Format-Table Name, Length
+          $exe = Get-ChildItem artifacts/probe-aot -File | Where-Object Name -match '^Osmium\.Native\.LoadProbe(\.exe)?$' | Select-Object -First 1
+          "OSMIUM_LOADPROBE_AOT=$($exe.FullName)" >> $env:GITHUB_ENV
       - name: Core tests with the native encoders (required, never skipped)
         env:
           OSMIUM_ENCODERS: native

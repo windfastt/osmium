@@ -187,4 +187,26 @@ internal static partial class Kernel32
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, out ByHandleFileInformation info);
+
+    public const uint FileReadAttributes = 0x80;
+    public const uint OpenExisting = 3;
+    public const uint FileFlagBackupSemantics = 0x02000000;   // needed to open a folder
+
+    [LibraryImport("kernel32.dll", EntryPoint = "CreateFileW", SetLastError = true, StringMarshalling = StringMarshalling.Utf16)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static partial Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string fileName, uint access, uint share, nint security,
+        uint disposition, uint flags, nint template);
+
+    [LibraryImport("kernel32.dll", EntryPoint = "GetFinalPathNameByHandleW", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    public static unsafe partial uint GetFinalPathNameByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle file, char* buffer, uint size, uint flags);
+}
+
+/// <summary>The C library function the loader uses on Linux.</summary>
+internal static unsafe partial class Libc
+{
+    /// <summary>realpath(3) with a null buffer: the result is allocated with malloc and released with free
+    /// (NativeMemory.Free).</summary>
+    [LibraryImport("libc", EntryPoint = "realpath", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    public static partial byte* RealPath(string path, byte* resolved);
 }

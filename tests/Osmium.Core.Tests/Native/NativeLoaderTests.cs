@@ -15,7 +15,7 @@ public sealed class NativeLoaderTests
     private static LoaderOptions Options(string folder, string? sha) => NativeLibraryLoader.Defaults() with
     {
         BaseDirectory = folder,
-        SingleFile = false,
+        ProgramFolderProblem = null,
         ExpectedSha256 = sha,
     };
 
@@ -63,9 +63,8 @@ public sealed class NativeLoaderTests
         {
             var mismatch = NativeLibraryLoader.TryLoad(Options(t.Path, RealSha256()));
             Assert.Equal(NativeStatus.Mismatch, mismatch.Status);
-            var single = NativeLibraryLoader.TryLoad(Options(t.Path, RealSha256()) with { SingleFile = true });
-            Assert.Equal(NativeStatus.Disabled, single.Status);
-            Assert.Contains("single-file", single.Message);
+            var unconfirmed = NativeLibraryLoader.TryLoad(Options(t.Path, RealSha256()) with { ProgramFolderProblem = "a test" });
+            Assert.Equal(NativeStatus.Disabled, unconfirmed.Status);
             Assert.False(File.Exists(markerFile), "code of the planted library ran");
             File.Delete(planted);
         }
@@ -85,15 +84,94 @@ public sealed class NativeLoaderTests
     }
 
     [Fact]
-    public void ASingleFileBuildLooksForNothing()
+    public void AnUnconfirmedProgramFolderLooksForNothing()
     {
-        var r = NativeLibraryLoader.TryLoad(Options(AppContext.BaseDirectory, RealSha256()) with { SingleFile = true });
+        var r = NativeLibraryLoader.TryLoad(Options(AppContext.BaseDirectory, RealSha256())
+            with { ProgramFolderProblem = "the program folder /x is not the folder of the running program, /y" });
         Assert.Equal(NativeStatus.Disabled, r.Status);
+        Assert.Contains("not looked for", r.Message);
         Assert.Null(r.Path);
+        Assert.Null(r.Api);
+    }
+
+    // ------------------------------------------------------------------ the program folder
+
+    [Fact]
+    public void TheTestProgramsFolderIsConfirmed()
+    {
+        var folder = NativeLibraryLoader.ConfirmProgramFolder(AppContext.BaseDirectory, Environment.ProcessPath, out var why);
+        Assert.True(folder != null, why);
+        Assert.Equal(NativeLibraryLoader.CanonicalFolder(AppContext.BaseDirectory), folder);
+        Assert.Null(NativeLibraryLoader.Defaults().ProgramFolderProblem);
     }
 
     [Fact]
-    public void ThisTestProcessIsNotASingleFileBuild() => Assert.False(NativeLibraryLoader.IsSingleFile());
+    public void TheProgramFolderMustBeTheRunningProgramsFolder()
+    {
+        using var t = new NativeTestSupport.TempFolder();
+        string app = Path.Combine(t.Path, "app"), other = Path.Combine(t.Path, "other");
+        Directory.CreateDirectory(app);
+        Directory.CreateDirectory(other);
+        string real = NativeLibraryLoader.CanonicalFolder(app);
+        Assert.True(Path.IsPathFullyQualified(real));
+        Assert.Equal(real, NativeLibraryLoader.CanonicalFolder(real));
+        string exe = Path.Combine(app, "osmium.exe");
+        // The same folder, with or without a trailing separator.
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(app, exe, out _));
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(app + Path.DirectorySeparatorChar, exe, out _));
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(Path.Combine(app, "sub", ".."), exe, out _));
+        // A self-extracting bundle runs from a temporary folder; another host runs elsewhere; no path at all.
+        Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(other, exe, out var why));
+        Assert.Contains("is not the folder of the running program", why);
+        Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(app, Path.Combine(other, "dotnet"), out _));
+        Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(app, null, out _));
+        Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(app, "", out _));
+        Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(null, exe, out _));
+        // A folder that does not exist cannot be confirmed.
+        Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(Path.Combine(t.Path, "gone"), Path.Combine(t.Path, "gone", "osmium.exe"), out why));
+        Assert.Contains("could not be resolved", why);
+        // Letter case: the same folder on Windows, another (missing) folder elsewhere.
+        string upper = Path.Combine(t.Path, "APP");
+        if (OperatingSystem.IsWindows()) Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(upper, exe, out _));
+        else Assert.Null(NativeLibraryLoader.ConfirmProgramFolder(upper, exe, out _));
+    }
+
+    [Fact]
+    public void AFolderReachedThroughALinkIsItsTarget()
+    {
+        using var t = new NativeTestSupport.TempFolder();
+        string app = Path.Combine(t.Path, "app"), link = Path.Combine(t.Path, "link");
+        Directory.CreateDirectory(app);
+        if (OperatingSystem.IsWindows()) NativeTestSupport.CreateJunction(link, app);   // a symbolic link needs a privilege
+        else Directory.CreateSymbolicLink(link, app);
+        string real = NativeLibraryLoader.CanonicalFolder(app);
+        Assert.Equal(real, NativeLibraryLoader.CanonicalFolder(link));
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(link, Path.Combine(app, "osmium"), out _));
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(app, Path.Combine(link, "osmium"), out _));
+        // A link on the way, not only at the end.
+        string inner = Path.Combine(app, "inner");
+        Directory.CreateDirectory(inner);
+        Assert.Equal(NativeLibraryLoader.CanonicalFolder(inner),
+            NativeLibraryLoader.ConfirmProgramFolder(Path.Combine(link, "inner"), Path.Combine(inner, "osmium"), out _));
+    }
+
+    /// <summary>Windows: the folder of a program started by its short (8.3) path, as from a TEMP variable like
+    /// C:\Users\RUNNER~1\..., is the folder of its long path.</summary>
+    [Fact]
+    public void AShortFolderNameIsTheSameFolder()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Windows only: short (8.3) names exist only there.");
+        using var t = new NativeTestSupport.TempFolder();
+        string app = Path.Combine(t.Path, "a folder with a long name");
+        Directory.CreateDirectory(app);
+        string? shortName = NativeTestSupport.ShortPath(app);
+        if (shortName == null || string.Equals(Path.GetFileName(shortName), Path.GetFileName(app), StringComparison.OrdinalIgnoreCase))
+            Assert.Skip($"the volume of {app} makes no short names");
+        string real = NativeLibraryLoader.CanonicalFolder(app);
+        Assert.Equal(real, NativeLibraryLoader.CanonicalFolder(shortName));
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(app, Path.Combine(shortName, "osmium.exe"), out _));
+        Assert.Equal(real, NativeLibraryLoader.ConfirmProgramFolder(shortName, Path.Combine(app, "osmium.exe"), out _));
+    }
 
     [Theory]
     [InlineData("abi")]
@@ -121,7 +199,7 @@ public sealed class NativeLoaderTests
         NativeTestSupport.RequireNative();
         var r = NativeLibraryLoader.TryLoad(NativeLibraryLoader.Defaults());
         Assert.Equal(NativeStatus.Active, r.Status);
-        Assert.Equal(Path.GetFullPath(RealLibrary), r.Path);
+        Assert.Equal(Path.Combine(NativeLibraryLoader.CanonicalFolder(AppContext.BaseDirectory), NativeTestSupport.LibraryFileName), r.Path);
         Assert.Equal(EncoderGeneration.Native1, EncoderGeneration.Active);
         Assert.StartsWith("native (LZMA SDK 26.06, Zstandard 1.5.7)", NativeEncoders.Describe());
     }
