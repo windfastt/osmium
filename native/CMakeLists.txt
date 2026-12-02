@@ -137,8 +137,17 @@ else()
   if(OSN_ARCH STREQUAL "x64")
     list(APPEND OSN_C_FLAGS -fcf-protection=full)
   endif()
+  set(OSN_LZMA_SAN_EXCEPTIONS)
   if(OSN_SANITIZE)
     list(APPEND OSN_C_FLAGS -g -fno-omit-frame-pointer "-fsanitize=${OSN_SANITIZE}")
+    if(OSN_SANITIZE MATCHES "undefined")
+      # Every finding is fatal. Two idioms of the LZMA SDK's files only are left unchecked: it reads unaligned 16-
+      # and 32-bit values on purpose where the CPU allows it (CpuArch.h: GetUi16/GetUi32 are plain loads when
+      # MY_CPU_LE_UNALIGN is defined, as on x64 and ARM64), and it multiplies signed offsets by shifting
+      # (LzFindOpt.c: (diff + ...) << 1 with a negative diff). Zstandard and the interface layer keep every check.
+      list(APPEND OSN_C_FLAGS -fno-sanitize-recover=undefined)
+      set(OSN_LZMA_SAN_EXCEPTIONS -fno-sanitize=alignment,shift-base)
+    endif()
   else()
     list(APPEND OSN_C_FLAGS -D_FORTIFY_SOURCE=3)
   endif()
@@ -150,8 +159,13 @@ else()
       -Wmissing-prototypes -Wcast-qual -Wformat=2 -Werror)
   set(OSN_LINK_FLAGS -Wl,-z,relro,-z,now,-z,noexecstack -Wl,--build-id=sha1 -Wl,--gc-sections -Wl,--no-undefined
       "-Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/osmium_native.map")
+  set(OSN_SAN_LINK)
   if(OSN_SANITIZE)
-    list(APPEND OSN_LINK_FLAGS "-fsanitize=${OSN_SANITIZE}")
+    list(APPEND OSN_SAN_LINK "-fsanitize=${OSN_SANITIZE}")
+    if(OSN_SANITIZE MATCHES "undefined")
+      list(APPEND OSN_SAN_LINK -fno-sanitize-recover=undefined)
+    endif()
+    list(APPEND OSN_LINK_FLAGS ${OSN_SAN_LINK})
   endif()
 endif()
 
@@ -178,7 +192,8 @@ add_library(osn_core OBJECT ${OSN_SHIM_SOURCES} ${OSN_LZMA_SOURCES} ${OSN_ZSTD_S
 target_include_directories(osn_core PRIVATE ${OSN_INCLUDES})
 target_compile_definitions(osn_core PRIVATE ${OSN_DEFINES})
 target_compile_options(osn_core PRIVATE ${OSN_C_FLAGS})
-set_source_files_properties(${OSN_LZMA_SOURCES} ${OSN_ZSTD_SOURCES} PROPERTIES COMPILE_OPTIONS "${OSN_UPSTREAM_WARN}")
+set_source_files_properties(${OSN_ZSTD_SOURCES} PROPERTIES COMPILE_OPTIONS "${OSN_UPSTREAM_WARN}")
+set_source_files_properties(${OSN_LZMA_SOURCES} PROPERTIES COMPILE_OPTIONS "${OSN_UPSTREAM_WARN};${OSN_LZMA_SAN_EXCEPTIONS}")
 set_source_files_properties(${OSN_SHIM_SOURCES} PROPERTIES COMPILE_OPTIONS "${OSN_SHIM_WARN}")
 set_target_properties(osn_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
@@ -206,6 +221,7 @@ if(OSN_BUILD_TESTS)
   target_include_directories(osn_testdec PRIVATE ${OSN_INCLUDES})
   target_compile_definitions(osn_testdec PRIVATE ${OSN_DEFINES})
   target_compile_options(osn_testdec PRIVATE ${OSN_C_FLAGS} ${OSN_UPSTREAM_WARN})
+  set_source_files_properties("${LZ}/LzmaDec.c" PROPERTIES COMPILE_OPTIONS "${OSN_LZMA_SAN_EXCEPTIONS}")
 
   # The self-test links the very objects of the library (so it can also ask the compiled Zstandard what it accepts)
   # and the test decoders.
@@ -216,9 +232,7 @@ if(OSN_BUILD_TESTS)
   target_link_libraries(osn_selftest PRIVATE osn_testdec)
   if(NOT WIN32)
     target_link_libraries(osn_selftest PRIVATE pthread)
-    if(OSN_SANITIZE)
-      target_link_options(osn_selftest PRIVATE "-fsanitize=${OSN_SANITIZE}")
-    endif()
+    target_link_options(osn_selftest PRIVATE ${OSN_SAN_LINK})
   endif()
 
   # A library with the right exports whose start-up code writes a file named by OSMIUM_MARKER_FILE: the loader

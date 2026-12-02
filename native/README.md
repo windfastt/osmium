@@ -117,6 +117,22 @@ and the default exclusions skip `*.partial-*` files, so they are not compressed 
 Every block is decoded again by the built-in decoder and compared before it is written, as long as *Verify every
 block* is on (the default). With it off, an encoder fault would go unnoticed, as with the built-in encoders.
 
+## Memory, threads and checks
+
+- Every call allocates through its own counting allocator, which refuses any allocation past the call's cap. The
+  cap is the method's memory estimate minus the bound-sized output buffer, plus 1 MiB: the input is counted by the
+  pipeline, and the exact-length copy of the output is made after the native memory is freed, so input, output and
+  native memory together stay within what Osmium reserves for the block.
+- Zstandard reads the input in place (`ZSTD_c_stableInBuffer`, one context per call, never reused or reset) and gets
+  it in whole blocks, with one final call that adds nothing; so its output does not depend on how the input is fed,
+  and no window-sized copy of the input is allocated.
+- LZMA may run its match finder on a helper thread (only for a block of at least 1 MiB, when the caller allows two
+  threads and no other native LZMA encode has the helper); the bytes are the same with one or two threads.
+- The self-test runs under the thread sanitizer (parallel encodes with the helper thread) and under the address and
+  undefined-behaviour sanitizers. Known upstream idioms are excused, each for the LZMA SDK's files only and each
+  explained where it is set: the helper thread's stop flag (`tests/tsan.supp`), and unaligned loads and shifts of
+  negative offsets (`CMakeLists.txt`).
+
 ## Encoder generations
 
 An encoder generation is a fixed set of encoder implementations and settings with its own golden vectors:

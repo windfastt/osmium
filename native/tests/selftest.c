@@ -236,7 +236,10 @@ static void check_params(void)
 #define L_EDGE(field, bad, good) do { x = l; x.field = (bad); CHECK(lzma_try(x) == OSN_E_PARAM, "lzma " #field "=" #bad); \
                                       x.field = (good); CHECK(lzma_try(x) == OSN_OK, "lzma " #field "=" #good); } while (0)
     L_EDGE(dict_size, (1u << 16) - 1, 1u << 16);
-    L_EDGE(dict_size, (1u << 29) + 1, 1u << 29);
+    /* A 512 MiB dictionary allocates its whole 4 GiB match finder, even for 16 bytes: accepted means anything but
+     * OSN_E_PARAM (a system without 4 GiB to spare answers OSN_E_NOMEM). */
+    x = l; x.dict_size = (1u << 29) + 1; CHECK(lzma_try(x) == OSN_E_PARAM, "lzma dict_size above the maximum");
+    x.dict_size = 1u << 29; CHECK(lzma_try(x) != OSN_E_PARAM, "lzma dict_size at the maximum");
     L_EDGE(lc, 9, 8);
     L_EDGE(lp, 5, 4);
     L_EDGE(pb, 5, 4);
