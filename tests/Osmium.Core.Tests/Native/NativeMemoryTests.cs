@@ -45,6 +45,39 @@ public sealed class NativeMemoryTests
             Check(c, EncoderVectorTests.Input(c.Input));
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public void BalancedsLargestLzmaBlockFitsUnderTheCap(int threads)
+    {
+        NativeTestSupport.RequireNative();
+        // Balanced: LZMA with a 32 MiB dictionary (Profiles.cs) on blocks of up to 64 MiB. The match finder allocates
+        // all its memory before the first progress call, so stopping there shows the whole peak at once; a cap below
+        // the need would have failed the block before any progress.
+        var m = (MethodBase)MethodRegistry.Default.Get("lzma");
+        var p = m.Normalize(ParamValues.Of(("dict", 32L << 20)));
+        const int len = 64 << 20;
+        var input = VectorInputs.Large(len, 21);
+        using var cts = new CancellationTokenSource();
+        var ctx = new CodecContext { Token = cts.Token, MaxThreads = threads, Progress = _ => cts.Cancel() };
+        Assert.ThrowsAny<OperationCanceledException>(() => m.Encode(input, p, ctx));
+        var stats = NativeEncode.LastStats;
+        ulong bound = NativeBounds.Lzma(len);
+        long estimate = m.EncodeMemory(p, len);
+        ulong cap = NativeEncode.MemCap(estimate, bound);
+        var spec = PipelineSpec.Of(m, p);
+        long reservation = Math.Max(spec.EncodeMemory(len), spec.DecodeMemory(len)) + 2L * len;
+        _out.WriteLine($"threads {stats.ThreadsUsed}: native peak {stats.PeakBytes >> 20} MiB, cap {cap >> 20} MiB, " +
+                       $"estimate {estimate >> 20} MiB, reservation {reservation >> 20} MiB");
+        Assert.Equal((uint)threads, stats.ThreadsUsed);
+        Assert.True(stats.PeakBytes <= cap, $"native peak {stats.PeakBytes} above the cap {cap}");
+        Assert.True(len + (long)bound + (long)stats.PeakBytes <= reservation, "input, output and native memory exceed the reservation");
+        // Subtracting the input and the exact-length copy as well would have left too little for this block.
+        long withEveryBuffer = estimate - len - 2 * (long)bound + (1 << 20);
+        Assert.True((long)stats.PeakBytes > withEveryBuffer, "the narrower cap would have been enough after all");
+        Assert.Equal(0UL, stats.LiveBytesAfter);
+    }
+
     [Fact]
     public void ZstdLevels20To22WithLargeWindowsFitTheirEstimate()
     {
