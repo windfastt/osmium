@@ -48,6 +48,7 @@ public class CoreParityTests
 
         using var doc = JsonDocument.Parse(first);
         var root = doc.RootElement;
+        Assert.Equal(Osmium.Core.Codecs.Native.EncoderGeneration.Active.Id, root.GetProperty("encoderGeneration").GetString());
         var codecs = root.GetProperty("codecs").EnumerateArray().ToList();
         Assert.All(codecs, c =>
         {
