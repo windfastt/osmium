@@ -12,5 +12,10 @@
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Osmium.Desktop.Tests" />
+    <!-- The two executables and their tests: the isolated data folders of the self-test (AppPaths.Override). -->
+    <InternalsVisibleTo Include="Osmium.App" />
+    <InternalsVisibleTo Include="Osmium.Window" />
+    <InternalsVisibleTo Include="Osmium.Tray.Tests" />
+    <InternalsVisibleTo Include="Osmium.Ui.Tests" />
   </ItemGroup>
 </Project>

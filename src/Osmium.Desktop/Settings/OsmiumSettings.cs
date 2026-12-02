@@ -338,11 +338,20 @@ public static class AppPaths
 {
     public static bool Portable { get; } = File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "osmium.portable"));
 
-    public static string Roaming => Portable
+    /// <summary>
+    /// A folder that replaces both roots, and so every path below them (settings, rules, history, logs and whatever is
+    /// kept under <see cref="Roaming"/> or <see cref="Local"/>). Set only by the executables' self-test and probe
+    /// modes, so that such a run never reads or writes the user's data; null, the default, changes nothing.
+    /// </summary>
+    internal static string? Override { get; set; }
+
+    public static string Roaming => Override is { } root ? System.IO.Path.Combine(root, "Roaming")
+        : Portable
         ? System.IO.Path.Combine(AppContext.BaseDirectory, "data")
         : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Osmium");
 
-    public static string Local => Portable
+    public static string Local => Override is { } root ? System.IO.Path.Combine(root, "Local")
+        : Portable
         ? System.IO.Path.Combine(AppContext.BaseDirectory, "data", "local")
         : System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Osmium");
 
