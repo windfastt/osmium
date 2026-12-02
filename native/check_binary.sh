@@ -2,7 +2,7 @@
 # Checks the Linux build of the library; any failure ends with a non-zero status.
 #   native/check_binary.sh <libosmium_native-x64.so> [<build folder with the object files>]
 # - NEEDED only libc.so.6 (libm.so.6 tolerated); no RPATH or RUNPATH; no text relocations
-# - BIND_NOW, a GNU_RELRO segment and a non-executable GNU_STACK
+# - BIND_NOW, a GNU_RELRO segment, a non-executable GNU_STACK and the IBT, SHSTK property note
 # - exactly the osn_* functions of osmium_native.map defined in the dynamic symbol table
 # - no decoder in the library or its objects: no ZSTD_decompress*, ZSTD_createDCtx*, ZSTD_DCtx*, ZSTD_decodeFrame*
 #   or LzmaDec_* symbol; the FSE/HUF table readers that survived --gc-sections are listed for review
@@ -37,6 +37,8 @@ segs=$(readelf -lW "$lib")
 echo "$segs" | grep -q 'GNU_RELRO' && ok "GNU_RELRO" || bad "GNU_RELRO missing"
 stack=$(echo "$segs" | awk '$1 == "GNU_STACK" { print $NF == "E" || $(NF-1) ~ /E/ ? "exec" : "noexec" }')
 [ "$stack" = noexec ] && ok "GNU_STACK not executable" || bad "GNU_STACK is executable or missing ($stack)"
+# -fcf-protection=full: the GNU property note marks the library for indirect branch tracking and the shadow stack.
+readelf -n "$lib" | grep -q 'x86 feature: IBT, SHSTK' && ok "IBT and SHSTK property note" || bad "the IBT, SHSTK property note is missing"
 
 expected=$(sed -n 's/^ *\(osn_[a-z0-9_]*\);$/\1/p' "$(dirname "$0")/osmium_native.map" | sort | tr '\n' ' ')
 exported=$(nm -D --defined-only "$lib" | awk '{ print $NF }' | sort | tr '\n' ' ')

@@ -5,7 +5,7 @@
 .DESCRIPTION
   - dependencies: only KERNEL32.dll
   - headers: machine type matching the file name; Dynamic base, High Entropy VA, NX compatible, Control Flow Guard;
-    CET compatible on x64; the dependent-load flag 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32) in the load configuration
+    CET compatible and EH continuation metadata on x64; the dependent-load flag 0x800 (LOAD_LIBRARY_SEARCH_SYSTEM32) in the load configuration
   - exports: exactly the osn_* functions of osmium_native.def
   - no decoder: no ZSTD_decompress*, ZSTD_createDCtx*, ZSTD_DCtx*, ZSTD_decodeFrame* or LzmaDec_* symbol in the
     linker map; the FSE/HUF table readers kept by /OPT:REF are listed for review
@@ -50,6 +50,10 @@ if ($loadConfig -match '([0-9A-Fa-f]+)\s+Dependent Load Flag') {
     else { Bad ('dependent load flag is 0x{0:X}, expected 0x800' -f $value) }
 } else { Bad 'no dependent load flag in the load configuration' }
 if ($loadConfig -match 'CF Instrumented') { Ok 'CFG instrumented' } else { Bad 'load configuration lacks CF Instrumented' }
+if ($Arch -eq 'x64') {
+    if ($loadConfig -match 'EH Continuation') { Ok 'EH continuation metadata (/guard:ehcont)' }
+    else { Bad 'load configuration lacks EH Continuation (/guard:ehcont)' }
+}
 
 # Exports
 $def = Get-Content (Join-Path $PSScriptRoot 'osmium_native.def') | Where-Object { $_ -match '^\s+osn_\w+\s*$' } |
