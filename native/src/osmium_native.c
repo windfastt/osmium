@@ -101,6 +101,7 @@ typedef struct osn_tracker {
 #if defined(OSN_FUZZING)
 /* Fuzz builds only: fail the N-th allocation of the current call (0 = never). */
 static _Thread_local uint64_t g_fail_at;
+void osn_fuzz_fail_allocation(uint64_t n);
 void osn_fuzz_fail_allocation(uint64_t n) { g_fail_at = n; }
 #endif
 
