@@ -8,7 +8,7 @@ namespace Osmium.Core.Archives.Zip;
 /// What may go into a ZIP file: names that every system extracts where they say, and only the regular files the scan
 /// found, opened without following a link that has taken a file's place since.
 /// </summary>
-internal static class ZipSources
+internal static partial class ZipSources
 {
     /// <summary>A name that cannot go into a ZIP file: why, and how many of its characters reach the part at fault
     /// (the whole name, or a folder above it).</summary>
@@ -170,10 +170,10 @@ internal static class ZipSources
         throw Marshal.GetExceptionForHR(unchecked((int)0x80070000) | error) ?? new IOException(Marshal.GetPInvokeErrorMessage(error));
     }
 
-    [DllImport("libc", SetLastError = true)]
-    private static extern int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
+    [LibraryImport("libc", SetLastError = true)]
+    private static partial int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern SafeFileHandle CreateFileW(string fileName, uint access, uint share, IntPtr security, uint disposition,
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial SafeFileHandle CreateFileW(string fileName, uint access, uint share, IntPtr security, uint disposition,
         uint flags, IntPtr template);
 }

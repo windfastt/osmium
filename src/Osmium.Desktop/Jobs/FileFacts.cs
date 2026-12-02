@@ -29,7 +29,7 @@ internal sealed record FileSystemQueries
 }
 
 /// <summary>What the file system knows about a file or folder beyond its listing, for deciding whether it may move.</summary>
-internal static class FileFacts
+internal static partial class FileFacts
 {
     /// <summary>The name of the stream Windows keeps the mark of the web in (where a file was downloaded from).</summary>
     public const string ZoneIdentifier = "Zone.Identifier";
@@ -149,41 +149,54 @@ internal static class FileFacts
     private const int AtEmptyPath = 0x1000;
     private const uint StatxCtime = 0x80, StatxIno = 0x100;
 
+    /// <summary>FILETIME: two 32-bit halves, so the structures that hold it stay blittable for the generated calls.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct FileTime
+    {
+        public uint Low, High;
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     private struct ByHandleFileInformation
     {
         public uint FileAttributes;
-        public System.Runtime.InteropServices.ComTypes.FILETIME CreationTime, LastAccessTime, LastWriteTime;
+        public FileTime CreationTime, LastAccessTime, LastWriteTime;
         public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
     }
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, [Out] byte[] info, int size);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, [Out] byte[] info, int size);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
 
-    [DllImport("libc.so.6", SetLastError = true)]
-    private static extern int statx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, [Out] byte[] buffer);
+    [LibraryImport("libc.so.6", SetLastError = true)]
+    private static partial int statx(int dirfd, [MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags, uint mask, [Out] byte[] buffer);
 
     private const int ErrorHandleEof = 38;
     private const uint FileNamedStreams = 0x0004_0000;
     private const int StreamDataSize = 8 + (260 + 36) * 2; // WIN32_FIND_STREAM_DATA: the size, then the name
     private static readonly nint InvalidHandle = -1;
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern nint FindFirstStreamW(string fileName, int infoLevel, [Out] byte[] findStreamData, uint flags);
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial nint FindFirstStreamW(string fileName, int infoLevel, [Out] byte[] findStreamData, uint flags);
 
-    [DllImport("kernel32.dll", SetLastError = true)]
-    private static extern bool FindNextStreamW(nint findStream, [Out] byte[] findStreamData);
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FindNextStreamW(nint findStream, [Out] byte[] findStreamData);
 
-    [DllImport("kernel32.dll")]
-    private static extern bool FindClose(nint findFile);
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FindClose(nint findFile);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool GetVolumePathNameW(string fileName, [Out] char[] volumePathName, uint bufferLength);
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetVolumePathNameW(string fileName, [Out] char[] volumePathName, uint bufferLength);
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern bool GetVolumeInformationW(string rootPathName, nint volumeNameBuffer, uint volumeNameSize, out uint volumeSerialNumber,
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetVolumeInformationW(string rootPathName, nint volumeNameBuffer, uint volumeNameSize, out uint volumeSerialNumber,
         out uint maximumComponentLength, out uint fileSystemFlags, nint fileSystemNameBuffer, uint fileSystemNameSize);
 }
