@@ -6,6 +6,8 @@
     <RootNamespace>Osmium.Desktop</RootNamespace>
     <!-- The generated Windows and C library calls (LibraryImport) need unsafe code. -->
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- Runs the trimming, single-file and native-build analyzers in every build: the apps ship as native code. -->
+    <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Osmium.Core\Osmium.Core.csproj" />
