@@ -183,7 +183,14 @@ internal sealed class Specimen : UserControl
             ItemsSource = new List<(string, long)> { ("notes.txt", 204_800), ("measurements.csv", 307_200), ("gradient.bmp", 360_054), ("tone.wav", 352_844) },
         };
         list.SelectedItem = list.Rows[1];
-        return Column(Row(name, secret, new CheckBox { Content = "Encrypt" }, new ComboBox { ItemsSource = new[] { "Balanced", "Max" }, SelectedIndex = 0, Width = 160 }), list);
+        list.ListName = "Sample files";
+        var docs = new OsmiumTreeNode("docs") { Children = { new OsmiumTreeNode("2025"), new OsmiumTreeNode("2026") { Children = { new OsmiumTreeNode("reports") } } } };
+        var tree = new OsmiumTree { Height = 150, Width = 260, Margin = new Thickness(0, 0, 16, 0), [DockPanel.DockProperty] = Dock.Left, TreeName = "Folders", Roots = [docs, new OsmiumTreeNode("media"), new OsmiumTreeNode("README.md", glyph: "File")] };
+        tree.SelectedNode = docs.Children[1].Children[0];
+        var combo = new ComboBox { ItemsSource = new[] { "Balanced", "Max" }, SelectedIndex = 0, Width = 160 };
+        AutomationProperties.SetName(combo, "Profile");
+        return Column(Row(name, secret, new CheckBox { Content = "Encrypt" }, combo),
+            new DockPanel { Children = { tree, list } });
     }
 
     private static Control Icons() =>

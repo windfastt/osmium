@@ -8,6 +8,7 @@ using Avalonia.Input;
 using Avalonia.Input.Platform;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Osmium.Ui.Theming;
 
 namespace Osmium.Ui.Controls;
 
@@ -46,13 +47,14 @@ public sealed class OsmiumListColumn<T>(string header, Func<T, string> text, Com
 }
 
 /// <summary>
-/// The kit's virtualised list (it stays fast at 100,000 rows): 30-DIP rows, no grid lines, header text in
-/// TextSecondary with a sort indicator (a header is a button: click, Enter or Space sorts by it), numbers right-aligned,
+/// The kit's virtualised list (it stays fast at 100,000 rows: only the rows on screen have controls, and they are
+/// reused while scrolling): 30-DIP rows, no grid lines, header text in TextSecondary with a sort indicator (a header is
+/// a button: click, Enter or Space sorts by it, and its automation peer has the Invoke pattern), numbers right-aligned,
 /// one flexible column taking the spare width, selection in Accent at about an eighth over Card with the text colour
 /// unchanged, hover Subtle. Ctrl+A selects all and Ctrl+C copies the selected rows' text (<see cref="RowText"/>, by
 /// default each column's text, tab-separated). <see cref="EmptyState"/> shows while there are no rows;
-/// <see cref="DropHighlight"/> marks it as a drop target. Its automation peer offers the Grid, Selection and Scroll
-/// patterns, each row SelectionItem. UI thread only.
+/// <see cref="DropHighlight"/> marks it as a drop target. For screen readers the list offers the Selection and Scroll
+/// patterns, each row SelectionItem with its cells' text as its name. UI thread only.
 /// </summary>
 public sealed class OsmiumList : UserControl
 {
@@ -68,9 +70,14 @@ public sealed class OsmiumList : UserControl
 
     public OsmiumList()
     {
-        _list.ItemTemplate = new FuncDataTemplate<object>((row, _) => BuildRow(row), supportsRecycling: false);
+        _list.ItemTemplate = new FuncDataTemplate<object>((_, _) => new OsmiumListRow(this), supportsRecycling: true);
         _list.SelectionChanged += (_, _) => SelectionChanged?.Invoke(this, EventArgs.Empty);
         _list.DoubleTapped += (_, _) => { if (SelectedItem is { } row) RowActivated?.Invoke(this, row); };
+        // Each row's name for screen readers is its cells' text.
+        _list.ContainerPrepared += (_, e) =>
+        {
+            if (e.Index >= 0 && e.Index < _rows.Count) AutomationProperties.SetName(e.Container, RowName(_rows[e.Index]));
+        };
         var root = new DockPanel();
         DockPanel.SetDock(_header, Dock.Top);
         root.Children.Add(_header);
@@ -78,6 +85,19 @@ public sealed class OsmiumList : UserControl
         Content = root;
         AutomationProperties.SetName(_list, "List");
     }
+
+    /// <summary>The list's name for screen readers ("Files in the archive").</summary>
+    public string ListName
+    {
+        get => AutomationProperties.GetName(_list) ?? "";
+        set => AutomationProperties.SetName(_list, value);
+    }
+
+    /// <summary>The inner list box (tests and the shell's drop routing).</summary>
+    internal ListBox Inner => _list;
+
+    /// <summary>The header buttons, left to right.</summary>
+    internal IReadOnlyList<Button> HeaderButtons => _header.Children.OfType<Button>().ToList();
 
     /// <summary>The columns, left to right. Setting them rebuilds the header and the rows.</summary>
     public IReadOnlyList<OsmiumListColumn> Columns
@@ -113,7 +133,7 @@ public sealed class OsmiumList : UserControl
         }
     }
 
-    /// <summary>Files are dragged over the list: the empty state's highlight (or a highlight border with rows).</summary>
+    /// <summary>Files are dragged over the list: the empty state's highlight.</summary>
     public bool DropHighlight { get => GetValue(DropHighlightProperty); set => SetValue(DropHighlightProperty, value); }
 
     public event EventHandler? SelectionChanged;
@@ -122,26 +142,35 @@ public sealed class OsmiumList : UserControl
     /// <summary>The rows were sorted through a header.</summary>
     public event EventHandler? Sorted;
 
-    /// <summary>Sorts by <paramref name="column"/>; without a direction, the same column again reverses it.</summary>
+    /// <summary>Sorts by <paramref name="column"/>; without a direction, the same column again reverses it. Stable: rows
+    /// that compare equal keep their order. The selection is kept.</summary>
     public void SortBy(OsmiumListColumn column, bool? descending = null)
     {
         if (!column.CanSort) return;
         SortDescending = descending ?? (SortColumn == column && !SortDescending);
         SortColumn = column;
+        var selected = SelectedItems;
         BuildHeader();
-        Refresh();
+        Refresh(fromDisplayOrder: true);
+        foreach (var s in selected) _list.SelectedItems?.Add(s);
         Sorted?.Invoke(this, EventArgs.Empty);
     }
 
     public void SelectAll() => _list.SelectAll();
 
-    /// <summary>The selected rows' text as Ctrl+C copies it: fields tab-separated, rows on lines.</summary>
-    public string CopyText() =>
-        string.Join(Environment.NewLine, _rows.Where(r => _list.SelectedItems?.Contains(r) == true)
+    /// <summary>The selected rows' text as Ctrl+C copies it: fields tab-separated, rows on lines, in display order.</summary>
+    public string CopyText()
+    {
+        var selected = new HashSet<object>(_list.SelectedItems?.Cast<object>() ?? [], ReferenceEqualityComparer.Instance);
+        return string.Join(Environment.NewLine, _rows.Where(selected.Contains)
             .Select(r => string.Join('\t', RowText?.Invoke(r) ?? _columns.Select(c => c.TextOf(r)).ToArray())));
+    }
 
     /// <summary>The rows in display order.</summary>
     public IReadOnlyList<object> Rows => _rows;
+
+    /// <summary>A row's name for screen readers: its cells' text, comma-separated.</summary>
+    internal string RowName(object row) => string.Join(", ", _columns.Select(c => c.TextOf(row)).Where(t => t.Length > 0));
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
@@ -160,6 +189,7 @@ public sealed class OsmiumList : UserControl
     protected override async void OnKeyDown(KeyEventArgs e)
     {
         base.OnKeyDown(e);
+        if (e.Handled) return;
         if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.A) { SelectAll(); e.Handled = true; }
         else if (e.KeyModifiers.HasFlag(KeyModifiers.Control) && e.Key == Key.C && TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard)
         {
@@ -169,18 +199,22 @@ public sealed class OsmiumList : UserControl
         else if (e.Key == Key.Enter && SelectedItem is { } row) { RowActivated?.Invoke(this, row); e.Handled = true; }
     }
 
-    private void Refresh()
+    /// <summary>Rebuilds the rows from the source, sorted by the sort column. A header sort starts from the order shown
+    /// (<paramref name="fromDisplayOrder"/>), so sorting by one column and then another keeps the first order within
+    /// equal values.</summary>
+    private void Refresh(bool fromDisplayOrder = false)
     {
-        var rows = ItemsSource?.Cast<object>().ToList() ?? [];
+        var rows = fromDisplayOrder ? _rows.ToList() : ItemsSource?.Cast<object>().ToList() ?? [];
         if (SortColumn is { } c)
         {
-            var sorted = rows.Select((r, i) => (r, i)).ToList();
-            sorted.Sort((a, b) =>
+            var keyed = new (object Row, int Index)[rows.Count];
+            for (int i = 0; i < rows.Count; i++) keyed[i] = (rows[i], i);
+            Array.Sort(keyed, (a, b) =>
             {
-                int d = c.Compare(a.r, b.r);
-                return d != 0 ? (SortDescending ? -d : d) : a.i.CompareTo(b.i);
+                int d = c.Compare(a.Row, b.Row);
+                return d != 0 ? (SortDescending ? -d : d) : a.Index.CompareTo(b.Index);
             });
-            rows = sorted.Select(x => x.r).ToList();
+            rows = keyed.Select(x => x.Row).ToList();
         }
         _rows = rows;
         _list.ItemsSource = _rows;
@@ -192,7 +226,7 @@ public sealed class OsmiumList : UserControl
         if (_empty is not null) _empty.IsVisible = _rows.Count == 0;
     }
 
-    private ColumnDefinitions Definitions() =>
+    internal ColumnDefinitions Definitions() =>
         new(string.Join(',', _columns.Select(c => c.Class == ColumnClass.Flex ? "*" : c.Width.ToString(System.Globalization.CultureInfo.InvariantCulture))));
 
     private void BuildHeader()
@@ -202,38 +236,66 @@ public sealed class OsmiumList : UserControl
         for (int i = 0; i < _columns.Count; i++)
         {
             var column = _columns[i];
-            string arrow = SortColumn == column ? (SortDescending ? " ↓" : " ↑") : "";
+            bool sorted = SortColumn == column;
+            var words = new TextBlock { Text = column.Header, Classes = { "strong" }, VerticalAlignment = VerticalAlignment.Center };
+            words.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable(Tokens.TextSecondary));
+            var arrow = new Icon { Kind = SortDescending ? "ChevronDown" : "Up", Width = 12, Height = 12, IsVisible = sorted, Margin = new Thickness(4, 0, 0, 0) };
+            arrow.Bind(Icon.ForegroundProperty, this.GetResourceObservable(Tokens.TextSecondary));
             var b = new Button
             {
-                Content = column.Header + arrow, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+                Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { words, arrow } },
+                Classes = { "flat" }, Padding = new Thickness(8, 0), MinHeight = 28, CornerRadius = new CornerRadius(4),
                 HorizontalAlignment = HorizontalAlignment.Stretch,
                 HorizontalContentAlignment = column.Class == ColumnClass.Number ? HorizontalAlignment.Right : HorizontalAlignment.Left,
-                IsEnabled = column.CanSort, MinHeight = 24,
+                IsEnabled = column.CanSort,
             };
             AutomationProperties.SetName(b, column.Header);
+            AutomationProperties.SetHelpText(b, sorted ? (SortDescending ? "sorted, descending" : "sorted, ascending") : column.CanSort ? "sorts by this column" : "");
             b.Click += (_, _) => SortBy(column);
             Grid.SetColumn(b, i);
             _header.Children.Add(b);
         }
     }
 
-    private Control BuildRow(object row)
+    /// <summary>One row's control, reused for whichever row scrolls into view.</summary>
+    private sealed class OsmiumListRow : Grid
     {
-        var grid = new Grid { ColumnDefinitions = Definitions(), Height = 30 };
-        for (int i = 0; i < _columns.Count; i++)
+        private readonly OsmiumList _owner;
+        private ColumnDefinitions? _built;
+
+        public OsmiumListRow(OsmiumList owner)
         {
-            var column = _columns[i];
-            Control cell = column.CellOf(row) ?? new TextBlock
-            {
-                Text = column.TextOf(row), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
-                TextAlignment = column.Class == ColumnClass.Number ? TextAlignment.Right : TextAlignment.Left,
-                Margin = new Thickness(8, 0), Classes = { "user" },
-            };
-            AutomationProperties.SetName(cell, column.TextOf(row));
-            Grid.SetColumn(cell, i);
-            grid.Children.Add(cell);
+            _owner = owner;
+            Height = 30;
         }
-        AutomationProperties.SetName(grid, string.Join(", ", _columns.Select(c => c.TextOf(row)).Where(t => t.Length > 0)));
-        return grid;
+
+        protected override void OnDataContextChanged(EventArgs e)
+        {
+            base.OnDataContextChanged(e);
+            Fill();
+        }
+
+        private void Fill()
+        {
+            Children.Clear();
+            if (DataContext is not { } row) return;
+            if (!ReferenceEquals(_built, ColumnDefinitions)) { ColumnDefinitions = _owner.Definitions(); _built = ColumnDefinitions; }
+            var columns = _owner._columns;
+            for (int i = 0; i < columns.Count; i++)
+            {
+                var column = columns[i];
+                string text = column.TextOf(row);
+                Control cell = column.CellOf(row) ?? new TextBlock
+                {
+                    Text = text, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+                    TextAlignment = column.Class == ColumnClass.Number ? TextAlignment.Right : TextAlignment.Left,
+                    Margin = new Thickness(8, 0), Classes = { "user", column.Class == ColumnClass.Number ? "num" : "text" },
+                };
+                AutomationProperties.SetName(cell, text);
+                SetColumn(cell, i);
+                Children.Add(cell);
+            }
+            AutomationProperties.SetName(this, _owner.RowName(row));
+        }
     }
 }
