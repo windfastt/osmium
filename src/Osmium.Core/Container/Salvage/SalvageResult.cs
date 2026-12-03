@@ -350,7 +350,7 @@ public sealed class SalvageResult
         sb.AppendLine();
         sb.AppendLine($"Archive:      {ArchivePath} ({ArchiveLength:N0} bytes)");
         sb.AppendLine($"Destination:  {Destination}");
-        sb.AppendLine($"Salvaged by:  Osmium {version}, {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC");
+        sb.AppendLine($"Salvaged by:  Osmium {version}, {DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC");
         sb.AppendLine();
         sb.AppendLine($"The archive index could not be recovered: {IndexProblem}.");
         sb.AppendLine("File names, folders and timestamps were lost with it. The raw content of every block that verified");

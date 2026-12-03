@@ -1252,17 +1252,34 @@ internal sealed class SalvageRun : IDisposable
 
     private void WriteReport(SalvageResult result)
     {
-        string path = Path.Combine(_dest, Salvage.ReportFileName);
+        string target = Path.Combine(_dest, Salvage.ReportFileName);
+        string? part = null;
         try
         {
             Directory.CreateDirectory(_dest);
-            if (File.Exists(path) && _o.Overwrite != OverwriteMode.Overwrite) path = Extractor.UniqueName(path);
-            File.WriteAllText(path, result.ReportText());
-            result.ReportPath = path;
+            // As extraction writes a file: never through a link (one that points nowhere too), never over the archive
+            // being read, a file replaced only when asked, and written to a part file first, so that a report cut
+            // short never looks complete.
+            static bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || new FileInfo(p).LinkTarget is not null;
+            bool replace = _o.Overwrite == OverwriteMode.Overwrite && File.Exists(target) && new FileInfo(target).LinkTarget is null
+                && !(ArchiveIdentity is { } id && TargetNames.FileIdentity(target) == id);
+            if (!replace)
+                for (int i = 2; Taken(target); i++) target = Path.Combine(_dest, $"{Path.GetFileNameWithoutExtension(Salvage.ReportFileName)} ({i}).txt");
+            var (partPath, handle) = Extractor.CreatePart(_dest, target);
+            part = partPath;
+            using (var fs = new FileStream(handle, FileAccess.ReadWrite)) fs.Write(System.Text.Encoding.UTF8.GetBytes(result.ReportText()));
+            if (replace) FileRetry.AllowReplace(target);
+            FileRetry.Move(part, target, overwrite: replace, _ct);
+            part = null;
+            result.ReportPath = target;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _notes.Add($"The salvage report could not be written: {ex.Message}");
+        }
+        finally
+        {
+            if (part is not null) TryDelete(part);
         }
     }
 
