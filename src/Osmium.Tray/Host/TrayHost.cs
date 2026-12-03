@@ -51,7 +51,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private Task? _workerTask;
     private string? _workerWarning, _workerErrorNotified, _lastTickError, _lastTooltip;
     private TrayProgress? _lastProgress;
-    private bool _pausedForBattery, _exiting, _started, _iconAdded;
+    private bool _exiting, _started, _iconAdded;
     private LogEntry? _lastLogSent;
     private IReadOnlyList<string> _lastStatus = [];
 
@@ -80,7 +80,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         // the first job, never at start.
         Jobs.FirstJobStarting += () => AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         Jobs.JobFinished += j => _loop.Post(() => Guard("job", () => OnJobFinished(j)));
-        Jobs.BusyChanged += busy => _loop.Post(() => Guard("busy", () => _platform.SetBusy(busy, Settings.Performance.Priority, Settings.Performance.KeepAwake)));
+        Jobs.BusyChanged += busy => _loop.Post(() => Guard("busy", () => OnBusyChanged(busy)));
         Jobs.PasswordPrompt = AskPassword;
         Jobs.PasswordRejected = ForgetPassword;
         // Questions from the job's thread go to the window process; with no answer (it cannot start, or it ended while
@@ -137,8 +137,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _started = true;
         AddIcon(afterRestart: false, attempt: 1);
         _icon.SetTooltip("Osmium");
-        _timers.Add(_loop.Every(TimeSpan.FromMilliseconds(100), () => Guard("shell", Tick100)));
-        _timers.Add(_loop.Every(TimeSpan.FromMilliseconds(500), () => Guard("refresh", Refresh)));
+        AppLog.Changed += OnLogChanged;
+        Wake();
         if (PipeName is not null)
         {
             _ipc = new IpcServer(PipeName, m => { _loop.Post(() => Guard("ipc", () => HandleMessage(m))); return Task.CompletedTask; });
@@ -262,7 +262,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             if (workerChanged && _worker is not null) StopWorker(); // restarted below with the new configuration
             ApplyRuntimeSettings();
         }
-        finally { PushSettings(); }
+        finally { PushSettings(); Wake(); }
     }
 
     /// <summary>The window's settings edits: only the edited keys are taken over the current settings
@@ -341,6 +341,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
         // The notified flag stays: a worker that keeps failing on every settings save is not announced again.
         WorkerError = null;
+        _platform.SetBusy(true, Settings.Performance.Priority, keepAwake: false); // serving workers runs at the set priority
         _workerWarning = null;
         AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         _workerCts = new CancellationTokenSource();
@@ -400,8 +401,10 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _workerCts?.Cancel();
         // wait for the listener to close so a restart can bind the same port again
         try { _workerTask?.Wait(TimeSpan.FromSeconds(3)); } catch (AggregateException) { }
+        bool was = _worker is not null;
         _worker = null;
         _workerTask = null;
+        if (was && !Jobs.AnyActive) _platform.SetBusy(false, Settings.Performance.Priority, keepAwake: false);
     }
 
     /// <summary>The cluster's state as the Cluster page shows it.</summary>
@@ -508,7 +511,11 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private void Touch(WatchFolderConfig cfg, string path)
     {
-        if (Eligible(path) is { } st) _watch.Touch(cfg, path, st.Size, st.Mtime);
+        if (Eligible(path) is { } st)
+        {
+            _watch.Touch(cfg, path, st.Size, st.Mtime);
+            _loop.Post(Wake); // the refresh turns settled files into jobs
+        }
     }
 
     /// <summary>A watcher failed (its buffer overflowed, or the folder went away): it is made again after a pause, and
@@ -602,7 +609,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             case "show": ShowMain(m.Page); break;
             case "quit": _ = ExitAppAsync(confirm: false); break;
-            case "invoke": _coalescer.Add(m); break;
+            case "invoke": _coalescer.Add(m); Wake(); break;
         }
     }
 
@@ -687,6 +694,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             return Guid.Empty;
         }
         PushJobs();
+        Wake();
         return id;
     }
 
@@ -695,17 +703,18 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         switch (action)
         {
-            case JobAction.Pause when job is { } id: Jobs.Pause(id); break;
-            case JobAction.Resume when job is { } id: Jobs.Resume(id); break;
+            case JobAction.Pause when job is { } id: Jobs.Pause(id); _batteryPaused.Remove(id); _userPaused.Add(id); break; // stays paused on AC
+            case JobAction.Resume when job is { } id: Jobs.Resume(id); _batteryPaused.Remove(id); _userPaused.Remove(id); break;
             case JobAction.Cancel when job is { } id: Jobs.Cancel(id); break;
             case JobAction.PauseAll: Jobs.PauseAll(); break;
-            case JobAction.ResumeAll: Jobs.ResumeAll(); _pausedForBattery = false; break;
+            case JobAction.ResumeAll: Jobs.ResumeAll(); _batteryPaused.Clear(); _userPaused.Clear(); break;
             case JobAction.ClearFinished:
                 Jobs.ClearFinished();
                 foreach (var page in JobPages()) Pushed?.Invoke(page);
                 break;
         }
         PushJobs();
+        Wake();
     }
 
     /// <summary>The jobs, capped and paged, as sent on connect; what was sent is recorded so that later changes follow.</summary>
@@ -785,12 +794,12 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
         items.Add(new TrayMenuItem(Jobs.PausedAll ? "Res&ume all jobs" : "P&ause all jobs",
             () => Control(Jobs.PausedAll ? JobAction.ResumeAll : JobAction.PauseAll, null)));
-        items.Add(new TrayMenuItem("&Watch folders", () =>
+        items.Add(new TrayMenuItem(Settings.Watch.Enabled && _watchers.Count == 0 ? "&Watch folders (not running)" : "&Watch folders", () =>
         {
             var s = Settings.Clone();
             s.Watch.Enabled = !s.Watch.Enabled;
             SaveSettings(s);
-        }, Checked: Settings.Watch.Enabled, Enabled: Settings.Watch.Folders.Count > 0));
+        }, Checked: Settings.Watch.Enabled, Enabled: Settings.Watch.Enabled || Settings.Watch.Folders.Count > 0));
         // The check shows the setting; whether a worker really runs is in the text (and on the Cluster page).
         bool lending = Settings.Cluster.LendThisPc;
         bool noKey = string.IsNullOrWhiteSpace(Settings.Cluster.ClusterKey);
@@ -852,6 +861,18 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _platform.ShowError(text);
     }
 
+    /// <summary>Jobs started or all ended: the priority follows the settings (also while this PC serves workers), and
+    /// when the queue empties the memory a large job used is given back with one compacting collection.</summary>
+    private void OnBusyChanged(bool busy)
+    {
+        _platform.SetBusy(busy || _worker is not null, Settings.Performance.Priority, busy && Settings.Performance.KeepAwake);
+        Wake();
+        if (busy) return;
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        AppLog.Info("Jobs finished; their memory was given back.");
+    }
+
     /// <summary>What a balloon's tag opens: a job → Jobs with that job selected; the cluster's warning → Cluster;
     /// several jobs → Jobs; anything else (or a click with no recorded show) → the main window.</summary>
     private void OpenForTag(bool known, string? tag)
@@ -880,12 +901,38 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
     }
 
-    /// <summary>Every 100 ms: the Explorer verbs that are due, the jobs' changes (at most ten a second) and new log lines.</summary>
+    /// <summary>The timers run only while something needs them: the 100 ms tick while Explorer verbs wait to be
+    /// batched, jobs are active or log lines wait to be sent; the 500 ms refresh while jobs are active, watch-folder files
+    /// wait to settle or jobs are paused for the battery. Whatever makes them needed again (a verb, a job, a log line, a
+    /// watched file) wakes them.</summary>
+    public void Wake()
+    {
+        if (_exiting || !_started) return;
+        _fast ??= _loop.Every(TimeSpan.FromMilliseconds(100), () => Guard("shell", Tick100));
+        _slow ??= _loop.Every(TimeSpan.FromMilliseconds(500), () => Guard("refresh", Refresh));
+    }
+
+    /// <summary>Whether a timer runs (tests).</summary>
+    internal bool TimersRunning => _fast is not null || _slow is not null;
+
+    private IDisposable? _fast, _slow;
+    private int _logDirty;
+
+    private void OnLogChanged()
+    {
+        // Any thread: wake the tray thread once per burst of lines.
+        if (Interlocked.Exchange(ref _logDirty, 1) == 0) _loop.Post(Wake);
+    }
+
+    /// <summary>Every 100 ms while needed: the Explorer verbs that are due, the jobs' changes (at most ten a second) and
+    /// new log lines.</summary>
     private void Tick100()
     {
         foreach (var b in _coalescer.Due()) _ = GuardAsync("shell", () => HandleBatchAsync(b));
         PushJobs();
+        Interlocked.Exchange(ref _logDirty, 0);
         PushLog();
+        if (!_coalescer.HasPending && !Jobs.AnyActive && Volatile.Read(ref _logDirty) == 0) { _fast?.Dispose(); _fast = null; }
     }
 
     private async Task GuardAsync(string what, Func<Task> work)
@@ -933,6 +980,18 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private void Refresh()
     {
+        RefreshNow();
+        if (!Jobs.AnyActive && _watch.PendingCount == 0 && _batteryPaused.Count == 0) { _slow?.Dispose(); _slow = null; }
+    }
+
+    /// <summary>Jobs paused because the PC runs on battery; only these resume on AC power (a job the user paused stays).</summary>
+    private readonly HashSet<Guid> _batteryPaused = [];
+
+    /// <summary>Jobs the user paused one by one (a queued job paused stays "queued", so the state cannot tell).</summary>
+    private readonly HashSet<Guid> _userPaused = [];
+
+    private void RefreshNow()
+    {
         var jobs = Jobs.Snapshot();
         var tip = TrayText.Tooltip(jobs, _workerWarning);
         if (tip != _lastTooltip) { _icon.SetTooltip(tip); _lastTooltip = tip; }
@@ -942,12 +1001,20 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         var status = StatusNow();
         if (!status.SequenceEqual(_lastStatus)) { _lastStatus = status; Pushed?.Invoke(new StatusLine(status)); }
 
-        // pause on battery
-        if (Settings.Performance.PauseOnBattery)
+        // Pause on battery: each job that runs or waits is paused and remembered; on AC power only those resume.
+        bool onBattery = Settings.Performance.PauseOnBattery && _platform.OnBattery;
+        var (pause, resume) = BatteryRule.Step(onBattery, Jobs.PausedAll, jobs, _batteryPaused, _userPaused);
+        foreach (var j in pause)
         {
-            bool onBattery = _platform.OnBattery;
-            if (onBattery && !_pausedForBattery && Jobs.AnyActive && !Jobs.PausedAll) { Jobs.PauseAll(); _pausedForBattery = true; AppLog.Info("paused: running on battery"); }
-            else if (!onBattery && _pausedForBattery) { Jobs.ResumeAll(); _pausedForBattery = false; AppLog.Info("resumed: back on AC power"); }
+            Jobs.Pause(j.Id);
+            _batteryPaused.Add(j.Id);
+            AppLog.Info($"paused on battery: {j.Name}");
+        }
+        if (resume.Count > 0)
+        {
+            foreach (var id in resume) Jobs.Resume(id);
+            AppLog.Info($"resumed on AC power: {resume.Count} job(s)");
+            _batteryPaused.Clear();
         }
 
         // settled watch-folder files become jobs
@@ -995,6 +1062,10 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         foreach (var t in _timers) t.Dispose();
         _timers.Clear();
+        _fast?.Dispose();
+        _slow?.Dispose();
+        _fast = _slow = null;
+        AppLog.Changed -= OnLogChanged;
         _aggregate?.Dispose();
         _iconRetry?.Dispose();
         _balloons.Clear();
@@ -1086,5 +1157,20 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         foreach (var w in _watchers) w.Dispose();
         _ipc?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         (Window as IDisposable)?.Dispose();
+    }
+}
+
+/// <summary>
+/// Pause on battery, decided per job: on battery every job that runs or waits is paused (unless the user paused it, or
+/// paused everything); back on AC power exactly the jobs paused for the battery resume, never one the user paused.
+/// </summary>
+public static class BatteryRule
+{
+    public static (IReadOnlyList<JobSnapshot> Pause, IReadOnlyList<Guid> Resume) Step(bool onBattery, bool pausedAll,
+        IReadOnlyList<JobSnapshot> jobs, IReadOnlySet<Guid> batteryPaused, IReadOnlySet<Guid> userPaused)
+    {
+        if (onBattery)
+            return (pausedAll ? [] : jobs.Where(j => j.State is JobState.Running or JobState.Queued && !batteryPaused.Contains(j.Id) && !userPaused.Contains(j.Id)).ToList(), []);
+        return ([], batteryPaused.Where(id => !userPaused.Contains(id)).ToList());
     }
 }

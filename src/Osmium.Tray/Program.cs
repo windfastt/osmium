@@ -154,6 +154,7 @@ internal static class Program
             window.Post(host.Start);
             window.Run();
         }
+        LogFile.Flush(TimeSpan.FromSeconds(2));
         running?.Dispose();
         single?.Dispose();
         return 0;

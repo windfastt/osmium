@@ -84,8 +84,8 @@ public class PlatformTests
         var day = new DateTime(2026, 12, 3, 9, 15, 0, DateTimeKind.Local);
         string file = LogFile.PathOf(day);
         if (File.Exists(file)) File.Delete(file);
-        LogFile.Write(new LogEntry(day, "info", "first"));
-        LogFile.Write(new LogEntry(day.AddSeconds(1), "warn", "second"));
+        LogFile.WriteNow(new LogEntry(day, "info", "first"));
+        LogFile.WriteNow(new LogEntry(day.AddSeconds(1), "warn", "second"));
         Assert.Equal(["09:15:00.000 [info] first", "09:15:01.000 [warn] second"], File.ReadAllLines(file));
     }
 }

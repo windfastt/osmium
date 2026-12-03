@@ -266,6 +266,9 @@ public sealed class InvocationCoalescer(TimeSpan window, TimeSpan maxWait, int m
         }
     }
 
+    /// <summary>Whether invocations wait to be batched.</summary>
+    public bool HasPending { get { lock (_lock) return _pending.Count > 0; } }
+
     public List<InvocationBatch> Due()
     {
         var due = new List<InvocationBatch>();

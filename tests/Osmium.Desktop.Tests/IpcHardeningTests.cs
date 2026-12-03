@@ -42,7 +42,12 @@ public class IpcHardeningTests
                 var c = new NamedPipeClientStream(".", name, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
                 try { await c.ConnectAsync(500, Ct); silent.Add(c); } catch (TimeoutException) { c.Dispose(); }
             }
-            Assert.True(await IpcProtocol.ForwardAsync(name, new IpcMessage { Verb = "open", Args = [Abs] }, TimeSpan.FromSeconds(10), Ct));
+            // Once their deadline passed the server takes others again (on Linux a client queued behind a dropped one may
+            // see the drop, so a forward is tried until it is answered).
+            bool served = false;
+            for (int i = 0; i < 20 && !served; i++)
+                served = await IpcProtocol.ForwardAsync(name, new IpcMessage { Verb = "open", Args = [Abs] }, TimeSpan.FromSeconds(5), Ct);
+            Assert.True(served);
             Assert.Equal(1, got);
             foreach (var c in silent) await c.DisposeAsync();
         }

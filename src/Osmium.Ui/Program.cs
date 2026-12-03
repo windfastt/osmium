@@ -100,7 +100,10 @@ internal static partial class Program
 
     /// <summary>Avalonia on the Win32 platform with Skia drawing and HarfBuzz shaping; no other platform is probed.</summary>
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UseWin32().UseSkia().UseHarfBuzz();
+        AppBuilder.Configure<App>().UseWin32().UseSkia().UseHarfBuzz()
+            // The GPU first; then OpenGL; then software drawing (remote sessions, virtual machines and PCs without a
+            // working GPU driver), so the window never stays black.
+            .With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.AngleEgl, Win32RenderingMode.Wgl, Win32RenderingMode.Software] });
 
     /// <summary>Shows the main window on an offline host, logs the time from the process's start to its first frame,
     /// and exits with 0 (1 when no frame came within 30 s).</summary>
