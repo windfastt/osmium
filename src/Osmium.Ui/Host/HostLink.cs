@@ -160,7 +160,10 @@ public sealed class HostLink
     private int _windowsShown;
 
     /// <summary>The application icon (the same file as the executables').</summary>
-    public WindowIcon AppIcon { get; } = LoadIcon();
+    public WindowIcon AppIcon => _appIcon ??= LoadIcon();
+
+    // Loaded when a window first needs it: the asset loader exists only once Avalonia runs, and the link is made before.
+    private WindowIcon? _appIcon;
 
     private static WindowIcon LoadIcon()
     {

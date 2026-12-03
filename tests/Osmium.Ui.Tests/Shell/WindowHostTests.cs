@@ -96,8 +96,9 @@ public class WindowHostTests
         life.Start();
         try
         {
+            int before = life.Unsent; // what this process logged before Start (its start lines) is sent too
             AppLog.Info("from the window");
-            Assert.Equal(1, life.Unsent);
+            Assert.Equal(before + 1, life.Unsent);
             life.FlushLog();
             await Until(() => fake.All<WindowLog>().SelectMany(l => l.Entries).Any(e => e.Message == "from the window"));
             Assert.Equal(0, life.Unsent);
