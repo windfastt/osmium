@@ -4,7 +4,7 @@
 Downloads the upstream variable fonts and their licences from the google/fonts repository at the commit recorded in
 fonts.json, checks them against the recorded SHA-256, makes one static instance per role at the recorded axis
 coordinates, subsets it to the characters the app's own words use, renames it to a family of its own, and writes it
-with its licence to src/Osmium.App/Fonts. Run it from anywhere; it needs Python 3 and the packages in
+with its licence to src/Osmium.Ui/Assets/Fonts. Run it from anywhere; it needs Python 3 and the packages in
 requirements.txt.
 
     python3 tools/fonts/make_app_fonts.py            # build; fails when a download or a result differs
@@ -26,7 +26,7 @@ from fontTools.varLib import instancer
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent.parent
-OUT = ROOT / "src" / "Osmium.App" / "Fonts"
+OUT = ROOT / "src" / "Osmium.Ui" / "Assets" / "Fonts"
 SPEC = HERE / "fonts.json"
 
 # Name records kept from the upstream font (copyright, version, manufacturer, designer, URLs, licence); the family and
@@ -52,21 +52,24 @@ def unicodes(spec: str) -> list[int]:
     return out
 
 
-def rename(font: TTFont, family: str) -> None:
+def rename(font: TTFont, family: str, style: str = "Regular", weight_class: int = 400) -> None:
     name = font["name"]
-    ps = family.replace(" ", "") + "-Regular"
+    ps = family.replace(" ", "") + "-" + style.replace(" ", "")
+    full = family if style == "Regular" else f"{family} {style}"
     name.names = [n for n in name.names if n.nameID in KEEP_NAMES]
     for platform, encoding, language in ((3, 1, 0x409), (1, 0, 0)):
         name.setName(family, 1, platform, encoding, language)
-        name.setName("Regular", 2, platform, encoding, language)
+        name.setName(style, 2, platform, encoding, language)
         name.setName(f"{ps};Osmium", 3, platform, encoding, language)
-        name.setName(family, 4, platform, encoding, language)
+        name.setName(full, 4, platform, encoding, language)
         name.setName(ps, 6, platform, encoding, language)
-    # One face per family, matched as its regular style: the weight is in the outlines, so Windows never adds bold.
+    # Brand faces: one face per family, matched as its regular style (the weight is in the outlines, so nothing adds
+    # bold). The body family has two styles, told apart by their weight class.
     os2 = font["OS/2"]
-    os2.usWeightClass = 400
+    os2.usWeightClass = weight_class
     os2.usWidthClass = 5
-    os2.fsSelection = (os2.fsSelection & ~0b1100001) | 0b1000000  # not italic, not bold, regular
+    regular = 0b1000000 if style == "Regular" else 0
+    os2.fsSelection = (os2.fsSelection & ~0b1100001) | regular  # not italic, not bold; regular only for Regular
     font["head"].macStyle = 0
     if "post" in font:
         font["post"].formatType = 3.0  # no glyph names
@@ -89,7 +92,7 @@ def build(source: bytes, inst: dict, chars: list[int]) -> bytes:
     subsetter = Subsetter(options)
     subsetter.populate(unicodes=chars)
     subsetter.subset(font)
-    rename(font, inst["family"])
+    rename(font, inst["family"], inst.get("style", "Regular"), int(inst.get("weightClass", 400)))
     if "gasp" not in font:
         gasp = newTable("gasp")
         gasp.version = 1

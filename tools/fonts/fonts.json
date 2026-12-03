@@ -73,6 +73,32 @@
       },
       "roles": "big values in result tiles",
       "sha256": "9e7f3cb9dc1b3e77343a6d1198da53d4e9bf0b8bf4477933c372aa4c0d4de71d"
+    },
+    {
+      "file": "InstrumentSansBody-Regular.ttf",
+      "family": "Instrument Sans Body",
+      "style": "Regular",
+      "weightClass": 400,
+      "source": "Instrument Sans",
+      "axes": {
+        "wght": 400,
+        "wdth": 100
+      },
+      "roles": "body text, ledes, captions, button and label words",
+      "sha256": "9dc85d08c3d7ceb76f532dd1efc58674773e3dabaaeacd2e23047655c0b21582"
+    },
+    {
+      "file": "InstrumentSansBody-SemiBold.ttf",
+      "family": "Instrument Sans Body",
+      "style": "SemiBold",
+      "weightClass": 600,
+      "source": "Instrument Sans",
+      "axes": {
+        "wght": 600,
+        "wdth": 100
+      },
+      "roles": "strong body text, selected items",
+      "sha256": "e9ae1bc48d8aa1e154922fc5264ceeba00c153e002974dbe534942c11353e32b"
     }
   ]
 }

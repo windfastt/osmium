@@ -33,6 +33,9 @@
   </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="..\..\assets\osmium.ico" Link="Assets\osmium.ico" />
+    <!-- The bundled static faces (built by tools/fonts) and their licences. -->
+    <AvaloniaResource Include="Assets\Fonts\*.ttf" />
+    <None Include="Assets\Fonts\*-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Osmium.Ui.Tests" />

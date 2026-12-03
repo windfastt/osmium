@@ -46,17 +46,18 @@
   <x:Double x:Key="SizeUserText">14</x:Double>            <!-- names, paths and other user data -->
   <x:Double x:Key="SizeMono">13</x:Double>                <!-- site code -->
 
-  <!-- Type roles: system faces until the bundled static faces are added (Title, CardHeading and Brand on Anybody,
-       Spec on Martian Mono, Number on Instrument Sans Number, Lede, Body and Caption on Instrument Sans Body).
-       UserText is always static Segoe UI and Mono Cascadia Mono, so a name never switches faces. -->
-  <FontFamily x:Key="FontTitle">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontCardHeading">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontBrand">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontSpec">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontNumber">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontLede">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontBody">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontCaption">Segoe UI</FontFamily>
-  <FontFamily x:Key="FontUserText">Segoe UI</FontFamily>
+  <!-- Type roles (Osmium.Desktop.Theming.TypeScale): the bundled static faces for Osmium's own words, each followed by
+       its fallbacks; a face that fails to load falls back without an error. UserText is static Segoe UI and Mono is
+       Cascadia Mono (both system faces that cover every script), so a name never switches faces. Segoe UI Variable is
+       never used. -->
+  <FontFamily x:Key="FontTitle">avares://Osmium.Window/Assets/Fonts#Anybody Title, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontCardHeading">avares://Osmium.Window/Assets/Fonts#Anybody Heading, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontBrand">avares://Osmium.Window/Assets/Fonts#Anybody Title, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontSpec">avares://Osmium.Window/Assets/Fonts#Martian Mono Spec, Cascadia Mono, Consolas</FontFamily>
+  <FontFamily x:Key="FontNumber">avares://Osmium.Window/Assets/Fonts#Instrument Sans Number, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontLede">avares://Osmium.Window/Assets/Fonts#Instrument Sans Body, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontBody">avares://Osmium.Window/Assets/Fonts#Instrument Sans Body, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontCaption">avares://Osmium.Window/Assets/Fonts#Instrument Sans Body, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontUserText">Segoe UI, Yu Gothic UI, Microsoft YaHei UI</FontFamily>
   <FontFamily x:Key="FontMono">Cascadia Mono, Consolas</FontFamily>
 </ResourceDictionary>

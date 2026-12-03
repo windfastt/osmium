@@ -9,8 +9,14 @@ namespace Osmium.Ui.Tests;
 /// <summary>The window process's application, headless with real Skia drawing (no display).</summary>
 public static class TestApp
 {
+    /// <summary>The system face that stands in for Segoe UI on Linux (the runner image has it), so a render never falls back
+    /// to an unnamed face.</summary>
+    public const string LinuxUserFace = "DejaVu Sans";
+
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UseSkia().UseHarfBuzz().UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false });
+        AppBuilder.Configure<App>().UseSkia().UseHarfBuzz()
+            .UseHeadless(new AvaloniaHeadlessPlatformOptions { UseHeadlessDrawing = false })
+            .With(new Avalonia.Media.FontManagerOptions { DefaultFamilyName = LinuxUserFace });
 }
 
 /// <summary>
