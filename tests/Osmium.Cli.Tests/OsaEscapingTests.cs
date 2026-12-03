@@ -69,6 +69,17 @@ public sealed class OsaEscapingTests : IDisposable
     }
 
     [Fact]
+    public async Task AHugePlanLogIsShownCapped()
+    {
+        string archive = Crafted("hugeplan.osa", ["plain.txt"], planLine: "\u200b" + new string('p', 100_000));
+        var explain = await CliRunner.RunAsync(["explain", archive]);
+        Assert.Equal(0, explain.ExitCode);
+        string line = Assert.Single(explain.Output.Split('\n', StringSplitOptions.RemoveEmptyEntries)).TrimEnd('\r');
+        Assert.StartsWith("<U+200B>ppp", line);
+        Assert.Equal(Osmium.Core.Text.PlanLogText.LineMax, line.Length);
+    }
+
+    [Fact]
     public async Task AHugeProfileIsShownCapped()
     {
         string archive = Crafted("huge.osa", ["plain.txt"], profile: "\u200b" + new string('p', 100_000));

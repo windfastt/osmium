@@ -936,7 +936,7 @@ namespace Osmium.Cli
             if (a.Positional.Count < 1) return Fail("usage: osmium explain <archive>");
             using var r = Open(a, a.Positional[0]);
             if (!r.Index.Metadata.TryGetValue("plan", out var json)) return Fail("this archive has no plan log (made with --no-plan-log)");
-            foreach (var line in System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? []) Console.WriteLine(Esc(line ?? ""));
+            foreach (var line in Osmium.Core.Text.PlanLogText.Lines(json)) Console.WriteLine(line);
             return 0;
         }
 

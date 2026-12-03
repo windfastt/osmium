@@ -111,7 +111,7 @@ internal sealed class ArchivesPage : UserControl, IPage
         {
             using var r = OsaReader.Open(_archive, () => _password);
             if (!r.Index.Metadata.TryGetValue("plan", out var json)) { Ui.Info("This archive has no planner log."); return; }
-            _info.Text = string.Join(Environment.NewLine, JsonSerializer.Deserialize<string[]>(json) ?? []);
+            _info.Text = string.Join(Environment.NewLine, Osmium.Core.Text.PlanLogText.Lines(json));
         }
         catch (Exception e) when (e is IOException or JsonException) { Ui.Error(e.Message); }
     }

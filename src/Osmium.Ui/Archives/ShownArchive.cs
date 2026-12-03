@@ -51,7 +51,7 @@ internal sealed class ShownArchive : IDisposable
         {
             BlockLines = osa.Reader.Blocks.Take(10_000).Select(b =>
                 $"#{b.Frame,5}  {b.RawSize,14:N0} → {b.PackedSize,14:N0}  {b.Descriptor.Spec}").ToList();
-            PlanLog = osa.Reader.Index.MetaString("plan");
+            PlanLog = osa.Reader.Index.Metadata.TryGetValue("plan", out var plan) ? Core.Text.PlanLogText.Lines(plan) : null;
             Creator = osa.Reader.Creator;
             Profile = osa.Reader.Index.MetaString("profile") is { } profile ? Core.Text.DisplayText.Escape(profile, 64) : null;
             NeedsNewerVersion = osa.Reader.Blocks.Any(b => b.Descriptor.NewerVersion is not null);
@@ -81,7 +81,8 @@ internal sealed class ShownArchive : IDisposable
     /// <summary>The password that worked (kept while the archive is shown, never logged).</summary>
     public string? Password { get; private set; }
     public IReadOnlyList<string>? BlockLines { get; }
-    public string? PlanLog { get; }
+    /// <summary>The stored plan log, escaped and capped to be shown (<see cref="Core.Text.PlanLogText"/>).</summary>
+    public IReadOnlyList<string>? PlanLog { get; }
     public string? Creator { get; }
     /// <summary>The .osa profile as stored by the archive, escaped and shortened to be shown.</summary>
     public string? Profile { get; }

@@ -409,7 +409,11 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         foreach (var d in s.Details) text.Append(d.Label).Append(": ").AppendLine(DisplayText.Escape(d.Value, DisplayText.MetadataMax));
         text.AppendLine();
         foreach (var l in s.BlockLines) text.AppendLine(l);
-        if (s.PlanLog is { Length: > 0 } plan) text.AppendLine().AppendLine("Planner log").AppendLine(DisplayText.Escape(plan));
+        if (s.PlanLog is { Count: > 0 } plan)
+        {
+            text.AppendLine().AppendLine("Planner log");
+            foreach (var line in plan) text.AppendLine(line);
+        }
         BlocksText.Text = text.ToString().TrimEnd();
         ShowBlocks(false);
     }
@@ -663,7 +667,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
                 item.IsVisible = item.Tag switch
                 {
                     "osa" => open && IsOsa(_shown!.Path),
-                    "plan" => open && _shown!.PlanLog is { Length: > 0 },
+                    "plan" => open && _shown!.PlanLog is { Count: > 0 },
                     "open" => open,
                     _ => true,
                 };
