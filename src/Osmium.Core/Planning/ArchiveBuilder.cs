@@ -95,6 +95,10 @@ public static class ArchiveBuilder
     /// </summary>
     public static void CheckProtection(BuildOptions o) => OsaWriter.CheckProtection(WriterOptions(o, null, CancellationToken.None, null));
 
+    /// <summary>The warning for a file or folder whose time is before 1601, the earliest a file list stores.</summary>
+    internal static string TimeWarning(string path) =>
+        $"{path}: its time is before 1601, the earliest an archive can store; 1601-01-01 was stored instead.";
+
     private static OsaWriterOptions WriterOptions(BuildOptions o, ArchivePlan? plan, CancellationToken ct, IProgress<double>? kdfProgress) => new()
     {
         Password = o.Password,
@@ -285,8 +289,19 @@ public static class ArchiveBuilder
                 l.Add((b.Id, part.BlockOffset, part.UnitOffset, part.Length));
             }
         var entries = new List<ArchiveEntry>();
+        // A file list stores times from 1601 on (FILETIME): an earlier one is stored as 1601, and the file is named.
+        DateTime Storable(DateTime time, string path)
+        {
+            var stored = ArchiveIndex.StorableTime(time, out bool clamped);
+            if (clamped && !warnings.Contains(TimeWarning(path))) warnings.Add(TimeWarning(path));
+            return stored;
+        }
         foreach (var d in plan.Dirs)
-            entries.Add(new ArchiveEntry { Path = d.RelPath, Kind = EntryKind.Directory, ModifiedUtc = d.ModifiedUtc, CreatedUtc = d.CreatedUtc, Attributes = d.Attributes & ArchiveIndex.StoredAttributes });
+            entries.Add(new ArchiveEntry
+            {
+                Path = d.RelPath, Kind = EntryKind.Directory, ModifiedUtc = Storable(d.ModifiedUtc, d.RelPath),
+                CreatedUtc = Storable(d.CreatedUtc, d.RelPath), Attributes = d.Attributes & ArchiveIndex.StoredAttributes,
+            });
         for (int i = 0; i < plan.Files.Count; i++)
         {
             var f = plan.Files[i];
@@ -304,7 +319,8 @@ public static class ArchiveBuilder
                     : throw new InvalidOperationException($"Internal error: no hash for {f.Src.RelPath}"));
             entries.Add(new ArchiveEntry
             {
-                Path = f.Src.RelPath, Kind = EntryKind.File, ModifiedUtc = f.Src.ModifiedUtc, CreatedUtc = f.Src.CreatedUtc,
+                Path = f.Src.RelPath, Kind = EntryKind.File, ModifiedUtc = Storable(f.Src.ModifiedUtc, f.Src.RelPath),
+                CreatedUtc = Storable(f.Src.CreatedUtc, f.Src.RelPath),
                 Attributes = f.Src.Attributes & ArchiveIndex.StoredAttributes, Size = f.Src.Size, Segments = segs, Hash = hash,
             });
         }

@@ -15,4 +15,46 @@ public sealed class OsaWriterEndTests
         using (var r = OsaReader.Open(path)) Assert.Equal(files.Count + 1, r.Entries.Count);
         Assert.Equal([Path.GetFullPath(path)], Directory.GetFiles(t.Path).Select(Path.GetFullPath));
     }
+
+    private static readonly DateTime Earliest = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void AFileTimeBefore1601IsStoredAs1601()
+    {
+        using var t = new TempDir();
+        string path = t.Sub("old.osa");
+        var old = new DateTime(1500, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        using (var w = new OsaWriter(path))
+        {
+            w.Finish([
+                new ArchiveEntry { Path = "a", Kind = EntryKind.Directory, ModifiedUtc = old, CreatedUtc = old },
+                new ArchiveEntry { Path = "b", Kind = EntryKind.Directory, ModifiedUtc = DateTime.MaxValue },
+            ]);
+            w.Commit(overwrite: false);
+        }
+        using var r = OsaReader.Open(path);
+        Assert.Equal(Earliest, r.Entries[0].ModifiedUtc);
+        Assert.Equal(Earliest, r.Entries[0].CreatedUtc);
+        Assert.Equal(DateTime.MaxValue.Ticks, r.Entries[1].ModifiedUtc!.Value.Ticks);
+    }
+
+    [Fact]
+    public async Task ABuildStoresAFileTimeBefore1601As1601AndNamesTheFile()
+    {
+        using var t = new TempDir();
+        string input = t.Sub("in");
+        Directory.CreateDirectory(Path.Combine(input, "ancient"));
+        File.WriteAllText(Path.Combine(input, "ancient", "a.txt"), "from long ago");
+        // NTFS cannot keep a time before 1601 and most other disks cannot either, so the scan is given one.
+        var scanned = Planning.Scanner.Scan([input], ct: TestContext.Current.CancellationToken);
+        var old = new DateTime(1500, 6, 1, 0, 0, 0, DateTimeKind.Utc);
+        var scan = scanned with { Dirs = [.. scanned.Dirs.Select(d => d.RelPath.EndsWith("ancient") ? d with { ModifiedUtc = old } : d)] };
+        var plan = await new Planning.Planner(new Planning.PlanOptions { Profile = Planning.Profile.ByName("fast"), MemoryBudget = 1L << 30 })
+            .BuildAsync(scan, TestContext.Current.CancellationToken);
+        var r = await Planning.ArchiveBuilder.BuildAsync(plan, new Planning.BuildOptions { OutputPath = t.Sub("a.osa"), MemoryBudget = 1L << 30 },
+            TestContext.Current.CancellationToken);
+        Assert.Contains(r.Warnings, w => w.Contains("ancient") && w.Contains("1601"));
+        using var reader = OsaReader.Open(r.Path);
+        Assert.Equal(Earliest, reader.Entries.Single(e => e.Name == "ancient").ModifiedUtc);
+    }
 }

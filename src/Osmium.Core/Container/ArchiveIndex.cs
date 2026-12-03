@@ -87,8 +87,8 @@ public sealed class ArchiveIndex
             w.B((byte)e.Kind);
             ulong present = (e.ModifiedUtc.HasValue ? 1u : 0u) | (e.CreatedUtc.HasValue ? 2u : 0u) | (e.Attributes.HasValue ? 4u : 0u);
             w.U(present);
-            if (e.ModifiedUtc is { } m) w.U64((ulong)m.ToFileTimeUtc());
-            if (e.CreatedUtc is { } c) w.U64((ulong)c.ToFileTimeUtc());
+            if (e.ModifiedUtc is { } m) w.U64((ulong)StorableTime(m, out _).ToFileTimeUtc());
+            if (e.CreatedUtc is { } c) w.U64((ulong)StorableTime(c, out _).ToFileTimeUtc());
             if (e.Attributes is { } a) w.U((ulong)(a & StoredAttributes));
             if (e.Kind == EntryKind.File)
             {
@@ -220,6 +220,19 @@ public sealed class ArchiveIndex
         if ((long)nm * MinMetadataItem > r.Remaining) throw new CorruptDataException("The file list declares more metadata than it holds.");
         for (int i = 0; i < nm; i++) idx.Metadata[r.Str(1024)] = r.Bytes(1 << 28).ToArray();
         return idx;
+    }
+
+    /// <summary>The earliest time a FILETIME holds (1601-01-01 UTC); the latest is after <see cref="DateTime.MaxValue"/>.</summary>
+    public static readonly DateTime EarliestTime = DateTime.FromFileTimeUtc(0);
+
+    /// <summary>A time as the file list stores it: in UTC, and never before <see cref="EarliestTime"/>
+    /// (<paramref name="clamped"/> says it was).</summary>
+    public static DateTime StorableTime(DateTime time, out bool clamped)
+    {
+        // Local times convert on their own; a time near DateTime.MinValue may convert to before it, and stays at 1601.
+        DateTime utc = time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : DateTime.SpecifyKind(time, DateTimeKind.Utc);
+        clamped = utc < EarliestTime;
+        return clamped ? EarliestTime : utc;
     }
 
     private static DateTime? SafeFileTime(long ft)
