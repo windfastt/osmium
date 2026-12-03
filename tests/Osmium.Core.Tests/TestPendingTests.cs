@@ -65,6 +65,56 @@ public sealed class TestPendingTests
         Assert.Equal(0, held);
     }
 
+    /// <summary>One file that starts with a byte of block 1, then holds the whole of block 0, then 2,000 small pieces
+    /// that alternate between blocks 0 and 1: block 0 arrives early, and the pieces change block at every step.</summary>
+    private static string Alternating(TempDir t)
+    {
+        string path = t.Sub("alternating.osa");
+        var rnd = new Random(9);
+        var blocks = Enumerable.Range(0, 2).Select(_ => { var b = new byte[BlockSize]; rnd.NextBytes(b); return b; }).ToList();
+        using var w = new OsaWriter(path);
+        foreach (var b in blocks)
+        {
+            var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), b, CodecContext.None);
+            w.WriteBlock(desc, BlockBody.Hash128(b), payload, b.Length);
+        }
+        var segments = new List<Segment> { new(1, 0, 3), new(0, 0, BlockSize) };
+        for (int i = 0; i < 2000; i++) segments.Add(new(i % 2, i * 3, 3));
+        var content = segments.SelectMany(s => blocks[s.Frame].Skip((int)s.Offset).Take((int)s.Length)).ToArray();
+        w.Finish([new ArchiveEntry { Path = "f.bin", Kind = EntryKind.File, Size = content.Length, Hash = XxHash128.HashToUInt128(content), Segments = segments }],
+            ct: TestContext.Current.CancellationToken);
+        w.Commit(overwrite: false);
+        return path;
+    }
+
+    [Fact]
+    public void AFileVerifiedAfterwardsDecodesEachBlockOnceWhenTheyFitInMemory()
+    {
+        using var t = new TempDir();
+        string path = Alternating(t);
+        int decodes = 0;
+        using var r = OsaReader.Open(path);
+        var res = Extractor.Test(r, null, new ExtractOptions { MaxParallelBlocks = 1, MaxPendingBytes = 1, OnReserve = (_, _) => decodes++ },
+            null, TestContext.Current.CancellationToken);
+        Assert.True(res.FilesOk == 1, string.Join("; ", res.Errors));
+        Assert.Equal(4, decodes); // each block once in block order, then once each for the file
+    }
+
+    [Fact]
+    public void AFileVerifiedAfterwardsCannotMakeTestDecodeWithoutBound()
+    {
+        using var t = new TempDir();
+        string path = Alternating(t);
+        int decodes = 0;
+        using var r = OsaReader.Open(path);
+        // Too little memory to keep a block: the pieces would decode a block 2,000 times.
+        var res = Extractor.Test(r, null, new ExtractOptions { MaxParallelBlocks = 1, MaxPendingBytes = 1, MemoryBudget = 3 * BlockSize, OnReserve = (_, _) => decodes++ },
+            null, TestContext.Current.CancellationToken);
+        Assert.Equal(1, res.FilesFailed);
+        Assert.Contains(res.Errors, e => e.Contains("f.bin") && e.Contains("too often"));
+        Assert.InRange(decodes, 2, 20);
+    }
+
     [Fact]
     public void AFileVerifiedAfterwardsStillFailsOnADamagedBlock()
     {
