@@ -470,12 +470,14 @@ public static class Extractor
         string OutPath(ArchiveEntry e) => mapped.TryGetValue(e, out var p) ? p : e.Path;
 
         // Hashes a deferred file's pieces in file order. The blocks it uses are kept, the most recently used first,
-        // within a quarter of the memory budget, so that pieces that change block decode each block once when they fit;
-        // whatever they do, a file decodes at most four times its size plus its blocks, or it is not verified.
+        // within a quarter of the memory budget and found by number, so that pieces that change block decode each block
+        // once when they fit, and a change of block costs the same however many are kept. Whatever they do, a file
+        // decodes at most four times its size plus its blocks, or it is not verified.
         bool VerifyInOrder(FileState f)
         {
             var hash = new XxHash128();
-            var kept = new List<(int Frame, byte[] Raw, MemoryGate.Lease Lease)>(); // most recently used first
+            var kept = new LinkedList<(int Frame, byte[] Raw, MemoryGate.Lease Lease)>(); // most recently used first
+            var keptAt = new Dictionary<int, LinkedListNode<(int Frame, byte[] Raw, MemoryGate.Lease Lease)>>();
             long keptBytes = 0, keepAtMost = options.MemoryBudget / 4;
             long decoded = 0, mayDecode = 4 * (f.Entry.Size + f.Entry.Segments.Select(s => s.Frame).Distinct().Sum(k => reader.Blocks[k].RawSize));
             int rawFrame = -1;
@@ -487,13 +489,11 @@ public static class Extractor
                     if (seg.Frame != rawFrame)
                     {
                         rawFrame = seg.Frame;
-                        int at = kept.FindIndex(x => x.Frame == seg.Frame);
-                        if (at >= 0)
+                        if (keptAt.TryGetValue(seg.Frame, out var hit))
                         {
-                            var hit = kept[at];
-                            kept.RemoveAt(at);
-                            kept.Insert(0, hit);
-                            raw = hit.Raw;
+                            kept.Remove(hit);
+                            kept.AddFirst(hit);
+                            raw = hit.Value.Raw;
                         }
                         else
                         {
@@ -503,7 +503,7 @@ public static class Extractor
                             decoded += info.RawSize;
                             long need = Math.Min(options.MemoryBudget, SalvageRun.DecodeCharge(info.Descriptor, info.DecodeMemory + info.RawSize * 2));
                             // Room for the decode: the blocks used longest ago are given back first.
-                            while (kept.Count > 0 && keptBytes + need > options.MemoryBudget) Drop(kept.Count - 1);
+                            while (kept.Count > 0 && keptBytes + need > options.MemoryBudget) Drop(kept.Last!);
                             options.OnReserve?.Invoke(seg.Frame, need);
                             var lease = budget.Acquire(need, ct);
                             try { raw = reader.ReadBlock(seg.Frame, new CodecContext { Token = ct }); }
@@ -515,8 +515,8 @@ public static class Extractor
                             if (raw.Length > keepAtMost) lease.Dispose();
                             else
                             {
-                                while (kept.Count > 0 && keptBytes + raw.Length > keepAtMost) Drop(kept.Count - 1);
-                                kept.Insert(0, (seg.Frame, raw, lease.Keep(raw.Length)));
+                                while (kept.Count > 0 && keptBytes + raw.Length > keepAtMost) Drop(kept.Last!);
+                                keptAt[seg.Frame] = kept.AddFirst((seg.Frame, raw, lease.Keep(raw.Length)));
                                 keptBytes += raw.Length;
                             }
                         }
@@ -531,17 +531,18 @@ public static class Extractor
             }
             finally
             {
-                while (kept.Count > 0) Drop(0);
+                while (kept.Count > 0) Drop(kept.First!);
             }
             f.Running = hash;
             f.NextSeg = f.Entry.Segments.Count;
             return true;
 
-            void Drop(int i)
+            void Drop(LinkedListNode<(int Frame, byte[] Raw, MemoryGate.Lease Lease)> n)
             {
-                keptBytes -= kept[i].Raw.Length;
-                kept[i].Lease.Dispose();
-                kept.RemoveAt(i);
+                keptBytes -= n.Value.Raw.Length;
+                n.Value.Lease.Dispose();
+                kept.Remove(n);
+                keptAt.Remove(n.Value.Frame);
             }
         }
 
