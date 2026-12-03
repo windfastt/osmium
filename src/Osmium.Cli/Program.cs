@@ -883,9 +883,9 @@ namespace Osmium.Cli
             bool v = a.Has("v") || a.Has("verbose");
             foreach (var e in r.Entries)
             {
-                if (e.IsDirectory) { if (v) Console.WriteLine($"{"<dir>",14}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {Esc(e.Path)}/"); continue; }
+                if (e.IsDirectory) { if (v) Console.WriteLine($"{"<dir>",14}  {DateText.Local(e.ModifiedUtc)}  {Esc(e.Path)}/"); continue; }
                 string method = v && e.Segments.Count > 0 ? "  " + Esc(r.Blocks[e.Segments[0].Frame].Descriptor.Spec.ToString()) : "";
-                Console.WriteLine($"{e.Size,14:N0}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {Esc(e.Path)}{method}");
+                Console.WriteLine($"{e.Size,14:N0}  {DateText.Local(e.ModifiedUtc)}  {Esc(e.Path)}{method}");
             }
             Console.WriteLine($"{r.TotalUnpacked,14:N0}  {r.Entries.Count(e => !e.IsDirectory)} file(s) in {Fmt.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             return 0;

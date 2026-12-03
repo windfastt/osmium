@@ -26,7 +26,7 @@ public static class LogFile
     private static string? _fullDay;
 
     /// <summary>The file of <paramref name="day"/>.</summary>
-    public static string PathOf(DateTime day) => Path.Combine(AppPaths.LogDir, $"osmium-{day:yyyyMMdd}.log");
+    public static string PathOf(DateTime day) => Path.Combine(AppPaths.LogDir, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"osmium-{day:yyyyMMdd}.log"));
 
     /// <summary>Removes old files, writes the entries logged so far and sends every later entry to the writer.</summary>
     public static void Install()

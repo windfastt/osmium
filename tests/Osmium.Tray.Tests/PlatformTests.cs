@@ -117,6 +117,21 @@ public class PlatformTests
         LogFile.WriteNow(new LogEntry(day.AddSeconds(1), "warn", "second"));
         Assert.Equal(["09:15:00.000 [info] first", "09:15:01.000 [warn] second"], File.ReadAllLines(file));
     }
+
+    [Fact]
+    public void TheLogFileNameUsesTheGregorianCalendarUnderEveryRegionalSetting()
+    {
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            foreach (var name in new[] { "ar-SA", "sv-SE", "tr-TR" })
+            {
+                System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo(name);
+                Assert.Equal("osmium-20261203.log", Path.GetFileName(LogFile.PathOf(new DateTime(2026, 12, 3, 9, 15, 0, DateTimeKind.Local))));
+            }
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+    }
 }
 
 /// <summary>Both executables take today's arguments.</summary>

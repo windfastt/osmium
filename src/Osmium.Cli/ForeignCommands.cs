@@ -37,7 +37,7 @@ internal static partial class Cli
     private static bool NoneIncluded(Args a, IArchiveSource s) =>
         Include(a) is { } select && s.ItemsComplete && !s.Items.Any(i => !i.IsDirectory && select(i));
 
-    private static string Time(DateTime? utc) => $"{utc?.ToLocalTime():yyyy-MM-dd HH:mm}";
+    private static string Time(DateTime? utc) => DateText.Local(utc);
 
     private static int ListForeign(Args a, string path, CancellationToken ct)
     {

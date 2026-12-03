@@ -311,7 +311,7 @@ public sealed class InvocationCoalescer(TimeSpan window, TimeSpan maxWait, int m
         {
             var parents = ParentsOf(paths);
             dir = parents.Count > 0 ? parents[0] : Path.GetTempPath();
-            name = parents.Count == 1 && !IsRoot(parents[0]) ? Path.GetFileName(Trim(parents[0])) : $"Archive {DateTime.Now:yyyy-MM-dd HHmm}";
+            name = parents.Count == 1 && !IsRoot(parents[0]) ? Path.GetFileName(Trim(parents[0])) : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"Archive {DateTime.Now:yyyy-MM-dd HHmm}");
         }
         if (string.IsNullOrWhiteSpace(name)) name = "Archive";
         return Unique(Path.Combine(folder ?? dir, name + extension));

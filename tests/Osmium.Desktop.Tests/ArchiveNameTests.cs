@@ -27,6 +27,24 @@ public sealed class ArchiveNameTests : IDisposable
     }
 
     [Fact]
+    public void TheDatedNameUsesTheGregorianCalendarUnderEveryRegionalSetting()
+    {
+        string a = File("one", "a.txt"), b = File("two", "b.txt");
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-SA");
+            int year = DateTime.Now.Year;
+            Assert.StartsWith($"Archive {year}-", Path.GetFileName(InvocationCoalescer.ArchiveNameFor([a, b], ".osa")));
+            string settings = Path.Combine(_root, "settings.json");
+            System.IO.File.WriteAllText(settings, "{ not json");
+            new SettingsStore(settings).Load();
+            Assert.StartsWith($"settings.json.bad-{year}", Path.GetFileName(Assert.Single(Directory.GetFiles(_root, "settings.json.bad-*"))));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+    }
+
+    [Fact]
     public void ZipNamesFollowTheSameRulesAndAreMadeUnique()
     {
         string report = File("report.pdf");

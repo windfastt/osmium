@@ -39,6 +39,29 @@ public sealed class ForeignFormatTests : IDisposable
         return path;
     }
 
+    [Fact]
+    public async Task ListingADateOutsideTheCalendarOfTheRegionalSettingWorks()
+    {
+        string path = P("dates.tar");
+        using (var f = File.Create(path))
+        using (var w = new TarWriter(f, TarEntryFormat.Pax))
+            foreach (var (name, year) in new[] { ("old.txt", 1850), ("late.txt", 2100) })
+            {
+                var entry = new PaxTarEntry(TarEntryType.RegularFile, name) { ModificationTime = new DateTimeOffset(year, 6, 1, 12, 0, 0, TimeSpan.Zero) };
+                entry.DataStream = new MemoryStream("x"u8.ToArray());
+                w.WriteEntry(entry);
+            }
+        // Arabic (Saudi Arabia) uses the Umm al-Qura calendar, which covers 1900 to 2077 only.
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-SA");
+        CliResult r;
+        try { r = await CliRunner.RunAsync(["l", path]); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+        Assert.True(r.ExitCode == 0, r.Error);
+        Assert.Contains("1850-", r.Output);
+        Assert.Contains("2100-", r.Output);
+    }
+
     private string TarGz(string name)
     {
         string path = P(name);

@@ -500,7 +500,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         _nameColumn ??= new OsmiumListColumn<ArchiveRow>("Name", r => DisplayText.Escape(r.Name), By(RowSort.Name), ColumnClass.Flex, cell: NameCell);
         _sizeColumn ??= new OsmiumListColumn<ArchiveRow>("Size", r => r.Size is { } s ? Amounts.Size(s) : "", By(RowSort.Size), ColumnClass.Number, 88);
         _packedColumn ??= new OsmiumListColumn<ArchiveRow>("Packed", r => r.PackedSize is { } s ? Amounts.Size(s) : "", By(RowSort.Packed), ColumnClass.Number, 88);
-        _modifiedColumn ??= new OsmiumListColumn<ArchiveRow>("Modified", r => r.ModifiedUtc is { } m ? m.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture) : "",
+        _modifiedColumn ??= new OsmiumListColumn<ArchiveRow>("Modified", r => Osmium.Core.Text.DateText.Local(r.ModifiedUtc),
             By(RowSort.Modified), ColumnClass.Text, 152);
         _typeColumn ??= new OsmiumListColumn<ArchiveRow>("Type", TypeOf, By(RowSort.Type), ColumnClass.Text, 104);
         _methodColumn ??= new OsmiumListColumn<ArchiveRow>("Method", r => r.Method is { } m ? DisplayText.Escape(m) : "", By(RowSort.Method), ColumnClass.Text, 128);
