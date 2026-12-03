@@ -6,6 +6,18 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 ## [0.2.0] — unreleased
 
 ### Fixed
+- **Excludes and rules:** `build/**` and `node_modules/**` now exclude those folders under a chosen project folder,
+  and `/name` anchors at that folder; rule paths match however they are written; a rule's own pipeline keeps its
+  values and the parameter search leaves values that rules set alone; identical files under different rules are each
+  stored by their own rules; a forced pipeline is held to the rules and the memory budget; a broken rule is reported
+  once and left out instead of failing every job.
+- **OneDrive and unusual files:** downloaded OneDrive files and folders are archived (online-only ones are still left
+  out and never downloaded); very deep folders cannot crash the scan; names that are not valid Unicode are left out
+  with a warning; hard links changed through another name no longer fail the job.
+- **Planning and building:** planning holds only a few groups' samples at a time; coloured logs and text-only PDFs
+  are detected as text, object files get no branch filters, and weak signatures no longer force Store; a filter that
+  would make a block too large falls back instead of failing the job, and a file that cannot be chunked is left out
+  with a warning.
 - **Licensing:** every download now carries the license texts it must: `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` (now
   with full license texts and copyright lines for ZstdSharp/Zstandard, SharpCompress and its Bouncy Castle notice, the
   code SharpCompress carries from other projects (DotNetZip and zlib, Apache Ant's BZip2 with Ant's NOTICE lines,
