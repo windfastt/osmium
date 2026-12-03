@@ -16,10 +16,15 @@ public class TrayUpkeepTests
         using var rig = new TrayRig(window: new RecordingWindow());
         rig.Loop.Advance(TimeSpan.FromSeconds(2));
         Assert.False(rig.Host.TimersRunning); // idle: nothing polls
+        // The job's last events come from the queue's thread after the job is no longer active ("the queue is idle",
+        // then "the job finished"); the tray takes each on its loop, and the first wakes the timers to send the log
+        // line it writes. Wait for the last one, so all of them are on the loop before the clock moves.
+        int finished = 0;
+        rig.Host.Jobs.JobFinished += _ => Interlocked.Increment(ref finished);
         rig.Host.HandleMessage(new IpcMessage { Verb = "test", Args = [Path.Combine(rig.Folder, "a.osa")] });
         Assert.True(rig.Host.TimersRunning);
         rig.Loop.Advance(TimeSpan.FromSeconds(1)); // the verb is batched and becomes a job
-        rig.Until(() => rig.Host.Jobs.Snapshot().All(j => !j.IsActive), "the job");
+        rig.Until(() => Volatile.Read(ref finished) == 1, "the job");
         rig.Loop.Advance(TimeSpan.FromSeconds(2));
         Assert.False(rig.Host.TimersRunning);
         Assert.Single(rig.Host.Jobs.Snapshot());
