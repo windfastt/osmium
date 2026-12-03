@@ -310,6 +310,13 @@
     <Setter Property="Foreground" Value="{DynamicResource Text}" />
     <Setter Property="MinHeight" Value="{StaticResource MinHitTarget}" />
   </Style>
+  <!-- The unchecked box in the tokens (LineStrong outline; window text in high contrast), its hidden glyph on Page. -->
+  <Style Selector="CheckBox /template/ Border#NormalRectangle">
+    <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}" />
+  </Style>
+  <Style Selector="CheckBox /template/ Path#CheckGlyph">
+    <Setter Property="Fill" Value="{DynamicResource Page}" />
+  </Style>
   <Style Selector="Slider">
     <Setter Property="Foreground" Value="{DynamicResource Mark}" />
   </Style>

@@ -152,6 +152,17 @@ public static partial class Tokens
             d[key] = fore;
         foreach (var key in new[] { "SystemControlHighlightAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightListAccentLowBrush" })
             d[key] = hl;
+        // Disabled check boxes and radio buttons: outlines and checked marks in GrayText on the window colour.
+        var gray = new SolidColorBrush(HighContrastDisabledText());
+        foreach (var key in new[] { "CheckBoxCheckBackgroundStrokeUncheckedDisabled", "CheckBoxCheckBackgroundStrokeCheckedDisabled",
+            "CheckBoxCheckBackgroundFillCheckedDisabled", "CheckBoxCheckBackgroundStrokeIndeterminateDisabled", "CheckBoxCheckBackgroundFillIndeterminateDisabled",
+            "RadioButtonOuterEllipseStrokeDisabled", "RadioButtonOuterEllipseCheckedStrokeDisabled", "RadioButtonOuterEllipseCheckedFillDisabled",
+            "CheckBoxBorderBrushUncheckedDisabled", "CheckBoxBorderBrushCheckedDisabled" })
+            d[key] = gray;
+        foreach (var key in new[] { "CheckBoxCheckBackgroundFillUncheckedDisabled", "CheckBoxCheckGlyphForegroundUncheckedDisabled",
+            "CheckBoxCheckGlyphForegroundCheckedDisabled", "CheckBoxCheckGlyphForegroundIndeterminateDisabled", "RadioButtonOuterEllipseFillDisabled",
+            "RadioButtonCheckGlyphFillDisabled", "CheckBoxBackgroundUncheckedDisabled", "CheckBoxBackgroundCheckedDisabled" })
+            d[key] = win;
         // Placeholders are hints, not disabled text: WindowText like other text in high contrast.
         foreach (var key in PlaceholderKeys) d[key] = fore;
         return d;
