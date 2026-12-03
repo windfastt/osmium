@@ -337,8 +337,9 @@ namespace Osmium.Cli
         /// <summary>The archive named first is in a format other than .osa (the .osa code path is unchanged).</summary>
         private static bool Foreign(Args a) => a.Positional.Count > 0 && ForeignKind(a.Positional[0]) is not null;
 
+        // An error message may quote an archive (a name, a stored text): it is shown escaped.
         private static int Fail(Exception e) =>
-            Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1" ? e.ToString() : e.Message);
+            Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1" ? e.ToString() : Esc(e.Message));
 
         private static void Usage() => Console.WriteLine("""
             Osmium — maximum-ratio archiver
@@ -622,7 +623,7 @@ namespace Osmium.Cli
         private static OsaReader Open(Args a, string path)
         {
             var r = OsaReader.Open(path, ReadOptions(a));
-            foreach (var w in r.Warnings) Console.Error.WriteLine("warning: " + w);
+            foreach (var w in r.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
             return r;
         }
 
@@ -698,25 +699,30 @@ namespace Osmium.Cli
         private static int Extract(Args a, CancellationToken ct)
         {
             if (a.Positional.Count < 1) return Fail("usage: osmium x <archive> [destination]");
-            using var r = Open(a, a.Positional[0]);
             // The default folder is named as for every other format: "...osa" gives "...osa files", never "..".
             string dest = a.Positional.Count > 1 ? a.Positional[1]
                 : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(a.Positional[0]))!, Osmium.Core.Archives.ArchiveSources.StemOf(a.Positional[0]));
-            var mode = a.Has("overwrite") ? OverwriteMode.Overwrite : a.Has("skip") ? OverwriteMode.Skip : OverwriteMode.Rename;
-            if (r.ExpansionFactor > 200 && !a.Has("force"))
-                return Fail($"archive expands {r.ExpansionFactor:F0}× (heavy dedup or a decompression bomb); re-run with --force to continue.");
-            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))!);
-            if (drive.IsReady && drive.AvailableFreeSpace < r.TotalUnpacked && !a.Has("force"))
-                return Fail($"not enough free space: need {Fmt.Bytes(r.TotalUnpacked)}, have {Fmt.Bytes(drive.AvailableFreeSpace)}.");
+            if (a.Positional.Count == 1 && IsLink(dest)) return Fail(DerivedLink(dest));
             var patterns = IncludePatterns(a);
             Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => x.IsMatch(e.Path));
+            using var r = Open(a, a.Positional[0]);
+            if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
+            var mode = a.Has("overwrite") ? OverwriteMode.Overwrite : a.Has("skip") ? OverwriteMode.Skip : OverwriteMode.Rename;
+            // The same checks as for every other format, on what is selected: how far it expands, and the free space it
+            // needs (a volume that does not say, such as a network share, is not refused for it).
+            long selected = r.Entries.Where(e => !e.IsDirectory && (sel?.Invoke(e) ?? true)).Sum(e => e.Size);
+            if (!a.Has("force"))
+            {
+                CheckExpansion(selected, r.FileLength);
+                if (FreeSpaceShortfall(dest, selected) is { } shortfall) return Fail(shortfall);
+            }
             var progress = new ProgressLine(a.Has("quiet"));
             var sw = Stopwatch.StartNew();
             var res = Extractor.Extract(r, dest, sel, new ExtractOptions { Overwrite = mode, MemoryBudget = a.Size("mem", MemoryBudgets.Default()) },
                 new Progress<ExtractProgress>(p => progress.Update($"Extracting {Fmt.Pct(p.BytesDone, p.BytesTotal)}  {p.FilesDone}/{p.FilesTotal} files")), ct);
             progress.Done();
-            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + e);
-            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + w);
+            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
+            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
             int newer = res.FilesNeedingNewerVersion, damaged = res.FilesFailed - newer;
             Console.WriteLine($"Extracted {res.FilesOk} file(s) to {dest} in {sw.Elapsed.TotalSeconds:F1}s{(res.FilesSkipped > 0 ? $", {res.FilesSkipped} skipped" : "")}" +
                               $"{(res.SkippedUnsafe > 0 ? $", {res.SkippedUnsafe} refused (unsafe names)" : "")}" +
@@ -733,8 +739,56 @@ namespace Osmium.Cli
             if (a.Get("include") is not { } include) return null;
             var globs = include.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
             if (globs.Length == 0) throw new ArgumentException("--include needs at least one pattern, such as --include \"*.txt,docs/**\".");
-            return [.. globs.Select(Glob.ToRegex)];
+            // "docs" and "docs/" also select everything under a folder of that name.
+            return [.. globs.Select(g => g.TrimEnd('/')).Where(g => g.Length > 0).SelectMany(g => new[] { Glob.ToRegex(g), Glob.ToRegex(g + "/**") })];
         }
+
+        /// <summary>--include that matched no file: a warning, and a run that did not do what it was asked.</summary>
+        private static int NothingIncluded()
+        {
+            Console.Error.WriteLine("warning: --include matched no file in the archive; nothing was done.");
+            return 2;
+        }
+
+        /// <summary>The import limit on expansion (more than 1,000 times the archive's size, and more than 1 GiB),
+        /// applied to what is selected.</summary>
+        private static void CheckExpansion(long output, long archiveLength)
+        {
+            var limits = Osmium.Core.Archives.ImportLimits.Default;
+            if (output > limits.ExpansionFloorBytes && output > limits.MaxExpansionRatio * archiveLength)
+                throw new Osmium.Core.Archives.ExpansionLimitException(limits.MaxExpansionRatio, output);
+        }
+
+        /// <summary>The free space a selection needs at the destination, as for every other format: what stays free
+        /// afterwards must be the larger of 1 GiB and 2 % of the drive. Null when it fits, or when the volume does not
+        /// say (a network share given by its UNC path, for one).</summary>
+        private static string? FreeSpaceShortfall(string destination, long output)
+        {
+            if (output <= 0) return null;
+            long free, size;
+            try
+            {
+                var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(destination))!);
+                if (!drive.IsReady) return null;
+                free = drive.AvailableFreeSpace;
+                size = drive.TotalSize;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+            var limits = Osmium.Core.Archives.ImportLimits.Default;
+            double reserve = Math.Max(limits.FreeSpaceReserveBytes, limits.FreeSpaceReserveFraction * size);
+            return (double)free - output >= reserve ? null
+                : $"not enough free space: the files need {Fmt.Bytes(output)} and {Fmt.Bytes((long)reserve)} must stay free, but the drive has {Fmt.Bytes(free)} free; re-run with --force to continue.";
+        }
+
+        /// <summary>The destination is a link or junction: a derived destination is never followed through one.</summary>
+        internal static bool IsLink(string path)
+        {
+            try { return new DirectoryInfo(path) is { Exists: true, LinkTarget: not null } || new FileInfo(path) is { Exists: true, LinkTarget: not null }; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+
+        internal static string DerivedLink(string dest) =>
+            $"{Esc(dest)} is a link: give the destination folder to extract into explicitly.";
 
         /// <summary>"N file(s) damaged, M file(s) need a newer version of Osmium" for a test or extract that did not verify.</summary>
         private static string FailureSummary(ExtractResult res)
@@ -751,14 +805,16 @@ namespace Osmium.Cli
         private static int Test(Args a, CancellationToken ct)
         {
             if (a.Positional.Count < 1) return Fail("usage: osmium t <archive>");
-            using var r = Open(a, a.Positional[0]);
-            var progress = new ProgressLine(a.Has("quiet"));
             var patterns = IncludePatterns(a);
             Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => x.IsMatch(e.Path));
+            using var r = Open(a, a.Positional[0]);
+            if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
+            if (!a.Has("force")) CheckExpansion(r.Entries.Where(e => !e.IsDirectory && (sel?.Invoke(e) ?? true)).Sum(e => e.Size), r.FileLength);
+            var progress = new ProgressLine(a.Has("quiet"));
             var res = Extractor.Test(r, sel, new Progress<ExtractProgress>(p => progress.Update($"Testing {Fmt.Pct(p.BytesDone, p.BytesTotal)}")), ct);
             progress.Done();
-            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + e);
-            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + w);
+            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
+            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
             bool ok = res.FilesFailed == 0 && res.Errors.Count == 0;
             if (!ok)
             {
@@ -793,8 +849,8 @@ namespace Osmium.Cli
                 Progress = p => progress.Update($"{p.Phase} {Fmt.Pct(p.Done, p.Total)}"),
             }, ct);
             progress.Done();
-            if (res.Refused is not null) return Fail(res.Refused + "; re-run with --force to continue.");
-            foreach (var line in res.Summary()) Console.WriteLine(line);
+            if (res.Refused is not null) return Fail(Esc(res.Refused) + "; re-run with --force to continue.");
+            foreach (var line in res.Summary()) Console.WriteLine(Esc(line));
             return res.ExitCode; // 0 everything recovered, 2 something was lost
         }
 
@@ -813,9 +869,9 @@ namespace Osmium.Cli
             bool v = a.Has("v") || a.Has("verbose");
             foreach (var e in r.Entries)
             {
-                if (e.IsDirectory) { if (v) Console.WriteLine($"{"<dir>",14}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {e.Path}/"); continue; }
-                string method = v && e.Segments.Count > 0 ? "  " + r.Blocks[e.Segments[0].Frame].Descriptor.Spec : "";
-                Console.WriteLine($"{e.Size,14:N0}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {e.Path}{method}");
+                if (e.IsDirectory) { if (v) Console.WriteLine($"{"<dir>",14}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {Esc(e.Path)}/"); continue; }
+                string method = v && e.Segments.Count > 0 ? "  " + Esc(r.Blocks[e.Segments[0].Frame].Descriptor.Spec.ToString()) : "";
+                Console.WriteLine($"{e.Size,14:N0}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {Esc(e.Path)}{method}");
             }
             Console.WriteLine($"{r.TotalUnpacked,14:N0}  {r.Entries.Count(e => !e.IsDirectory)} file(s) in {Fmt.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             return 0;
@@ -836,20 +892,20 @@ namespace Osmium.Cli
             }
             using var r = Open(a, a.Positional[0]);
             Console.WriteLine($"Archive:      {r.Path}");
-            Console.WriteLine($"Format:       .osa {Osa.Major}.{r.Header.Minor}   created by {Osmium.Core.Text.DisplayText.Escape(r.Creator ?? "?")}");
+            Console.WriteLine($"Format:       .osa {Osa.Major}.{r.Header.Minor}   created by {Esc(r.Creator ?? "?")}");
             Console.WriteLine($"Spare copy:   {SpareCopyText(r.SpareCopyStatus)}");
             Console.WriteLine($"Encrypted:    {EncryptedText(r)}");
             Console.WriteLine($"Experimental: {(r.Header.Experimental ? "yes" : "no")}");
-            Console.WriteLine($"Profile:      {r.Index.MetaString("profile") ?? "?"}");
+            Console.WriteLine($"Profile:      {Esc(r.Index.MetaString("profile") ?? "?")}");
             Console.WriteLine($"Content:      {r.Entries.Count(e => !e.IsDirectory):N0} files, {r.Entries.Count(e => e.IsDirectory):N0} dirs, {Fmt.Bytes(r.TotalUnpacked)}");
             Console.WriteLine($"Archive size: {Fmt.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             Console.WriteLine($"Dedup:        {Fmt.Bytes(r.TotalUnpacked - r.TotalStoredRaw)} saved by deduplication");
             Console.WriteLine($"Extract cost: ~{Fmt.Duration(r.EstimatedDecodeSeconds)} single-core, ≤ {Fmt.Bytes(r.MaxBlockDecodeMemory)} RAM per block");
             Console.WriteLine($"Blocks ({r.Blocks.Count}):");
             foreach (var b in r.Blocks)
-                Console.WriteLine($"  #{b.Frame,-4} {Fmt.Bytes(b.RawSize),10} → {Fmt.Bytes(b.PackedSize),10}  {b.Descriptor.Spec}");
+                Console.WriteLine($"  #{b.Frame,-4} {Fmt.Bytes(b.RawSize),10} → {Fmt.Bytes(b.PackedSize),10}  {Esc(b.Descriptor.Spec.ToString())}");
             if (r.NewerVersion is { } newer)
-                Console.WriteLine($"Note: {newer.Message} Blocks marked \"needs a newer Osmium\" cannot be extracted by this version; the others can.");
+                Console.WriteLine($"Note: {Esc(newer.Message)} Blocks marked \"needs a newer Osmium\" cannot be extracted by this version; the others can.");
             return 0;
         }
 
@@ -866,7 +922,7 @@ namespace Osmium.Cli
             if (a.Positional.Count < 1) return Fail("usage: osmium explain <archive>");
             using var r = Open(a, a.Positional[0]);
             if (!r.Index.Metadata.TryGetValue("plan", out var json)) return Fail("this archive has no plan log (made with --no-plan-log)");
-            foreach (var line in System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? []) Console.WriteLine(line);
+            foreach (var line in System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? []) Console.WriteLine(Esc(line ?? ""));
             return 0;
         }
 

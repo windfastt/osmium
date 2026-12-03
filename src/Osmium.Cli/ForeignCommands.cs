@@ -29,8 +29,12 @@ internal static partial class Cli
 
     private static void PrintWarnings(IEnumerable<string> warnings)
     {
-        foreach (var w in warnings) Console.Error.WriteLine("warning: " + w);
+        foreach (var w in warnings) Console.Error.WriteLine("warning: " + Esc(w));
     }
+
+    /// <summary>--include was given and matches no file of an archive whose list is complete.</summary>
+    private static bool NoneIncluded(Args a, IArchiveSource s) =>
+        Include(a) is { } select && s.ItemsComplete && !s.Items.Any(i => !i.IsDirectory && select(i));
 
     private static string Time(DateTime? utc) => $"{utc?.ToLocalTime():yyyy-MM-dd HH:mm}";
 
@@ -96,9 +100,10 @@ internal static partial class Cli
         using var s = OpenForeign(a, path, ct);
         PrintWarnings(s.Warnings);
         var progress = new ProgressLine(a.Has("quiet"));
+        if (NoneIncluded(a, s)) return NothingIncluded();
         var res = s.Test(Include(a), new Progress<ExtractProgress>(p => progress.Update(ProgressText("Testing", p))), ct);
         progress.Done();
-        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + e);
+        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
         PrintWarnings(res.Warnings);
         // Any error printed above (also one about no file in particular) means the test did not pass.
         bool good = res.FilesFailed == 0 && res.LeftOut == 0 && res.Errors.Count == 0;
@@ -119,13 +124,15 @@ internal static partial class Cli
         string dest = a.Positional.Count > 1 ? a.Positional[1]
             : s.Kind is ArchiveKind.GZip or ArchiveKind.BZip2 or ArchiveKind.Xz or ArchiveKind.Zstd ? folder
             : Path.Combine(folder, ArchiveSources.StemOf(path));
+        if (a.Positional.Count == 1 && IsLink(dest)) return Fail(DerivedLink(dest));
+        if (NoneIncluded(a, s)) return NothingIncluded();
         var mode = a.Has("overwrite") ? OverwriteMode.Overwrite : a.Has("skip") ? OverwriteMode.Skip : OverwriteMode.Rename;
         var progress = new ProgressLine(a.Has("quiet"));
         var sw = Stopwatch.StartNew();
         var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = mode, Select = Include(a) },
             new Progress<ExtractProgress>(p => progress.Update(ProgressText("Extracting", p))), ct);
         progress.Done();
-        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + e);
+        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
         PrintWarnings(res.Warnings);
         var parts = new List<string>();
         if (res.SkippedExisting > 0) parts.Add($"{res.SkippedExisting} skipped (already there)");
