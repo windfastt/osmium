@@ -11,8 +11,9 @@ namespace Osmium.Tray.Host.Window;
 public interface IWindow
 {
     /// <summary>Shows the main window on <paramref name="page"/> (a name from the window's page list), starting the
-    /// window process if needed. Completes once the request was delivered.</summary>
-    Task ShowAsync(string page);
+    /// window process if needed; <paramref name="select"/> names what to select there (a job's id on Jobs). Completes
+    /// once the request was delivered.</summary>
+    Task ShowAsync(string page, string? select = null);
 
     /// <summary>Shows the Archives page with <paramref name="path"/> open.</summary>
     Task OpenArchiveAsync(string path);

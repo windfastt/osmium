@@ -48,14 +48,7 @@ internal sealed class WindowRequests(HostLink host)
     }
 
     /// <summary>The answer a request gets when it cannot be shown: the default that writes nothing.</summary>
-    internal static LinkMessage? SafeOutcome(LinkMessage request) => request switch
-    {
-        AskQuestion => new AskQuestionReply(false),
-        AskPasswordRequest => new PasswordAnswer(null),
-        PickRequest => new PickReply([]),
-        UnsavedPagesRequest or RunningOperationsRequest => new NamesReply([]),
-        _ => null,
-    };
+    internal static LinkMessage? SafeOutcome(LinkMessage request) => LinkProtocol.SafeOutcome(request);
 
     private async Task<LinkMessage?> HandleAsync(LinkMessage request)
     {

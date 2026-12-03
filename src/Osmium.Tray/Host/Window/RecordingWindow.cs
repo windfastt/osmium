@@ -26,7 +26,7 @@ internal sealed class RecordingWindow : IWindow
 
     private T Next<T>(Queue<T> queue, T safe) { lock (_lock) return queue.Count > 0 ? queue.Dequeue() : safe; }
 
-    public Task ShowAsync(string page) { Record("show: " + page); return Task.CompletedTask; }
+    public Task ShowAsync(string page, string? select = null) { Record("show: " + page + (select is null ? "" : " / " + select)); return Task.CompletedTask; }
     public Task OpenArchiveAsync(string path) { Record("open-archive: " + path); return Task.CompletedTask; }
     public Task AddPathsAsync(IEnumerable<string> paths) { Record("add-paths: " + string.Join(" | ", paths)); return Task.CompletedTask; }
 

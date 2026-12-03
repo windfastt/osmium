@@ -20,7 +20,11 @@ public interface ILinkTransport : IAsyncDisposable
 
 /// <summary>A message larger than <see cref="LinkProtocol.MaxMessage"/>, refused before it was sent or allocated.</summary>
 public sealed class LinkMessageTooLargeException(string kind, long bytes)
-    : IOException($"A link message ({kind}, {bytes:N0} bytes) is larger than the limit.");
+    : IOException($"A link message ({kind}, {bytes:N0} bytes) is larger than the limit.")
+{
+    public string Kind { get; } = kind;
+    public long Bytes { get; } = bytes;
+}
 
 /// <summary>Encoding of link messages and the descriptions logs may carry.</summary>
 public static class LinkCodec

@@ -41,6 +41,39 @@ public static class LinkProtocol
     /// <summary>A self-test or probe run's own pipe, so that it never reaches an Osmium the user runs.</summary>
     public static string SelfTestPipeName(Guid run) => $"Osmium.SelfTest.{run:N}.link";
 
+    /// <summary>
+    /// The answer a tray request gets when the window cannot answer it (it ended, stopped responding or was never
+    /// started): the default that writes nothing. A question answers no (No, Stop, Cancel, Keep running), a password
+    /// prompt and a picker count as cancelled, and a list of names is empty. Null for requests without an answer.
+    /// </summary>
+    public static LinkMessage? SafeOutcome(LinkMessage request) => request switch
+    {
+        AskQuestion => new AskQuestionReply(false),
+        AskPasswordRequest => new PasswordAnswer(null),
+        PickRequest => new PickReply([]),
+        UnsavedPagesRequest or RunningOperationsRequest => new NamesReply([]),
+        _ => null,
+    };
+
+    /// <summary>Whether a request waits for the user (a question, a password prompt or a picker).</summary>
+    public static bool IsQuestion(LinkMessage request) => request is AskQuestion or AskPasswordRequest or PickRequest;
+
+    /// <summary>Paths split into lists of at most <see cref="MaxPage"/> bytes, so that an Explorer burst of thousands of
+    /// long paths is sent as several messages.</summary>
+    public static IEnumerable<IReadOnlyList<string>> PathChunks(IEnumerable<string> paths)
+    {
+        var chunk = new List<string>();
+        int bytes = 0;
+        foreach (var p in paths)
+        {
+            int size = System.Text.Encoding.UTF8.GetByteCount(p) * 2 + 8; // JSON may escape characters
+            if (chunk.Count > 0 && bytes + size > MaxPage) { yield return chunk; chunk = []; bytes = 0; }
+            chunk.Add(p);
+            bytes += size;
+        }
+        if (chunk.Count > 0) yield return chunk;
+    }
+
     /// <summary>Caps <paramref name="text"/> at <paramref name="maxBytes"/> UTF-8 bytes: cut on a character boundary and
     /// ended with "…" and the number of bytes left out. Text within the cap is returned as it is.</summary>
     public static string Cap(string text, int maxBytes)

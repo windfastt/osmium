@@ -146,7 +146,9 @@ public sealed record LogAppended(IReadOnlyList<LogEntry> Entries) : LinkMessage;
 
 // ------------------------------------------------------------------ tray to window: requests
 
-public sealed record ShowPage(string Page) : LinkMessage;
+/// <summary>Shows the main window on <see cref="Page"/>; <see cref="Select"/> names what to select there (a job's id
+/// on Jobs), or null.</summary>
+public sealed record ShowPage(string Page, string? Select = null) : LinkMessage;
 public sealed record OpenArchive(string Path) : LinkMessage;
 public sealed record AddPaths(IReadOnlyList<string> Paths) : LinkMessage;
 /// <summary>A question with two answers; <see cref="Job"/> names the job or archive it is about (its title says so).</summary>

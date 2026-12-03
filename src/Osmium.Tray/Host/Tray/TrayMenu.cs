@@ -1,9 +1,10 @@
 namespace Osmium.Tray.Host.Tray;
 
-/// <summary>One item of the notification-area menu: its text with an access key ("&amp;Open Osmium"), whether it is
-/// enabled and checked, its submenu, and what it does. A null <see cref="Text"/> is a separator.</summary>
+/// <summary>One item of the notification-area menu: its text with an access key ("&amp;Open Osmium"), what it does,
+/// whether it is enabled, checked or the default (drawn bold), and its submenu. A null <see cref="Text"/> is a
+/// separator.</summary>
 public sealed record TrayMenuItem(string? Text, Action? Invoke = null, bool Enabled = true, bool Checked = false,
-    IReadOnlyList<TrayMenuItem>? Submenu = null)
+    IReadOnlyList<TrayMenuItem>? Submenu = null, bool Default = false)
 {
     public static TrayMenuItem Separator { get; } = new((string?)null);
 }
