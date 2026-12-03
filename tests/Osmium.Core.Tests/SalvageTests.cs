@@ -1347,7 +1347,9 @@ public class SalvageTests
         {
             var scanner = new FrameScanner(src, MethodRegistry.Default, null, Ct);
             var frames = scanner.ScanAll(0);
-            Assert.Equal(20_000, frames.Count);
+            // Those not checked are set aside at once: after 4,096 in a row they are counted, not listed.
+            Assert.Equal(20_000, frames.Count + scanner.Unrecorded);
+            Assert.True(scanner.Unrecorded > 0);
             Assert.All(frames, f => Assert.False(f.Intact));
             Assert.True(scanner.BytesChecked < (64L << 20) + 3L * bytes.Length, $"{scanner.BytesChecked:N0} bytes checked");
             Assert.Contains(frames, f => f.Problem!.StartsWith("not checked", StringComparison.Ordinal));

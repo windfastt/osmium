@@ -67,7 +67,7 @@ internal sealed class SalvageRun : IDisposable
         _ct = ct;
         _src = new SalvageSource(archive);
         _zoneMark = Extractor.ReadZone(archive); // once, with the archive open
-        _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct);
+        _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct) { MaxIgnoredInARow = o.MaxIgnoredInARow };
     }
 
     public void Dispose()
@@ -109,6 +109,9 @@ internal sealed class SalvageRun : IDisposable
         // 2. Every frame from the start of the file, verified on the way: where a header was found does not decide where
         // this archive's frames are (an archive stored in a block has a header of its own).
         var frames = _scanner.ScanAll(0);
+        if (_scanner.Unrecorded > 0)
+            _notes.Add($"{_scanner.Unrecorded:N0} more frame headers were found after {_scanner.MaxIgnoredInARow:N0} in a row that "
+                + "could not be this archive's or were not checked; they were set aside and are not listed.");
         if (encrypted && frames.Any(f => f.State == SalvageFrameState.Ignored && f.Problem == FrameScanner.PlaintextInEncrypted))
             _notes.Add($"The archive counts as encrypted ({encryptedBecause}), so frames that are not encrypted were not written: "
                 + "they are not protected as Osmium protects encrypted archives. "

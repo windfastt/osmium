@@ -349,10 +349,19 @@ internal sealed class FrameScanner
     /// resumes one byte later, so frames that follow a missing or shortened region are still found; frames that lie in
     /// the bytes such a frame claimed are marked as enclosed by it.
     /// </summary>
+    /// <summary>After this many frames in a row that were set aside at once, further ones are counted in
+    /// <see cref="Unrecorded"/> instead of listed (each would take memory, and a file can hold millions).</summary>
+    public int MaxIgnoredInARow { get; init; } = 4096;
+
+    /// <summary>Frames found but not listed by the last <see cref="ScanAll"/> (<see cref="MaxIgnoredInARow"/>).</summary>
+    public long Unrecorded { get; private set; }
+
     public List<SalvageFrame> ScanAll(long start)
     {
         var frames = new List<SalvageFrame>();
         long pos = start, claimedEnd = 0, claimant = -1;
+        int ignoredInARow = 0;
+        Unrecorded = 0;
         // Frames inside the bytes a damaged frame claims are checked within a budget. Honest damage puts few frames
         // there, but a crafted file can stack thousands whose claimed bodies all run to the end of the file, and
         // checking each would cost the whole rest of the file. Frames outside such bytes never overlap.
@@ -376,7 +385,9 @@ internal sealed class FrameScanner
                 Verify(f, fh.Flags);
                 if (f.EnclosingOffset is not null && !f.Intact) spent += _bytesChecked - before;
             }
-            frames.Add(f);
+            ignoredInARow = f.State == SalvageFrameState.Ignored && !f.Intact ? ignoredInARow + 1 : 0;
+            if (ignoredInARow > MaxIgnoredInARow) Unrecorded++;
+            else frames.Add(f);
             bool plausible = fh.BodyLength >= 0 && fh.BodyLength <= MaxBody;
             long end = plausible ? Math.Min(_src.Length, fh.Offset + Osa.FrameHeaderSize + fh.BodyLength) : fh.Offset + 1;
             if (f.Intact) pos = end;
@@ -549,10 +560,12 @@ internal sealed class FrameScanner
     private byte[]? TryOpen(SalvageFrame f)
     {
         var body = _src.Read(f.Offset + Osa.FrameHeaderSize, (int)f.BodyLength);
-        _bytesChecked += body.Length;
         var key = Key!;
         foreach (var headerBytes in f.IsIndex ? [key.HeaderBytes, .. key.OtherHeaderBytes ?? []] : new[] { Array.Empty<byte>() })
         {
+            // Each attempt decrypts the whole body: each is charged, and Cancel works between them.
+            _ct.ThrowIfCancellationRequested();
+            _bytesChecked += body.Length;
             try
             {
                 var plain = key.Key.Open(key.ArchiveId, f.Number, body, headerBytes);
@@ -589,8 +602,10 @@ internal sealed class FrameScanner
         foreach (var fh in usable.OrderBy(h => h.BodyLength).ThenBy(h => h.Offset))
         {
             if (tried == 8 || spent + fh.BodyLength > ConfirmBudget) break;
+            _ct.ThrowIfCancellationRequested();
             tried++;
             spent += fh.BodyLength;
+            _bytesChecked += fh.BodyLength;
             var body = _src.Read(fh.Offset + Osa.FrameHeaderSize, (int)fh.BodyLength);
             try
             {

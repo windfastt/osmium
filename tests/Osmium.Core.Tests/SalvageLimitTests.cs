@@ -78,6 +78,47 @@ public sealed class SalvageLimitTests
     }
 
     [Fact]
+    public void EveryAttemptToAuthenticateTheIndexIsCharged()
+    {
+        using var t = new TempDir();
+        string archive = Write(t.Sub("enc.osa"), [("a.txt", new byte[5000])], options: new OsaWriterOptions { Password = "pw", KdfIterations = 1000 });
+        byte[] id;
+        EncryptionInfo info;
+        using (var r = OsaReader.Open(archive, () => "pw")) (id, info) = (r.Header.ArchiveId, r.Header.Encryption!);
+        using var key = ArchiveKey.Derive("pw", info, new Osmium.Core.Crypto.KdfRun { Policy = Osmium.Core.Crypto.ProtectionPolicy.AllowWeak });
+        // Twelve header candidates, none of them the one the index binds: each is a whole decryption of the index.
+        var wrong = Enumerable.Range(1, 11).Select(i => new byte[40 + i]).ToList();
+        using var src = new SalvageSource(archive);
+        var scanner = new FrameScanner(src, Reg, null, Ct)
+        {
+            ArchiveEncrypted = true,
+            Key = new KeyMaterial(key, id, new byte[40], wrong),
+        };
+        var frames = scanner.ScanAll(0);
+        var index = Assert.Single(frames, f => f.IsIndex);
+        Assert.Equal(SalvageFrameState.Damaged, index.State);
+        Assert.True(scanner.BytesChecked >= 12 * index.BodyLength, $"{scanner.BytesChecked:N0} bytes checked for 12 attempts of {index.BodyLength:N0}");
+    }
+
+    [Fact]
+    public void AfterManyFramesInARowThatAreNotThisArchivesTheRestAreCountedNotListed()
+    {
+        using var t = new TempDir();
+        string archive = Write(t.Sub("a.osa"), [("a.txt", "alpha"u8.ToArray())]);
+        // 3,000 empty frames that say they are encrypted, in an archive that is not: each is set aside at once.
+        var fake = new byte[Osa.FrameHeaderSize];
+        Osa.FrameMagic.CopyTo(fake);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fake.AsSpan(4), Osa.FrameFlagEncrypted);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(fake.AsSpan(8), 7);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fake.AsSpan(24), Osa.Crc(fake.AsSpan(0, 24)));
+        string crafted = InsertBeforeIndex(archive, t.Sub("noise.osa"), Enumerable.Repeat(fake, 3000));
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { MaxIgnoredInARow = 100 }, Ct);
+        Assert.Equal(1, res.FilesRecovered);
+        Assert.InRange(res.Frames.Count, 100, 110);
+        Assert.Contains(res.Notes, n => n.Contains($"{2900:N0}") && n.Contains("not listed"));
+    }
+
+    [Fact]
     public void WithItsFileListASmallArchiveCannotWriteFarMoreThanItsSize()
     {
         using var t = new TempDir();

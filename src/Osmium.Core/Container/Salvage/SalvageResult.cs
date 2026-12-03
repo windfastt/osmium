@@ -40,6 +40,9 @@ public sealed record SalvageOptions
     public Action<SalvageProgress>? Progress { get; init; }
     /// <summary>Without the index, at most this many block files besides one per block number.</summary>
     internal int MaxExtraBlockFiles { get; init; } = 10_000;
+    /// <summary>After this many frames in a row that are set aside at once (not this archive's kind, or not checked),
+    /// further ones are counted, not listed: a crafted file can hold millions of frame headers.</summary>
+    internal int MaxIgnoredInARow { get; init; } = 4096;
     /// <summary>At most this many index frames with different contents are decoded (copies of one count once).</summary>
     internal int MaxIndexCandidates { get; init; } = 16;
     /// <summary>Called with the offset of each index frame decoded (tests).</summary>
