@@ -1,4 +1,5 @@
 using Avalonia;
+using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
@@ -21,22 +22,31 @@ public sealed class EmptyState : Border
     public static readonly StyledProperty<bool> HighlightProperty = AvaloniaProperty.Register<EmptyState, bool>(nameof(Highlight));
     public static readonly StyledProperty<string?> HighlightTitleProperty = AvaloniaProperty.Register<EmptyState, string?>(nameof(HighlightTitle));
 
-    private readonly Icon _glyph = new() { Width = 24, Height = 24, HorizontalAlignment = HorizontalAlignment.Center };
-    private readonly TextBlock _title = new() { Classes = { "heading" }, HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center };
-    private readonly TextBlock _hint = new() { Classes = { "caption" }, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 420 };
-    private readonly Button _action = new() { HorizontalAlignment = HorizontalAlignment.Center, IsVisible = false };
+    private readonly Icon _glyph = new() { Width = 32, Height = 32, HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly TextBlock _title = new() { Classes = { "heading" }, HorizontalAlignment = HorizontalAlignment.Center, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap };
+    private readonly TextBlock _hint = new() { Classes = { "caption" }, TextWrapping = TextWrapping.Wrap, TextAlignment = TextAlignment.Center, MaxWidth = 420, HorizontalAlignment = HorizontalAlignment.Center };
+    private readonly Button _action = new() { HorizontalAlignment = HorizontalAlignment.Center, IsVisible = false, Margin = new Thickness(0, 4, 0, 0) };
+
+    private readonly DashedFrame _frame = new() { IsVisible = false };
 
     public EmptyState()
     {
-        Padding = new Thickness(24);
-        CornerRadius = new CornerRadius(10);
         HorizontalAlignment = HorizontalAlignment.Stretch;
         VerticalAlignment = VerticalAlignment.Stretch;
+        Background = Brushes.Transparent;
         _action.Click += (_, _) => ActionClick?.Invoke(this, EventArgs.Empty);
-        Child = new StackPanel
+        Padding = new Thickness(0);
+        Child = new Panel
         {
-            Spacing = 8, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
-            Children = { _glyph, _title, _hint, _action },
+            Children =
+            {
+                _frame,
+                new StackPanel
+                {
+                    Spacing = 8, Margin = new Thickness(24), HorizontalAlignment = HorizontalAlignment.Center,
+                    VerticalAlignment = VerticalAlignment.Center, Children = { _glyph, _title, _hint, _action },
+                },
+            },
         };
         _glyph.Bind(Icon.ForegroundProperty, this.GetResourceObservable(Tokens.Muted));
         Update();
@@ -49,15 +59,18 @@ public sealed class EmptyState : Border
     public bool Highlight { get => GetValue(HighlightProperty); set => SetValue(HighlightProperty, value); }
     public string? HighlightTitle { get => GetValue(HighlightTitleProperty); set => SetValue(HighlightTitleProperty, value); }
 
+    /// <summary>The title shown now (the highlight's while files are dragged over).</summary>
+    public string? ShownTitle => _title.Text;
+
     public event EventHandler? ActionClick;
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property != BorderBrushProperty && change.Property != BorderThicknessProperty && change.Property.OwnerType == typeof(EmptyState)) Update();
+        if (change.Property == GlyphProperty || change.Property == TitleProperty || change.Property == HintProperty
+            || change.Property == ActionTextProperty || change.Property == HighlightProperty || change.Property == HighlightTitleProperty)
+            Update();
     }
-
-    private IDisposable? _border;
 
     private void Update()
     {
@@ -67,8 +80,19 @@ public sealed class EmptyState : Border
         _hint.IsVisible = !Highlight && !string.IsNullOrEmpty(Hint);
         _action.Content = ActionText;
         _action.IsVisible = !Highlight && !string.IsNullOrEmpty(ActionText);
-        _border?.Dispose();
-        BorderThickness = new Thickness(Highlight ? 2 : 0);
-        _border = Highlight ? this.Bind(BorderBrushProperty, this.GetResourceObservable(Tokens.AccentInk)) : null;
+        AutomationProperties.SetName(this, _title.Text ?? "");
+        AutomationProperties.SetHelpText(this, _hint.IsVisible ? Hint ?? "" : "");
+        _frame.IsVisible = Highlight;
+    }
+}
+
+/// <summary>The highlight's 2-DIP dashed AccentInk frame (radius 10).</summary>
+internal sealed class DashedFrame : Control
+{
+    public override void Render(DrawingContext context)
+    {
+        if (!this.TryFindResource(Tokens.AccentInk, ActualThemeVariant, out var ink) || ink is not IBrush brush) return;
+        var pen = new Pen(brush, 2, new DashStyle([3, 2], 0));
+        context.DrawRectangle(null, pen, new RoundedRect(new Rect(Bounds.Size).Deflate(1), new CornerRadius(10)));
     }
 }

@@ -3,6 +3,8 @@ using Avalonia.Automation;
 using Avalonia.Controls;
 using Avalonia.Layout;
 using Avalonia.Media;
+using Avalonia.Styling;
+using Osmium.Desktop.Theming;
 using Osmium.Ui.Theming;
 
 namespace Osmium.Ui.Controls;
@@ -11,10 +13,10 @@ namespace Osmium.Ui.Controls;
 public enum BannerKind { Info, Warning, Error, Success }
 
 /// <summary>
-/// A callout (site <c>.callout</c>): the kind's colour at about a tenth over Card as background, a 3-DIP bar on the
-/// left, a glyph in the kind's colour, the text in Text wrapping, and an optional ghost action button
-/// (<see cref="ActionText"/>, raising <see cref="ActionClick"/>). <see cref="Live"/> makes it a live region that screen
-/// readers announce (assertive), as the disconnected banner is.
+/// A callout (site <c>.callout</c>): the kind's colour at a tenth over Card as background, a 3-DIP bar on the left, a
+/// glyph in the kind's colour, the text in Text wrapping, and an optional ghost action button (<see cref="ActionText"/>,
+/// raising <see cref="ActionClick"/>). <see cref="Live"/> makes it a live region that screen readers announce
+/// (assertive), as the disconnected banner is. The word carries the meaning; the colour only repeats it.
 /// </summary>
 public sealed class Banner : Border
 {
@@ -23,7 +25,10 @@ public sealed class Banner : Border
     public static readonly StyledProperty<string?> ActionTextProperty = AvaloniaProperty.Register<Banner, string?>(nameof(ActionText));
     public static readonly StyledProperty<bool> LiveProperty = AvaloniaProperty.Register<Banner, bool>(nameof(Live));
 
-    private readonly Icon _glyph = new() { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 2, 0, 0) };
+    /// <summary>How much of the kind's colour lies over Card.</summary>
+    public const double TintOpacity = 0.10;
+
+    private readonly Icon _glyph = new() { VerticalAlignment = VerticalAlignment.Top };
     private readonly TextBlock _text = new() { TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
     private readonly Button _action = new() { VerticalAlignment = VerticalAlignment.Center, IsVisible = false };
 
@@ -38,7 +43,9 @@ public sealed class Banner : Border
         _glyph.Margin = new Thickness(0, 2, 10, 0);
         _action.Margin = new Thickness(12, 0, 0, 0);
         _action.Click += (_, _) => ActionClick?.Invoke(this, EventArgs.Empty);
+        _text.Bind(TextBlock.ForegroundProperty, this.GetResourceObservable(Tokens.Text));
         Child = row;
+        ActualThemeVariantChanged += (_, _) => Update();
         Update();
     }
 
@@ -51,18 +58,30 @@ public sealed class Banner : Border
     public event EventHandler? ActionClick;
 
     /// <summary>The token a kind is drawn in.</summary>
-    public static string TokenOf(BannerKind kind) => kind switch
+    public static ColorToken TokenOf(BannerKind kind) => kind switch
     {
-        BannerKind.Warning => Tokens.WarningText,
-        BannerKind.Error => Tokens.Danger,
-        BannerKind.Success => Tokens.SuccessText,
-        _ => Tokens.AccentInk,
+        BannerKind.Warning => ColorToken.WarningText,
+        BannerKind.Error => ColorToken.Danger,
+        BannerKind.Success => ColorToken.SuccessText,
+        _ => ColorToken.AccentInk,
     };
+
+    /// <summary>The banner's background: the kind's colour at <see cref="TintOpacity"/> over Card (solid, so contrast can
+    /// be checked). In high contrast, the window colour.</summary>
+    public static Color Tint(BannerKind kind, ThemeVariant theme)
+    {
+        if (theme == Tokens.HighContrast) return Tokens.HighContrastColorOf(ColorToken.Card);
+        bool dark = theme == ThemeVariant.Dark;
+        Color card = Tokens.ColorOf(ColorToken.Card, dark), ink = Tokens.ColorOf(TokenOf(kind), dark);
+        byte Mix(byte a, byte b) => (byte)Math.Round(a * (1 - TintOpacity) + b * TintOpacity);
+        return Color.FromRgb(Mix(card.R, ink.R), Mix(card.G, ink.G), Mix(card.B, ink.B));
+    }
 
     protected override void OnPropertyChanged(AvaloniaPropertyChangedEventArgs change)
     {
         base.OnPropertyChanged(change);
-        if (change.Property == KindProperty || change.Property == TextProperty || change.Property == ActionTextProperty || change.Property == LiveProperty)
+        if (change.Property == KindProperty || change.Property == TextProperty || change.Property == ActionTextProperty
+            || change.Property == LiveProperty)
             Update();
     }
 
@@ -76,9 +95,10 @@ public sealed class Banner : Border
         _glyph.Kind = Kind switch { BannerKind.Error => "Error", BannerKind.Success => "Check", BannerKind.Warning => "Warning", _ => "Info" };
         _bar?.Dispose();
         _ink?.Dispose();
-        _bar = this.Bind(BorderBrushProperty, this.GetResourceObservable(TokenOf(Kind)));
-        _ink = _glyph.Bind(Icon.ForegroundProperty, this.GetResourceObservable(TokenOf(Kind)));
-        Background = new SolidColorBrush(Tokens.ColorOf(TokenOf(Kind), dark: false), 0.1);
+        string token = TokenOf(Kind).ToString();
+        _bar = this.Bind(BorderBrushProperty, this.GetResourceObservable(token));
+        _ink = _glyph.Bind(Icon.ForegroundProperty, this.GetResourceObservable(token));
+        Background = new SolidColorBrush(Tint(Kind, ActualThemeVariant));
         AutomationProperties.SetName(this, Text ?? "");
         AutomationProperties.SetLiveSetting(this, Live ? AutomationLiveSetting.Assertive : AutomationLiveSetting.Off);
     }

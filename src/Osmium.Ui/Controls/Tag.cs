@@ -17,7 +17,7 @@ public sealed class Tag : Border
     public static readonly StyledProperty<string?> TextProperty = AvaloniaProperty.Register<Tag, string?>(nameof(Text));
     public static readonly StyledProperty<TagKind> KindProperty = AvaloniaProperty.Register<Tag, TagKind>(nameof(Kind));
 
-    private readonly TextBlock _text = new() { Classes = { "spec" }, VerticalAlignment = VerticalAlignment.Center };
+    private readonly TextBlock _text = new() { Classes = { "tag" }, VerticalAlignment = VerticalAlignment.Center };
 
     public Tag()
     {
