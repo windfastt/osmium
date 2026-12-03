@@ -359,10 +359,7 @@ public partial class LogPage : UserControl, IPage
             return;
         }
         if (OpenFolderSeam is { } seam) { seam(dir); return; }
-        if (!OperatingSystem.IsWindows()) return;
-        string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer) { ArgumentList = { dir }, UseShellExecute = false }); }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { AppLog.Warn("Explorer could not be opened: " + e.Message); }
+        ShellStart.ShowInExplorer(dir);
     }
 
     // ------------------------------------------------------------------ cells

@@ -721,13 +721,7 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
     }
 
     /// <summary>Shows a file or folder selected in Explorer.</summary>
-    private static void Reveal(string path)
-    {
-        if (!OperatingSystem.IsWindows()) return;
-        string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer) { Arguments = $"/select,\"{path}\"", UseShellExecute = false }); }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { AppLog.Warn("Explorer could not be opened: " + e.Message); }
-    }
+    private static void Reveal(string path) => ShellStart.ShowInExplorer(path);
 }
 
 /// <summary>The profile: a ghost button that names the chosen profile and opens a menu of them (one checked). Its
