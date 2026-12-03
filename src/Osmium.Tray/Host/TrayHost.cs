@@ -246,12 +246,21 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <summary>
     /// Stores <paramref name="s"/> as the complete new settings and applies what changed. Callers start from a clone of
     /// <see cref="Settings"/> taken right before the change (the window's edits arrive as a <see cref="SettingsChange"/>
-    /// through <see cref="ApplySettings"/>), so a stale copy never overwrites changes made elsewhere.
+    /// through <see cref="ApplySettings"/>), so a stale copy never overwrites changes made elsewhere. When settings.json
+    /// could not be read at the start, the settings in use are only the defaults: the file is read first and only what
+    /// <paramref name="s"/> changed is saved over it; while it still cannot be read nothing is saved
+    /// (<see cref="IOException"/>).
     /// </summary>
     public void SaveSettings(OsmiumSettings s)
     {
-        s.Cluster.ClusterKey = ClusterSettings.NormalizeClusterKey(s.Cluster.ClusterKey);
         var old = Settings;
+        if (_store.Unreadable)
+        {
+            var real = _store.Load();
+            if (_store.Unreadable) throw new IOException(_store.LastError ?? "settings.json cannot be read.");
+            s = SettingsEdits.Rebase(old, s, real);
+        }
+        s.Cluster.ClusterKey = ClusterSettings.NormalizeClusterKey(s.Cluster.ClusterKey);
         bool startupChanged = s.General.StartWithWindows != old.General.StartWithWindows;
         bool integrationChanged = s.Integration.ContextMenu != old.Integration.ContextMenu
             || s.Integration.FileAssociation != old.Integration.FileAssociation
@@ -288,6 +297,13 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         return new ApplySettingsReply(true, []);
     }
 
+    /// <summary>A tray menu toggle: saved, or an error box says why nothing changed.</summary>
+    private void SaveFromMenu(OsmiumSettings s)
+    {
+        try { SaveSettings(s); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ShowError("The settings could not be saved: " + e.Message); }
+    }
+
     /// <summary>Saves a new cluster key (normalised; an invalid key is refused with the reason).</summary>
     public string? SaveClusterKey(string key)
     {
@@ -295,7 +311,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (normalized.Length > 0 && ClusterSettings.ValidateClusterKey(normalized) is { } problem) return problem;
         var s = Settings.Clone();
         s.Cluster.ClusterKey = normalized;
-        SaveSettings(s);
+        try { SaveSettings(s); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "The settings could not be saved: " + e.Message; }
         return null;
     }
 
@@ -379,8 +396,10 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _worker = null;
         _workerTask = null;
         _workerCts = null;
+        if (!Jobs.AnyActive) _platform.SetBusy(false, Settings.Performance.Priority, keepAwake: false);
         ReportWorkerProblem($"This PC is not lending itself: the worker stopped ({message}).", "Not lending this PC: the worker stopped");
         Pushed?.Invoke(new ClusterStateMessage(ClusterStateNow()));
+        Wake();
     }
 
     /// <summary>Shown on the Cluster page and in the tray tooltip; announced once per distinct problem.</summary>
@@ -779,7 +798,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             var s = Settings.Clone();
             s.Compression.Profile = p;
-            SaveSettings(s);
+            SaveFromMenu(s);
         }, Checked: Settings.Compression.Profile == p)).ToList();
         items.Add(new TrayMenuItem("Default &profile", Submenu: profiles));
 
@@ -804,7 +823,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             var s = Settings.Clone();
             s.Watch.Enabled = !s.Watch.Enabled;
-            SaveSettings(s);
+            SaveFromMenu(s);
         }, Checked: Settings.Watch.Enabled, Enabled: Settings.Watch.Enabled || Settings.Watch.Folders.Count > 0));
         // The check shows the setting; whether a worker really runs is in the text (and on the Cluster page).
         bool lending = Settings.Cluster.LendThisPc;
@@ -813,7 +832,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             var s = Settings.Clone();
             s.Cluster.LendThisPc = !s.Cluster.LendThisPc;
-            SaveSettings(s);
+            SaveFromMenu(s);
         }, Checked: lending, Enabled: lending || !noKey));
         items.Add(TrayMenuItem.Separator);
         items.Add(new TrayMenuItem("&Settings…", () => ShowMain("Settings")));
@@ -1179,5 +1198,35 @@ public static class BatteryRule
         if (onBattery)
             return (pausedAll ? [] : jobs.Where(j => j.State is JobState.Running or JobState.Queued && !batteryPaused.Contains(j.Id) && !userPaused.Contains(j.Id)).ToList(), []);
         return ([], batteryPaused.Where(id => !userPaused.Contains(id)).ToList());
+    }
+}
+
+/// <summary>The tray's bookkeeping for pause on battery.</summary>
+public sealed class BatteryPauses
+{
+    private readonly HashSet<Guid> _battery = [];
+    private readonly HashSet<Guid> _userPaused = [];
+
+    /// <summary>The jobs remembered.</summary>
+    public int Count => _battery.Count + _userPaused.Count;
+
+    public bool AnyBatteryPaused => _battery.Count > 0;
+
+    /// <summary>The user paused <paramref name="id"/>.</summary>
+    public void Paused(Guid id) { _battery.Remove(id); _userPaused.Add(id); }
+
+    /// <summary>The user resumed <paramref name="id"/>.</summary>
+    public void Resumed(Guid id, bool onBattery) { _battery.Remove(id); _userPaused.Remove(id); }
+
+    /// <summary>The user resumed everything.</summary>
+    public void ResumedAll(IEnumerable<Guid> jobs, bool onBattery) { _battery.Clear(); _userPaused.Clear(); }
+
+    /// <summary>One refresh: the jobs to pause and to resume; both are remembered.</summary>
+    public (IReadOnlyList<JobSnapshot> Pause, IReadOnlyList<Guid> Resume) Step(bool onBattery, bool pausedAll, IReadOnlyList<JobSnapshot> jobs)
+    {
+        var (pause, resume) = BatteryRule.Step(onBattery, pausedAll, jobs, _battery, _userPaused);
+        foreach (var j in pause) _battery.Add(j.Id);
+        if (resume.Count > 0) _battery.Clear();
+        return (pause, resume);
     }
 }
