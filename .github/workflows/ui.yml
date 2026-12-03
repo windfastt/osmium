@@ -214,10 +214,62 @@ jobs:
             if (-not (Wait-Log 'Notification-area icon added again after Explorer restarted' 1 60)) { Fail 'the icon was not added again after Explorer restarted' }
             Write-Host 'ok    the icon came back after Explorer restarted'
           } else { Write-Host 'skip  no Explorer runs on this runner' }
+          # The tray menu, opened as a right-click on the icon would (the icon's callback message to the tray window)
+          # and captured as a screen copy of the menu window; Esc closes it.
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -Namespace Smoke -Name Menu -MemberDefinition @'
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);
+          [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.UIntPtr w, System.IntPtr l);
+          [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+          public struct RECT { public int Left, Top, Right, Bottom; }
+          '@
+          function Shoot-Menu([string]$name) {
+            $owner = [Smoke.Menu]::FindWindow('Osmium.Tray', 'Osmium')
+            if ($owner -eq [IntPtr]::Zero) { Fail 'the tray window was not found for the menu capture' }
+            $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $point = (($area.Bottom - 8) -shl 16) -bor (($area.Right - 8) -band 0xFFFF)
+            [Smoke.Menu]::PostMessage($owner, 0x8001, [UIntPtr][uint32]$point, [IntPtr]0x7B) | Out-Null
+            $menu = [IntPtr]::Zero
+            $until = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $until) {
+              $menu = [Smoke.Menu]::FindWindow('#32768', $null)
+              if ($menu -ne [IntPtr]::Zero -and [Smoke.Menu]::IsWindowVisible($menu)) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            if ($menu -eq [IntPtr]::Zero) { Fail 'the tray menu did not open' }
+            Start-Sleep -Milliseconds 400 # the menu's fade-in
+            $r = New-Object Smoke.Menu+RECT
+            [Smoke.Menu]::GetWindowRect($menu, [ref]$r) | Out-Null
+            $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+            if ($w -le 0 -or $h -le 0) { Fail "the tray menu has no size ($w x $h)" }
+            $bmp = New-Object System.Drawing.Bitmap $w, $h
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+            $g.Dispose()
+            New-Item -ItemType Directory -Force artifacts/smoke | Out-Null
+            $bmp.Save((Join-Path $PWD "artifacts/smoke/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            [Smoke.Menu]::PostMessage($menu, 0x0100, [UIntPtr][uint32]0x1B, [IntPtr]0) | Out-Null # WM_KEYDOWN Esc
+            $until = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $until -and [Smoke.Menu]::IsWindowVisible($menu)) { Start-Sleep -Milliseconds 100 }
+            if ([Smoke.Menu]::IsWindowVisible($menu)) {
+              Write-Host 'note  Esc posted to the menu did not close it; WM_CANCELMODE to the tray window'
+              [Smoke.Menu]::PostMessage($owner, 0x001F, [UIntPtr]::Zero, [IntPtr]0) | Out-Null
+              $until = (Get-Date).AddSeconds(5)
+              while ((Get-Date) -lt $until -and [Smoke.Menu]::IsWindowVisible($menu)) { Start-Sleep -Milliseconds 100 }
+            }
+            if ([Smoke.Menu]::IsWindowVisible($menu)) { Fail 'the tray menu did not close' }
+            Write-Host "ok    the tray menu captured: artifacts/smoke/$name.png ($w x $h)"
+          }
+          Add-Type -AssemblyName System.Windows.Forms
           # A theme switch reaches the menu: the dark-mode call runs again (or the menu says once why it stays light).
           $before = @(Read-Log | Select-String -SimpleMatch 'Tray menu follows the app theme').Count
           $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
           $light = (Get-ItemProperty $personalize -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
+          $themeName = if ($light -eq 0) { 'dark' } else { 'light' }
+          $otherName = if ($light -eq 0) { 'light' } else { 'dark' }
+          Shoot-Menu "tray-menu-$themeName"
           Set-ItemProperty $personalize -Name AppsUseLightTheme -Value ([int](-not $light)) -Type DWord
           Add-Type -Namespace Smoke -Name Broadcast -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr h, uint m, System.UIntPtr w, string l, uint f, uint t, out System.UIntPtr r);'
           $r = [UIntPtr]::Zero
@@ -226,6 +278,7 @@ jobs:
             if (-not (Wait-Log 'Tray menu follows the app theme' ($before + 1))) { Fail 'the theme switch did not reach the menu' }
             Write-Host 'ok    the theme switch reached the menu'
           } else { Read-Log | Select-String 'tray menu stays light' | Select-Object -First 1 }
+          Shoot-Menu "tray-menu-$otherName"
           Set-ItemProperty $personalize -Name AppsUseLightTheme -Value ([int]$light) -Type DWord
           # The window: opened cold through the tray (a second Osmium.App.exe forwards "show"), closed (it lingers in
           # the same process), and opened again inside the linger time. Times come from the window's log lines.
@@ -301,4 +354,5 @@ jobs:
             artifacts/imports.txt
             artifacts/parity
             artifacts/osmium-logs
+            artifacts/smoke
           if-no-files-found: ignore

@@ -52,6 +52,30 @@ public class WindowHostTests
     }
 
     [Fact]
+    public void AWindowKeptBehindIsAnnouncedWithWhatIsWaiting()
+    {
+        Assert.Equal("Osmium is waiting for you: Password for photos.osa. Its taskbar button is flashing.",
+            Foreground.Announcement("Password for photos.osa"));
+        Assert.Equal("Osmium is waiting for you. Its taskbar button is flashing.", Foreground.Announcement("Osmium"));
+        Assert.Equal("Osmium is waiting for you. Its taskbar button is flashing.", Foreground.Announcement(null));
+    }
+
+    [Fact]
+    public Task TheClipboardIsKeptOnExitAlsoAfterTheWindowClosed() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var host = HostLink.Connect(window);
+        var main = host.EnsureMain();
+        main.Show();
+        Dispatcher.UIThread.RunJobs();
+        main.Close();
+        Dispatcher.UIThread.RunJobs();
+        await host.FlushClipboardAsync(); // no window: the thread's clipboard is flushed instead, without throwing
+        await fake.StopAsync();
+    });
+
+    [Fact]
     public Task TheLingerAsksFirstAndExitsOnlyOnYes() => Headless.Run(async () =>
     {
         var (tray, window) = InMemoryLinkTransport.CreatePair();

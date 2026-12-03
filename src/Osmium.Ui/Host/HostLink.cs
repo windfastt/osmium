@@ -126,10 +126,16 @@ public sealed class HostLink
     internal Task SendWindowLogAsync(IReadOnlyList<LogEntry> entries) =>
         Connected ? SendAsync(new WindowLog(entries)) : Task.CompletedTask;
 
-    /// <summary>Keeps what this process put on the clipboard (copied files) after it exits.</summary>
+    /// <summary>Keeps what this process put on the clipboard (copied files or text) after it exits, also when no window
+    /// is open any more: the copy may have come from a dialog that has closed since.</summary>
     internal async Task FlushClipboardAsync()
     {
-        if (_main is { } w && TopLevel.GetTopLevel(w)?.Clipboard is { } clipboard) await clipboard.FlushAsync();
+        if (_main is { IsVisible: true } w && TopLevel.GetTopLevel(w)?.Clipboard is { } clipboard) { await clipboard.FlushAsync(); return; }
+        if (OperatingSystem.IsWindows())
+        {
+            int hr = ClipboardFlush.Flush();
+            if (hr < 0) Desktop.Link.AppLog.Info($"The clipboard could not be kept after exit (0x{hr:X8}).");
+        }
     }
 
     public IJobsView Jobs { get; }
