@@ -1,10 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:k="using:Osmium.Ui.Controls"
              x:Class="Osmium.Ui.Pages.SettingsPage">
-  <DockPanel Margin="{StaticResource PagePadding}">
-    <k:PageHeader DockPanel.Dock="Top" Title="Settings"
-                  Lede="Every option Osmium has. Settings marked EXPERIMENTAL need the master switch on the Experimental page." />
-    <Panel />
-  </DockPanel>
+  <!-- Built in code (SettingsPage.axaml.cs) from the kit's controls. -->
 </UserControl>
