@@ -131,4 +131,23 @@ public class SettingsEditsTests
                 Assert.True(p.GetCustomAttribute<SettingAttribute>() is not null || key == SettingsEdits.WatchFolders, key);
             }
     }
+
+    [Fact]
+    public void AnEditMadeOnOneCopyIsTakenOntoAnother()
+    {
+        var before = new OsmiumSettings();
+        var after = before.Clone();
+        after.Watch.Enabled = true;
+        after.Compression.Profile = ProfileName.Fast;
+        var file = new OsmiumSettings();
+        file.General.Theme = ThemeMode.Dark;
+        file.Compression.Profile = ProfileName.Ultra;
+        file.Performance.Threads = 3;
+        var rebased = SettingsEdits.Rebase(before, after, file);
+        Assert.True(rebased.Watch.Enabled);
+        Assert.Equal(ProfileName.Fast, rebased.Compression.Profile);
+        Assert.Equal(ThemeMode.Dark, rebased.General.Theme);
+        Assert.Equal(3, rebased.Performance.Threads);
+        Assert.Equal(ProfileName.Ultra, file.Compression.Profile); // nothing shared
+    }
 }

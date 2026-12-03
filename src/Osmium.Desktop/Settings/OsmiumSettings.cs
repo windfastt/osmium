@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Osmium.Core.Crypto;
@@ -346,10 +347,11 @@ public sealed class OsmiumSettings
 
 /// <summary>
 /// settings.json, written atomically. The file is never lost and never stops the start: only a file that is not valid
-/// JSON counts as damaged (it is copied aside under a unique name, and defaults are used); a file that cannot be read
-/// (locked, no access) is tried again briefly, then the defaults are used <b>without</b> saving over it until a later
-/// read succeeds. Null sections, numbers out of range and enum values from a newer version are repaired on load
-/// (<see cref="SettingsNormalizer"/>), and unknown keys are kept.
+/// JSON, or holds no settings object, counts as damaged (it is copied aside under a unique name, and defaults are used);
+/// in valid JSON a value that cannot be read (the wrong type, a number too large) takes its default with a warning and
+/// everything else is kept. A file that cannot be read (locked, no access) is tried again briefly, then the defaults
+/// are used <b>without</b> saving over it until a later load reads it. Null sections, numbers out of range and enum
+/// values from a newer version are repaired on load (<see cref="SettingsNormalizer"/>), and unknown keys are kept.
 /// </summary>
 public sealed class SettingsStore(string path)
 {
@@ -387,19 +389,81 @@ public sealed class SettingsStore(string path)
             return new OsmiumSettings();
         }
         Unreadable = false;
-        OsmiumSettings? s;
-        try { s = JsonSerializer.Deserialize(text, Info); }
-        catch (JsonException e)
+        JsonObject root;
+        try
         {
-            string? backup = BackUp();
-            LastError = backup is null
-                ? $"settings.json is damaged ({e.Message}); the defaults are used. No copy of it could be kept."
-                : $"settings.json is damaged ({e.Message}); the defaults are used. A copy was kept as {System.IO.Path.GetFileName(backup)}.";
-            return new OsmiumSettings();
+            var node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            root = node as JsonObject ?? throw new JsonException("it holds no settings object");
         }
-        s ??= new OsmiumSettings();
-        Warnings = SettingsNormalizer.Normalize(s);
+        catch (JsonException e) { return Damaged(e.Message); }
+        // Valid JSON is never damage: a value that cannot be read is dropped (its setting keeps the default) and named.
+        var dropped = new List<string>();
+        OsmiumSettings? s = null;
+        while (s is null)
+        {
+            try { s = root.Deserialize(Info) ?? new OsmiumSettings(); }
+            catch (JsonException e) when (dropped.Count < 1000 && Drop(root, e.Path) is { } name)
+            {
+                dropped.Add($"{name}: the value in settings.json could not be read, so the default is used.");
+            }
+            catch (JsonException e) { return Damaged(e.Message); }
+        }
+        Warnings = [.. dropped, .. SettingsNormalizer.Normalize(s)];
         return s;
+    }
+
+    private OsmiumSettings Damaged(string why)
+    {
+        string? backup = BackUp();
+        LastError = backup is null
+            ? $"settings.json is damaged ({why}); the defaults are used. No copy of it could be kept."
+            : $"settings.json is damaged ({why}); the defaults are used. A copy was kept as {System.IO.Path.GetFileName(backup)}.";
+        return new OsmiumSettings();
+    }
+
+    /// <summary>Removes the value at <paramref name="path"/> (a serializer path such as <c>$.watch.folders[0].include</c>
+    /// or <c>$['a.b']</c>) from <paramref name="root"/>; the path without "$.", or null when there is no such value.</summary>
+    internal static string? Drop(JsonObject root, string? path)
+    {
+        if (path is null || !path.StartsWith('$')) return null;
+        var parts = new List<object>(); // string: a property; int: an array index
+        int i = 1;
+        while (i < path.Length)
+        {
+            if (path[i] == '.')
+            {
+                int end = i + 1;
+                while (end < path.Length && path[end] is not ('.' or '[')) end++;
+                parts.Add(path[(i + 1)..end]);
+                i = end;
+            }
+            else if (path[i] == '[' && i + 1 < path.Length && path[i + 1] == '\'')
+            {
+                int end = path.IndexOf("']", i + 2, StringComparison.Ordinal);
+                if (end < 0) return null;
+                parts.Add(path[(i + 2)..end]);
+                i = end + 2;
+            }
+            else if (path[i] == '[')
+            {
+                int end = path.IndexOf(']', i);
+                if (end < 0 || !int.TryParse(path.AsSpan(i + 1, end - i - 1), NumberStyles.None, CultureInfo.InvariantCulture, out int index)) return null;
+                parts.Add(index);
+                i = end + 1;
+            }
+            else return null;
+        }
+        if (parts.Count == 0) return null;
+        JsonNode? parent = root;
+        foreach (var part in parts.Take(parts.Count - 1))
+            parent = part is string name ? (parent as JsonObject)?[name] : parent is JsonArray a && (int)part < a.Count ? a[(int)part] : null;
+        switch (parts[^1], parent)
+        {
+            case (string name, JsonObject o) when o.ContainsKey(name): o.Remove(name); break;
+            case (int index, JsonArray a) when index < a.Count: a.RemoveAt(index); break;
+            default: return null;
+        }
+        return path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path[1..];
     }
 
     private string ReadWithRetries()
@@ -433,18 +497,13 @@ public sealed class SettingsStore(string path)
         return null;
     }
 
-    /// <summary>Saves <paramref name="s"/> atomically. While the file could not be read, it is read again first, and
-    /// nothing is written if it still cannot be (<see cref="IOException"/>).</summary>
+    /// <summary>Saves <paramref name="s"/> atomically. While the last load could not read the file, nothing is written
+    /// (<see cref="IOException"/>): settings made from the defaults it used are not the user's. <see cref="Load"/> again
+    /// first, and save the edit over what it reads.</summary>
     public void Save(OsmiumSettings s)
     {
         if (Unreadable && File.Exists(path))
-        {
-            try { _ = ReadWithRetries(); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                throw new IOException("settings.json still cannot be read, so it is not saved over: " + e.Message, e);
-            }
-        }
+            throw new IOException("settings.json could not be read, so it is not saved over until it has been read again.");
         Unreadable = false;
         Osmium.Core.IO.AtomicFile.WriteAllText(path, JsonSerializer.Serialize(s, Info));
     }

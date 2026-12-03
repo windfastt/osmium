@@ -130,6 +130,60 @@ public sealed class SettingsStoreTests : IDisposable
     }
 
     [Fact]
+    public void ASaveIsRefusedWhileTheFileHasNotBeenReadEvenOnceTheLockIsGone()
+    {
+        var good = new OsmiumSettings();
+        good.Compression.Profile = ProfileName.Ultra;
+        new SettingsStore(File1).Save(good);
+        string before = File.ReadAllText(File1);
+        var store = new SettingsStore(File1);
+        OsmiumSettings defaults;
+        using (new FileStream(File1, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            defaults = store.Load();
+        Assert.True(store.Unreadable);
+        defaults.General.OpenFolderWhenDone = true;
+        // The defaults in memory are not the user's settings: they never replace the file, readable or not.
+        Assert.Throws<IOException>(() => store.Save(defaults));
+        Assert.Equal(before, File.ReadAllText(File1));
+        Assert.True(store.Unreadable);
+        Assert.Equal(ProfileName.Ultra, store.Load().Compression.Profile);
+        Assert.False(store.Unreadable);
+    }
+
+    [Fact]
+    public void AValueOfTheWrongTypeTakesItsDefaultAndKeepsEverythingElse()
+    {
+        var s = LoadText("""
+            { "compression": { "profile": "Ultra" },
+              "performance": { "threads": "many", "keepAwake": false },
+              "general": { "openFolderWhenDone": 5, "theme": "Dark" },
+              "cluster": { "workerPort": 99999999999 },
+              "watch": 7,
+              "futureSection": { "a": 1 } }
+            """, out var store);
+        Assert.Null(store.LastError);
+        Assert.Empty(Directory.GetFiles(_dir, "settings.json.bad-*"));
+        Assert.Equal(ProfileName.Ultra, s.Compression.Profile);
+        Assert.False(s.Performance.KeepAwake);
+        Assert.Equal(new PerformanceSettings().Threads, s.Performance.Threads);
+        Assert.Equal(ThemeMode.Dark, s.General.Theme);
+        Assert.False(s.General.OpenFolderWhenDone);
+        Assert.Equal(new ClusterSettings().WorkerPort, s.Cluster.WorkerPort);
+        Assert.NotNull(s.Watch.Folders);
+        foreach (var name in new[] { "performance.threads", "general.openFolderWhenDone", "cluster.workerPort", "watch" })
+            Assert.Contains(store.Warnings, w => w.StartsWith(name + ":", StringComparison.Ordinal));
+        store.Save(s);
+        Assert.Equal(1, (int)JsonNode.Parse(File.ReadAllText(File1))!["futureSection"]!["a"]!);
+    }
+
+    [Fact]
+    public void JsonThatHoldsNoSettingsIsDamage()
+    {
+        LoadText("[1, 2]", out var store);
+        Assert.Contains("A copy was kept as", store.LastError, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void TheThemeAppliesWithoutARestart()
     {
         var theme = SettingReflector.Describe(new OsmiumSettings()).Single(d => d.Key == "General.Theme");
