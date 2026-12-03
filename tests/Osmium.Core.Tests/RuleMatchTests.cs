@@ -97,6 +97,27 @@ public class RuleMatchTests
     }
 
     [Theory]
+    [InlineData("lzma(dict=1M)", "lzma", 2048L << 20)]
+    [InlineData("ppmd(order=6,mem=1G)", null, 256L << 20)]
+    [InlineData(null, "zstd,lzma,ppmd,cm,cm2,brotli,bzip2,deflate", 2048L << 20)]
+    public async Task AForcedPipelineKeepsToTheRulesAndTheBudget(string? forced, string? forbid, long budget)
+    {
+        using var t = new TempDir();
+        string dir = t.Sub("in");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "a.txt"), Synthetic.Text(100_000, seed: 3));
+        var rules = forbid is null ? RuleSet.BuiltIn()
+            : RuleSet.Combine(RuleSet.BuiltIn(), new RuleSet { Rules = [new Rule { Id = "f", Match = new RuleMatch { Globs = ["*"] }, Actions = new RuleActions { ForbidCodecs = forbid.Split(',') } }] });
+        var options = Options(Profile.Balanced, null, memory: budget) with { ForcedPipeline = forced, Rules = rules };
+
+        var plan = await new Planner(options).BuildAsync(Scanner.Scan([dir], ct: Ct), Ct);
+
+        var spec = Assert.Single(plan.Groups).Spec!;
+        if (forced is null) Assert.True(spec.IsStore, spec.ToString());
+        else Assert.NotEqual(PipelineSpec.Parse(forced, Reg).ToString(), spec.ToString());
+    }
+
+    [Theory]
     [InlineData(@"\data\a.pak")]
     [InlineData("/data/a.pak")]
     [InlineData("data/a.pak")]

@@ -119,7 +119,7 @@ public sealed class ArchivePlan
     public List<string> Warnings { get; } = [];
     public long TotalInput => Files.Sum(f => f.Src.Size);
     public long StoredInput => Units.Sum(u => u.Length);
-    public bool UsesExperimental => Profile.Experimental || Groups.Any(g => g.Spec?.Experimental == true);
+    public bool UsesExperimental => Profile.Experimental || Groups.Any(g => g.Spec?.Experimental == true || g.Alternates.Any(a => a.Experimental));
 }
 
 /// <summary>Builds an <see cref="ArchivePlan"/>: analysis → rules → dedup → groups → layout → pipeline choice.</summary>
@@ -440,15 +440,29 @@ public sealed class Planner(PlanOptions o)
 
         if (g.Forced)
         {
-            g.Spec = g.Rules.Forced();
-            g.Explain.Add($"  forced pipeline: {g.Spec}");
-            return;
+            // A forced pipeline is held to the same limits as any candidate, except the profile's choice of codecs.
+            var forced = g.Rules.Forced();
+            string? why = !g.Rules.Allows(forced) ? "a rule forbids it"
+                : forced.Experimental && !o.AllowExperimental ? "it is experimental"
+                : forced.EncodeMemory(biggestBlock) > o.MemoryBudget || forced.DecodeMemory(biggestBlock) > o.MemoryBudget
+                    ? "it needs more memory than the budget" : null;
+            if (why is null)
+            {
+                g.Spec = forced;
+                g.Explain.Add($"  forced pipeline: {g.Spec}");
+                return;
+            }
+            g.Explain.Add($"  forced pipeline {forced} not used: {why}");
         }
 
         var all = Candidates.For(g.Class, g.Rep, p, _reg).Select(g.Rules.Apply).Distinct().ToList();
         var allowed = all.Where(s => Allowed(g, s, biggestBlock)).ToList();
         foreach (var s in all.Except(allowed)) g.Explain.Add($"  pruned {s} (rules, memory or profile)");
-        if (allowed.Count == 0) allowed.Add(PipelineSpec.Parse("zstd(level=19)", _reg));
+        if (allowed.Count == 0)
+        {
+            g.Explain.Add("  nothing allowed: stored");
+            allowed.Add(PipelineSpec.Parse("store", _reg));
+        }
 
         if (p.Rungs.Length == 0 || g.Size < 4096)
         {
