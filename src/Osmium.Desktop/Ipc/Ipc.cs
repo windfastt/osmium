@@ -51,6 +51,8 @@ public static class IpcProtocol
         var m = JsonSerializer.Deserialize(body, Json) ?? throw new InvalidDataException("Empty IPC message.");
         // Only absolute paths are accepted: a relative path would be resolved against the tray app's directory.
         if (m.Args.Any(a => !Path.IsPathFullyQualified(a))) throw new InvalidDataException("IPC paths must be absolute.");
+        // Device and volume paths and alternate data streams are refused as on the command line.
+        if (m.Args.Any(a => Shell.ShellPaths.Accept(a) is null)) throw new InvalidDataException("IPC paths must name files or folders.");
         return m;
     }
 

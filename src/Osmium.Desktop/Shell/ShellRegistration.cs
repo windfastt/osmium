@@ -1,3 +1,6 @@
+using Osmium.Core.Archives;
+using Osmium.Core.Planning;
+
 namespace Osmium.Desktop.Shell;
 
 [Flags]
@@ -18,6 +21,14 @@ public static class ShellRegistrationPlan
     public const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     public const string RunValue = "Osmium";
 
+    /// <summary>Every archive extension any version of Osmium registered a menu for. It only grows: upgrades and the
+    /// uninstaller remove the keys of every extension in it.</summary>
+    public static IReadOnlyList<string> ArchiveExtensionsEverRegistered { get; } =
+        [".osa", ".zip", ".7z", ".tar", ".gz", ".tgz", ".tbz", ".tbz2", ".bz2", ".xz", ".txz", ".zst", ".tzst"];
+
+    /// <summary>The key of an extension's Osmium menu (never the extension's own default value or open-with keys).</summary>
+    public static string MenuKey(string extension) => $@"{Classes}\SystemFileAssociations\{extension}\shell\Osmium";
+
     public static IReadOnlyList<string> OwnedKeys { get; } =
     [
         $@"{Classes}\{ProgId}",
@@ -25,11 +36,30 @@ public static class ShellRegistrationPlan
         $@"{Classes}\Directory\shell\Osmium",
         $@"{Classes}\Directory\Background\shell\Osmium",
         $@"{Classes}\.osa\OpenWithProgids",
+        .. ArchiveExtensionsEverRegistered.Select(MenuKey),
     ];
 
-    public static List<RegistryValue> Build(string exe, string archiveIcon, ShellFeatures features, IEnumerable<string> quickProfiles)
+    /// <summary>The distinct last extensions of <paramref name="archiveExtensions"/> other than .osa (".tar.gz" counts
+    /// as ".gz"): each gets one Osmium menu.</summary>
+    public static IReadOnlyList<string> MenuExtensions(IEnumerable<string> archiveExtensions) =>
+        archiveExtensions.Select(e => Path.GetExtension(e).ToLowerInvariant()).Where(e => e.Length > 1 && e != ".osa").Distinct().ToList();
+
+    /// <summary>The integration for every archive type Osmium reads (<see cref="ArchiveSources.Extensions"/>).</summary>
+    public static List<RegistryValue> Build(string exe, string archiveIcon, ShellFeatures features, IEnumerable<string> quickProfiles) =>
+        Build(exe, archiveIcon, features, quickProfiles, ArchiveSources.Extensions);
+
+    /// <summary>
+    /// The integration as registry values. Files and folders get one "Osmium" submenu; every other archive type
+    /// Osmium reads gets its own submenu under SystemFileAssociations (Open in Osmium, Extract here, Extract to folder,
+    /// Test archive, Add to archive…), and the files' submenu is hidden for them, so each file shows exactly one.
+    /// Never writes a foreign extension's default value, OpenWithProgids, FileExts or UserChoice: double-clicking a
+    /// ZIP keeps opening what it opened before. Quick-compress profiles that are not known profile names are skipped.
+    /// </summary>
+    public static List<RegistryValue> Build(string exe, string archiveIcon, ShellFeatures features, IEnumerable<string> quickProfiles,
+        IEnumerable<string> archiveExtensions)
     {
         var v = new List<RegistryValue>();
+        var menus = MenuExtensions(archiveExtensions);
         string q(string s) => $"\"{s}\"";
         string cmd(string args) => $"{q(exe)} {args}";
 
@@ -55,22 +85,49 @@ public static class ShellRegistrationPlan
                 v.Add(new(root, "SubCommands", ""));
                 v.Add(new(root, "Icon", $"{q(exe)},0"));
                 v.Add(new(root, "MultiSelectModel", "Player"));
-                if (root.Contains(@"\*\")) v.Add(new(root, "AppliesTo", "NOT System.FileExtension:=.osa"));
+                if (root.Contains(@"\*\"))
+                    v.Add(new(root, "AppliesTo", string.Join(" AND ", new[] { ".osa" }.Concat(menus).Select(e => "NOT System.FileExtension:=" + e))));
                 AddVerb(v, $@"{root}\shell\10add", "Add to archive…", cmd("--shell compress-dialog \"%1\""), exe);
                 int n = 20;
-                foreach (var p in quickProfiles.Take(5))
+                foreach (var safe in KnownProfiles(quickProfiles))
                 {
-                    var safe = new string(p.Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant();
                     AddVerb(v, $@"{root}\shell\{n}quick{safe}", $"Compress to .osa ({char.ToUpperInvariant(safe[0])}{safe[1..]})",
                         cmd($"--shell compress-quick --profile {safe} \"%1\""), exe);
                     n++;
                 }
+                AddVerb(v, $@"{root}\shell\30zip", "Compress to ZIP", cmd("--shell zip \"%1\""), exe);
             }
-            AddVerb(v, $@"{Classes}\Directory\Background\shell\Osmium", "Compress this folder with Osmium", cmd("--shell compress-dialog \"%V\""), exe);
+            // "%V." so a drive root ("C:\") arrives as "C:\." and not as a broken quote.
+            AddVerb(v, $@"{Classes}\Directory\Background\shell\Osmium", "Compress this folder with Osmium", cmd("--shell compress-dialog \"%V.\""), exe);
+
+            // Without the association, .osa files still get a menu.
+            var archiveMenus = features.HasFlag(ShellFeatures.Association) ? menus : [.. menus, ".osa"];
+            foreach (var ext in archiveMenus)
+            {
+                string root = MenuKey(ext);
+                v.Add(new(root, "MUIVerb", "Osmium"));
+                v.Add(new(root, "SubCommands", ""));
+                v.Add(new(root, "Icon", $"{q(exe)},0"));
+                v.Add(new(root, "MultiSelectModel", "Player"));
+                AddVerb(v, $@"{root}\shell\10open", "Open in Osmium", cmd("--shell open \"%1\""), exe);
+                AddVerb(v, $@"{root}\shell\20extracthere", "Extract here", cmd("--shell extract-here \"%1\""), exe);
+                AddVerb(v, $@"{root}\shell\30extractto", "Extract to folder", cmd("--shell extract-to \"%1\""), exe);
+                AddVerb(v, $@"{root}\shell\40test", "Test archive", cmd("--shell test \"%1\""), exe);
+                AddVerb(v, $@"{root}\shell\50add", "Add to archive…", cmd("--shell compress-dialog \"%1\""), exe);
+            }
         }
         if (features.HasFlag(ShellFeatures.Startup))
             v.Add(new(RunKey, RunValue, cmd("--tray")));
         return v;
+    }
+
+    /// <summary>At most five quick-compress profiles, each a known profile name in lower case; a hand-edited name that
+    /// is not one (or has no letters) is skipped, so machine scope only ever writes known names.</summary>
+    public static IReadOnlyList<string> KnownProfiles(IEnumerable<string> names)
+    {
+        var known = Profile.All.Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return names.Select(n => new string((n ?? "").Where(char.IsLetterOrDigit).ToArray()).ToLowerInvariant())
+            .Where(known.Contains).Distinct().Take(5).ToList();
     }
 
     private static void AddVerb(List<RegistryValue> v, string key, string text, string command, string exe)
@@ -79,6 +136,31 @@ public static class ShellRegistrationPlan
         v.Add(new(key, "MultiSelectModel", "Player"));
         v.Add(new(key, "Icon", $"\"{exe}\",0"));
         v.Add(new($@"{key}\command", null, command));
+    }
+}
+
+/// <summary>Which paths Osmium takes from its command line and from other instances.</summary>
+public static class ShellPaths
+{
+    /// <summary>
+    /// The full path for <paramref name="raw"/>, or null for a path Osmium refuses: a device or volume path ("\\?\",
+    /// "\\.\"), a ':' after the drive (an alternate data stream on Windows), or anything that is not a path. Explorer's
+    /// "%V." on a drive root ("C:\." or the quoting accident "C:\"") gives the drive root.
+    /// </summary>
+    public static string? Accept(string raw)
+    {
+        string a = raw.Trim().TrimEnd('"');
+        if (a.Length == 0) return null;
+        if (a.StartsWith(@"\\?\", StringComparison.Ordinal) || a.StartsWith(@"\\.\", StringComparison.Ordinal)
+            || a.StartsWith("//?/", StringComparison.Ordinal) || a.StartsWith("//./", StringComparison.Ordinal)) return null;
+        if (OperatingSystem.IsWindows() && a.IndexOf(':', 2) >= 0) return null;
+        if (a.Length == 2 && a[1] == ':') a += Path.DirectorySeparatorChar;
+        try
+        {
+            string full = Path.GetFullPath(a);
+            return full.EndsWith(Path.DirectorySeparatorChar + ".", StringComparison.Ordinal) ? full[..^1] : full;
+        }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 }
 
@@ -110,7 +192,8 @@ public sealed record AppCommand(string Kind, string? Verb = null, string? Profil
                             };
                     else if (args[i] == "--all") feats = ShellFeatures.All;
                 }
-                return new(args[0].TrimStart('-').ToLowerInvariant(), Scope: scope, Features: feats == ShellFeatures.None ? ShellFeatures.All : feats);
+                // Without --features (or --all) nothing is registered: never the whole set by accident.
+                return new(args[0].TrimStart('-').ToLowerInvariant(), Scope: scope, Features: feats);
             }
             case "--shell":
             {
@@ -120,15 +203,15 @@ public sealed record AppCommand(string Kind, string? Verb = null, string? Profil
                 for (int i = 2; i < args.Length; i++)
                 {
                     if (args[i] == "--profile" && i + 1 < args.Length) profile = args[++i];
-                    else paths.Add(Path.GetFullPath(args[i]));
+                    else if (ShellPaths.Accept(args[i]) is { } path) paths.Add(path);
                 }
                 return new("invoke", verb, profile, [.. paths]);
             }
             default:
-                // Files passed directly (drag onto exe, "Open with"): open archives, otherwise compress dialog.
-                var all = args.Where(a => !a.StartsWith("--")).Select(Path.GetFullPath).ToArray();
+                // Files passed directly (drag onto exe, "Open with"): archives open, anything else goes to Compress.
+                var all = args.Where(a => !a.StartsWith("--", StringComparison.Ordinal)).Select(ShellPaths.Accept).OfType<string>().ToArray();
                 if (all.Length == 0) return new("show");
-                return all.All(a => a.EndsWith(".osa", StringComparison.OrdinalIgnoreCase))
+                return all.All(a => ArchiveSources.Extensions.Any(e => a.EndsWith(e, StringComparison.OrdinalIgnoreCase)))
                     ? new("invoke", "open", null, all)
                     : new("invoke", "compress-dialog", null, all);
         }

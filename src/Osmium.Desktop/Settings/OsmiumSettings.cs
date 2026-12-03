@@ -188,7 +188,7 @@ public sealed class SecuritySettings
 [SettingsCategory("Integration", Order = 7, Glyph = "", Description = "Explorer and Windows integration.")]
 public sealed class IntegrationSettings
 {
-    [Setting("Explorer context menu", Description = "\"Osmium\" submenu on files and folders (under \"Show more options\" on Windows 11).", Order = 0)]
+    [Setting("Explorer context menu", Description = "\"Osmium\" submenu on files, folders and archives (under \"Show more options\" on Windows 11).", Order = 0)]
     public bool ContextMenu { get; set; } = true;
     [Setting("Open .osa archives with Osmium", Order = 1)]
     public bool FileAssociation { get; set; } = true;

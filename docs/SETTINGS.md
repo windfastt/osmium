@@ -109,7 +109,7 @@ Explorer and Windows integration.
 
 | Setting | Default | Range / choices | Notes |
 |---|---|---|---|
-| **Explorer context menu**<br>"Osmium" submenu on files and folders (under "Show more options" on Windows 11). | on |  |  |
+| **Explorer context menu**<br>"Osmium" submenu on files, folders and archives (under "Show more options" on Windows 11). | on |  |  |
 | **Open .osa archives with Osmium**<br> | on |  |  |
 | **Quick-compress profiles in menu**<br>Profiles offered directly in the context menu (one per line). | `balanced`, `ultra` |  |  |
 | **Invocation batching window**<br>Explorer starts one process per selected file; invocations within this window become one job. | 350 | 100 – 5,000 ms | advanced, restart |
