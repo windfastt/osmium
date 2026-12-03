@@ -1,4 +1,3 @@
-using Avalonia.Controls.ApplicationLifetimes;
 using Osmium.Desktop.Link;
 using Osmium.Ui.Dialogs;
 using Osmium.Ui.Pages;
@@ -30,6 +29,7 @@ internal sealed class WindowRequests(HostLink host)
     private async Task DrainAsync()
     {
         _busy = true;
+        using var hold = host.Linger?.Hold("question");
         try
         {
             while (_queue.TryDequeue(out var request))
@@ -82,7 +82,7 @@ internal sealed class WindowRequests(HostLink host)
             case RunningOperationsRequest:
                 return new NamesReply([]);
             case ExitWindow:
-                if (Avalonia.Application.Current?.ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop) desktop.Shutdown();
+                host.RequestExit();
                 return null;
             default:
                 AppLog.Warn("An unknown request from Osmium was ignored: " + LinkCodec.KindOf(request));

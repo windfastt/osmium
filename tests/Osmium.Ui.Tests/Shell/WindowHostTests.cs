@@ -1,0 +1,168 @@
+using Avalonia.Threading;
+using Osmium.Desktop.Link;
+using Osmium.Ui.Host;
+
+namespace Osmium.Ui.Tests.Shell;
+
+/// <summary>The window process's side of the link: its arguments, the linger's two-phase exit, the log forwarded to the
+/// tray, and what happens when the tray process stops and comes back.</summary>
+[Collection(nameof(ShellTests))]
+public class WindowHostTests
+{
+    /// <summary>A tray end for tests: answers "may I exit?" as told and keeps the window's log lines.</summary>
+    private sealed class FakeTray
+    {
+        private readonly ILinkTransport _t;
+        public bool MayExit { get; set; }
+        public List<LinkMessage> Received { get; } = [];
+
+        public FakeTray(ILinkTransport t)
+        {
+            _t = t;
+            _ = Task.Run(async () =>
+            {
+                while (await _t.ReceiveAsync() is { } m)
+                {
+                    lock (Received) Received.Add(m);
+                    if (m is MayExitRequest) await _t.SendAsync(new MayExitReply(MayExit) { Id = 9000 + m.Id, ReplyTo = m.Id });
+                }
+            });
+        }
+
+        public int Count<T>() { lock (Received) return Received.OfType<T>().Count(); }
+        public IEnumerable<T> All<T>() { lock (Received) return Received.OfType<T>().ToList(); }
+        public ValueTask StopAsync() => _t.DisposeAsync();
+    }
+
+    private static async Task Until(Func<bool> done)
+    {
+        for (int i = 0; i < 200 && !done(); i++) { await Task.Delay(10); Dispatcher.UIThread.RunJobs(); }
+        Assert.True(done());
+    }
+
+    [Fact]
+    public void TheWindowTakesTheLinksNameAndNothingElse()
+    {
+        Assert.Equal(new WindowArgs("Osmium.App.S-1-5-21-1.1.link", false, false, null), WindowArgs.Parse(["--link", "Osmium.App.S-1-5-21-1.1.link"]));
+        Assert.True(WindowArgs.Parse(["--link", "x.link", "--selftest-window"]).SelfTest);
+        Assert.Null(WindowArgs.Parse(["--link", @"..\..\pipe\evil"]).Link);
+        Assert.Null(WindowArgs.Parse([]).Link);
+        Assert.Equal(new WindowArgs(null, false, true, "out.log"), WindowArgs.Parse(["--smoke-alone", "out.log"]));
+        Assert.Equal(new WindowArgs(null, false, true, null), WindowArgs.Parse(["--smoke-alone"]));
+    }
+
+    [Fact]
+    public Task TheLingerAsksFirstAndExitsOnlyOnYes() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var now = DateTime.UtcNow;
+        var host = HostLink.Connect(window);
+        int? exited = null;
+        var life = new WindowHost(host, null, code => exited = code, new LingerClock(LinkProtocol.Linger, () => now));
+
+        var main = host.EnsureMain();
+        main.Show();
+        Dispatcher.UIThread.RunJobs();
+        now += TimeSpan.FromMinutes(10);
+        await life.OnTickAsync();
+        Assert.Equal(0, fake.Count<MayExitRequest>()); // a window is open
+        main.Close();
+        Dispatcher.UIThread.RunJobs();
+        now += TimeSpan.FromMinutes(2);
+        await life.OnTickAsync();
+        Assert.Equal(0, fake.Count<MayExitRequest>()); // not yet: 3 minutes
+
+        now += TimeSpan.FromMinutes(1.5);
+        await life.OnTickAsync(); // the tray says no: something is in flight
+        Assert.Equal(1, fake.Count<MayExitRequest>());
+        Assert.Null(exited);
+        await life.OnTickAsync();
+        Assert.Equal(1, fake.Count<MayExitRequest>()); // the linger started again
+
+        fake.MayExit = true;
+        now += TimeSpan.FromMinutes(3);
+        await life.OnTickAsync();
+        Assert.Equal(0, exited);
+    });
+
+    [Fact]
+    public Task TheWindowsLogLinesGoToTheTraysLog() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var host = HostLink.Connect(window);
+        var life = new WindowHost(host, null, _ => { });
+        life.Start();
+        try
+        {
+            AppLog.Info("from the window");
+            Assert.Equal(1, life.Unsent);
+            life.FlushLog();
+            await Until(() => fake.All<WindowLog>().SelectMany(l => l.Entries).Any(e => e.Message == "from the window"));
+            Assert.Equal(0, life.Unsent);
+        }
+        finally { AppLog.Sink = null; }
+    });
+
+    [Fact]
+    public Task WithoutAWindowTheProcessEndsWhenTheTrayStops() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var host = HostLink.Connect(window);
+        int? exited = null;
+        _ = new WindowHost(host, null, code => exited = code);
+        await fake.StopAsync();
+        await Until(() => exited is not null);
+        Assert.Equal(0, exited);
+    });
+
+    [Fact]
+    public Task AnOpenWindowKeepsItsEditsAndLinksAgainWhenATrayAnswers() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var host = HostLink.Connect(window);
+        var (tray2, window2) = InMemoryLinkTransport.CreatePair();
+        var fake2 = new FakeTray(tray2);
+        int? exited = null;
+        var life = new WindowHost(host, () => Task.FromResult(new LinkConnection(LinkOutcome.Connected, window2, LinkMode.Normal, null, null)),
+            code => exited = code);
+        var main = host.EnsureMain();
+        main.Show();
+        Dispatcher.UIThread.RunJobs();
+
+        await fake.StopAsync();
+        await Until(() => host.Disconnected);
+        Assert.Null(exited);
+        Assert.True(main.DisconnectedBanner.IsVisible);
+
+        await life.OnTickAsync();
+        Assert.True(host.Connected);
+        Assert.False(main.DisconnectedBanner.IsVisible);
+        host.Notify(NotifyKind.Info, "t", "b", null);
+        await Until(() => fake2.Count<NotifyRequest>() == 1);
+        main.Close();
+        Dispatcher.UIThread.RunJobs();
+        Assert.Null(exited); // linked again: closing the window starts the linger, it does not end the process
+    });
+
+    [Fact]
+    public Task ClosingTheWindowWhileTheTrayIsGoneEndsTheProcess() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var host = HostLink.Connect(window);
+        int? exited = null;
+        _ = new WindowHost(host, null, code => exited = code);
+        var main = host.EnsureMain();
+        main.Show();
+        Dispatcher.UIThread.RunJobs();
+        await fake.StopAsync();
+        await Until(() => host.Disconnected);
+        Assert.Null(exited);
+        main.Close();
+        await Until(() => exited is not null);
+    });
+}

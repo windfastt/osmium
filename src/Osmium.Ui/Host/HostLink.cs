@@ -18,7 +18,7 @@ namespace Osmium.Ui.Host;
 /// </summary>
 public sealed class HostLink
 {
-    private readonly ILinkTransport? _transport;
+    private ILinkTransport? _transport;
     private readonly ConcurrentDictionary<long, TaskCompletionSource<LinkMessage>> _pending = new();
     private long _nextId;
     private MainWindow? _main;
@@ -51,11 +51,44 @@ public sealed class HostLink
     public static HostLink Offline() => new(null);
 
     /// <summary>A host on a connected, checked link: starts reading the tray's messages.</summary>
-    public static HostLink Connect(ILinkTransport transport)
+    public static HostLink Connect(ILinkTransport transport, LinkMode mode = LinkMode.Normal)
     {
-        var host = new HostLink(transport) { Connected = true };
-        _ = host.ReadLoopAsync();
+        var host = new HostLink(transport) { Connected = true, Mode = mode };
+        _ = host.ReadLoopAsync(transport);
         return host;
+    }
+
+    /// <summary>The tray's mode from the handshake: the window honours its self-test switches only in self-test mode.</summary>
+    public LinkMode Mode { get; private set; }
+
+    /// <summary>Links again after the tray process stopped (a new tray process answered): the state it sends replaces
+    /// what was held, unsaved edits in the pages stay, and the shell's banner goes.</summary>
+    public void Reconnect(ILinkTransport transport)
+    {
+        _transport = transport;
+        _pending.Clear();
+        Connected = true;
+        _ = ReadLoopAsync(transport);
+        ConnectionChanged?.Invoke();
+    }
+
+    /// <summary>What holds the window process (set by <see cref="WindowHost"/>): an open main window holds it.</summary>
+    internal LingerClock? Linger { get; set; }
+
+    /// <summary>Raised on the UI thread when the window process should end (the tray asked, or the main window closed
+    /// while the tray process is gone).</summary>
+    public event Action? ExitRequested;
+
+    internal void RequestExit() => ExitRequested?.Invoke();
+
+    /// <summary>Forwards log lines to the tray's log.</summary>
+    internal Task SendWindowLogAsync(IReadOnlyList<LogEntry> entries) =>
+        Connected ? SendAsync(new WindowLog(entries)) : Task.CompletedTask;
+
+    /// <summary>Keeps what this process put on the clipboard (copied files) after it exits.</summary>
+    internal async Task FlushClipboardAsync()
+    {
+        if (_main is { } w && TopLevel.GetTopLevel(w)?.Clipboard is { } clipboard) await clipboard.FlushAsync();
     }
 
     public IJobsView Jobs { get; }
@@ -86,7 +119,20 @@ public sealed class HostLink
     public MainWindow? Main => _main is { IsVisible: true } ? _main : null;
 
     /// <summary>The main window, created (not shown) when none is open.</summary>
-    public MainWindow EnsureMain() => _main is { IsVisible: true } ? _main : _main = new MainWindow(this);
+    public MainWindow EnsureMain()
+    {
+        if (_main is { IsVisible: true }) return _main;
+        var w = new MainWindow(this);
+        IDisposable? hold = null;
+        w.Opened += (_, _) => hold = Linger?.Hold("window");
+        w.Closed += (_, _) =>
+        {
+            hold?.Dispose();
+            if (ReferenceEquals(_main, w)) _main = null;
+            if (Disconnected) RequestExit(); // closing the window while the tray process is gone ends this process
+        };
+        return _main = w;
+    }
 
     /// <summary>Shows the main window on <paramref name="page"/> and brings it to the front.</summary>
     public void ShowMain(string page)
@@ -161,11 +207,11 @@ public sealed class HostLink
     internal Task ReplyAsync(LinkMessage request, LinkMessage reply) =>
         _transport is null ? Task.CompletedTask : _transport.SendAsync(reply with { Id = Interlocked.Increment(ref _nextId), ReplyTo = request.Id });
 
-    private async Task ReadLoopAsync()
+    private async Task ReadLoopAsync(ILinkTransport transport)
     {
         try
         {
-            while (_transport is not null && await _transport.ReceiveAsync() is { } m)
+            while (await transport.ReceiveAsync() is { } m)
             {
                 if (m.ReplyTo is { } to && _pending.TryRemove(to, out var tcs)) { tcs.TrySetResult(m); continue; }
                 Dispatcher.UIThread.Post(() => Apply(m));
@@ -177,6 +223,7 @@ public sealed class HostLink
         }
         Dispatcher.UIThread.Post(() =>
         {
+            if (!ReferenceEquals(transport, _transport)) return; // an older link that was replaced
             Connected = false;
             foreach (var p in _pending.Values) p.TrySetException(new HostUnavailableException());
             ConnectionChanged?.Invoke();

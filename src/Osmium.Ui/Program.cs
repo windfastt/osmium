@@ -1,5 +1,8 @@
 using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.Principal;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Osmium.Core.Serialization;
@@ -13,20 +16,24 @@ using Osmium.Ui.Shell;
 namespace Osmium.Ui;
 
 /// <summary>
-/// <c>Osmium.Window.exe</c>, the window process, started by the tray process with <c>--link &lt;name&gt;</c>. Other
-/// switches: <c>--smoke-alone [log]</c> (the shell on an offline host; writes the time to its first frame to the log,
-/// <c>smoke-alone.log</c> by default, and exits) and <c>--selftest-aot-parity &lt;file&gt; [archives…]</c> (the parity
-/// document). Neither opens the link or reads or writes a user file.
+/// <c>Osmium.Window.exe</c>, the window process, started by the tray process with <c>--link &lt;name&gt;</c>. Started
+/// any other way it looks for the tray process for at most 2 s and otherwise starts <c>Osmium.App.exe</c> (which shows
+/// Osmium) and exits. Other switches: <c>--smoke-alone [log]</c> (the shell on an offline host; writes the time to its
+/// first frame to the log, <c>smoke-alone.log</c> by default, and exits) and <c>--selftest-aot-parity &lt;file&gt;
+/// [archives…]</c> (the parity document). Neither opens the link or reads or writes a user file.
 /// </summary>
-internal static class Program
+internal static partial class Program
 {
     public const string AppUserModelId = "Osmium.Desktop";
+
+    /// <summary>How long a window process started by hand looks for the tray process.</summary>
+    public static readonly TimeSpan FindTray = TimeSpan.FromSeconds(2);
 
     [STAThread]
     private static int Main(string[] args)
     {
         // First of all: restrict where native libraries load from (no other code has run yet).
-        Osmium.Desktop.NativeLoading.Restrict();
+        Desktop.NativeLoading.Restrict();
         var clock = Stopwatch.StartNew();
         if (args.Length >= 2 && args[0] == "--selftest-aot-parity")
             return AotParity.RunAsync(args[1], (w, work) => CoreParity.WriteAsync(w, work, args[2..], CancellationToken.None)).GetAwaiter().GetResult();
@@ -35,11 +42,57 @@ internal static class Program
             Console.Error.WriteLine("Osmium's window runs on Windows.");
             return 1;
         }
-        if (args.Length >= 1 && args[0] == "--smoke-alone")
+        var parsed = WindowArgs.Parse(args);
+        if (parsed.SmokeAlone)
         {
-            string log = args.Length >= 2 ? args[1] : "smoke-alone.log";
+            string log = parsed.SmokeLog ?? "smoke-alone.log";
             App.Startup = desktop => SmokeAlone(desktop, clock, log);
+            return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
         }
+        return RunLinked(parsed, args);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static int RunLinked(WindowArgs parsed, string[] args)
+    {
+        // A native crash ends the process at once (no error-reporting dialog keeps it and its pipe alive), so the tray's
+        // crash rule applies.
+        _ = WerSetFlags(WerFaultReportingNoUi);
+        _ = SetErrorMode(GetErrorMode() | SemNoGpFaultErrorBox);
+        try { _ = SetCurrentProcessExplicitAppUserModelID(AppUserModelId); } catch (EntryPointNotFoundException) { }
+        // The installer's sentinel, held for the whole life of the process: it sees a window that outlives a tray crash.
+        using var sentinel = new Mutex(false, "Osmium.App.Running");
+
+        var mode = parsed.SelfTest ? LinkMode.SelfTest : LinkMode.Normal;
+        string link = parsed.Link ?? LinkProtocol.PipeName(UserKey(), Process.GetCurrentProcess().SessionId);
+        var timeout = parsed.Link is null ? FindTray : LinkProtocol.StartTimeout;
+        var connection = LinkClient.ConnectAsync(link, mode, timeout).GetAwaiter().GetResult();
+        switch (connection.Outcome)
+        {
+            case LinkOutcome.Connected:
+                break;
+            case LinkOutcome.Refused:
+                AppLog.Error("Osmium's window was refused by the tray process: " + connection.Reason);
+                if (connection.UserText is { } text) MessageBoxW(0, text, "Osmium", 0x10 /* MB_ICONERROR */);
+                return 1;
+            default:
+                // No tray process answers (started by hand), or another window is linked: Osmium.App.exe shows Osmium
+                // (it forwards "show" to a running tray process or becomes it).
+                AppLog.Info($"Osmium's window starts Osmium ({connection.Reason}).");
+                ProgramStarter.Start(ProgramFiles.Tray)?.Handle.Dispose();
+                return 0;
+        }
+
+        var host = HostLink.Connect(connection.Transport!, connection.Mode);
+        MainWindow.StartOsmium = () => ProgramStarter.Start(ProgramFiles.Tray, "--tray")?.Handle.Dispose();
+        App.Startup = desktop =>
+        {
+            if (App.Instance is { } app) app.Host = host;
+            var life = new WindowHost(host, () => LinkClient.ConnectAsync(link, mode, FindTray), code => desktop.Shutdown(code));
+            life.Attach(desktop);
+            life.Start();
+            AppLog.Info("Osmium's window is linked.");
+        };
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
     }
 
@@ -68,4 +121,28 @@ internal static class Program
         });
         window.Show();
     }
+
+    [SupportedOSPlatform("windows")]
+    private static string UserKey()
+    {
+        try { return WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName; }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { return Environment.UserName; }
+    }
+
+    private const uint WerFaultReportingNoUi = 0x20, SemNoGpFaultErrorBox = 0x2;
+
+    [LibraryImport("kernel32.dll")]
+    private static partial int WerSetFlags(uint flags);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint SetErrorMode(uint mode);
+
+    [LibraryImport("kernel32.dll")]
+    private static partial uint GetErrorMode();
+
+    [LibraryImport("shell32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int SetCurrentProcessExplicitAppUserModelID(string appId);
+
+    [LibraryImport("user32.dll", StringMarshalling = StringMarshalling.Utf16)]
+    private static partial int MessageBoxW(nint owner, string text, string caption, uint type);
 }
