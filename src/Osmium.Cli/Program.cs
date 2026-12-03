@@ -105,12 +105,17 @@ namespace Osmium.Cli
         internal bool PasswordRead { get; set; }
         public string? Get(string n) => _opts.GetValueOrDefault(Read(n));
         public string Get(string n, string d) => _opts.GetValueOrDefault(Read(n)) ?? d;
-        /// <summary>A size such as 8G, 512M or 4096; one too large for a number is an error that names the option.</summary>
+        /// <summary>A size such as 8G, 512M or 4096; one out of range for a number is an error that names the option.</summary>
         public long Size(string n, long d)
         {
             if (!Has(n)) return d;
-            try { return ParamValues.ParseNumber(Get(n)!); }
-            catch (ValueOutOfRangeException) { throw new ArgumentException($"--{n} is too large: give a size such as 8G or 512M."); }
+            string text = Get(n)!;
+            try { return ParamValues.ParseNumber(text); }
+            catch (ValueOutOfRangeException)
+            {
+                string why = text.TrimStart().StartsWith('-') ? "out of range" : "too large";
+                throw new ArgumentException($"--{n} is {why}: give a size such as 8G or 512M.");
+            }
         }
 
         /// <summary>A whole number; anything else, or one too large, is an error that names the option.</summary>

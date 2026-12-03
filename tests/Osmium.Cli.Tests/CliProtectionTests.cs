@@ -149,6 +149,14 @@ public sealed class CliProtectionTests : IDisposable
         Assert.Contains("error: --mem is too large: give a size such as 8G or 512M.", r.Error);
     }
 
+    [Fact]
+    public async Task ASizeTooFarBelowZeroIsAnErrorThatDoesNotCallItTooLarge()
+    {
+        var r = await Run("", "t", Write("c.osa", Compatible), "--mem", "-99999999999G");
+        Assert.Equal(1, r.ExitCode);
+        Assert.Contains("error: --mem is out of range: give a size such as 8G or 512M.", r.Error);
+    }
+
     [Theory]
     [InlineData("--protection", "strong")]
     [InlineData("--hide-sizes", null)]
