@@ -137,7 +137,7 @@ public sealed class WatchFolderEngine
         for (int i = 0; i < parts.Length; i++)
         {
             string p = parts[i];
-            if (p.StartsWith(".osmium-extract-", StringComparison.OrdinalIgnoreCase)) return true;
+            if (p.StartsWith(".osmium-extract-", StringComparison.OrdinalIgnoreCase) || p.StartsWith(".osmium-probe-", StringComparison.OrdinalIgnoreCase)) return true;
             if (i == parts.Length - 1 && (p.Contains(".osmium-part-", StringComparison.OrdinalIgnoreCase) || p.Contains(".partial-", StringComparison.OrdinalIgnoreCase)))
                 return true;
         }
