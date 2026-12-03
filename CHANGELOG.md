@@ -159,6 +159,17 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   settings-editing tests.
 
 ### Changed
+- **Cluster:** every block a worker returns is checked against the request before it is decoded, and the result is
+  cut off at the size the block can need; a worker that returns a wrong block is quarantined and the block is
+  compressed locally. Trial spot checks are drawn at random, and an honest worker whose trial fails (for example for
+  lack of memory) is no longer quarantined.
+- **Cluster:** a slow, stuck or unreachable worker no longer hangs a job or leaves connections open; offline workers
+  no longer add 10 s each to the start of a job, and a bad worker address no longer fails it. Workers check every size
+  and count before allocating and accept at most 4 connections per PC and 16 in total.
+- **Cluster protocol version 2:** an authenticated handshake; PC names, cores and memory are exchanged only after it.
+  **Update all PCs in a cluster together**: older versions are refused with a message. Discovery lists each worker
+  once (at most 32, never the PC itself), an unanswered probe no longer fails a job on Windows, and
+  `osmium worker --bind IP` limits a worker to one address.
 - **Balanced:** large groups are cut into 32 MiB blocks instead of 64 MiB, so they compress and verify in more blocks
   at once, for an archive about 0.6 % larger (35,392,814 against 35,188,250 bytes on a 124 MiB Windows application
   folder). Near-identical files or versions that together exceed 32 MiB no longer share a block and compress worse;
