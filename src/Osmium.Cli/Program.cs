@@ -287,7 +287,7 @@ namespace Osmium.Cli
         internal static string MemoryLimitMessage(Osmium.Core.Crypto.KdfMemoryLimitException e)
         {
             long total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-            if (e.NotEnoughFreeMemory || (total > 0 && e.NeededBytes > total)) return e.Message;
+            if (e.NotEnoughFreeMemory || e.MoreThanThisPcHas || (total > 0 && e.NeededBytes > total)) return e.Message;
             string mem = e.NeededBytes >= 1L << 30 ? $"{(e.NeededBytes + (1L << 30) - 1) >> 30}G" : $"{(e.NeededBytes + (1L << 20) - 1) >> 20}M";
             return $"{e.Message} Run again with --mem {mem} to allow it.";
         }

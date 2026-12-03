@@ -102,6 +102,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Reading the files to compress:** every source is read only while it is the file the scan saw (checked by its file
   id), duplicates are read from that same file, and pipes and devices are left out of the scan instead of being
   read. A malformed PE or BMP header can no longer stop planning.
+- **Password protection:** checking the password of an archive protected with PBKDF2 (Compatible) no longer waits
+  for another job's Argon2id key derivation; an archive is never made with more key-derivation work than the Maximum
+  preset; and ZIP and 7z archives wipe the ZipCrypto password and the 7z keys they keep once they are closed.
 
 ### Added
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
