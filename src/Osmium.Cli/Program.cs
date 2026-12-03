@@ -138,7 +138,9 @@ namespace Osmium.Cli
             if (known?.Contains("password") == true && a.Has("password") && a.Has("password-stdin")) return Fail(PasswordTwice);
             if (EncodersFrom(a) is { } refusedEncoders) return Fail(refusedEncoders);
             using var cts = new CancellationTokenSource();
-            Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); Console.Error.WriteLine("\nCancelling…"); };
+            // Removed when the run ends (finally below): a run in a process that goes on, as in the tests, leaves none behind.
+            void OnCancelKey(object? sender, ConsoleCancelEventArgs e) { e.Cancel = true; cts.Cancel(); Console.Error.WriteLine("\nCancelling…"); }
+            Console.CancelKeyPress += OnCancelKey;
             // A terminal that closes (SIGHUP) and a request to stop (SIGTERM) cancel like Ctrl+C: nothing half written stays
             // looking complete.
             using var hangUp = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGHUP, Cancel);
@@ -198,6 +200,7 @@ namespace Osmium.Cli
                     ? "Osmium stopped on an internal error: " + e
                     : "Osmium stopped on an internal error. Run again with OSMIUM_DEBUG=1 for the details, and please report it.");
             }
+            finally { Console.CancelKeyPress -= OnCancelKey; }
         }
 
         /// <summary>Tests only: runs before the command.</summary>
