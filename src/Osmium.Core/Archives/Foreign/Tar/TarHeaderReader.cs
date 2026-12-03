@@ -91,7 +91,7 @@ internal sealed class TarHeaderReader(Stream input)
             string name = paxPath ?? gnuName ?? HeaderName(ustar);
             string link = paxLink ?? gnuLink ?? CString(_block.AsSpan(157, 100));
             // A PAX time always wins over the header's, even when it cannot be read (then the entry has no time).
-            DateTime? mtime = paxHasTime ? paxTime : Time(Number(_block.AsSpan(136, 12), "time"));
+            DateTime? mtime = paxHasTime ? paxTime : Time(Number(_block.AsSpan(136, 12), "time", negative: true));
             int mode = (int)Math.Clamp(Number(_block.AsSpan(100, 8), "mode"), 0, int.MaxValue);
             string? unsupported = null;
             TarKind kind;
@@ -258,9 +258,21 @@ internal sealed class TarHeaderReader(Stream input)
         return stored == unsigned || stored == signed;
     }
 
-    /// <summary>An octal field (leading spaces, ending at a space or NUL) or GNU's base-256 form.</summary>
-    internal static long Number(ReadOnlySpan<byte> field, string what)
+    /// <summary>An octal field (leading spaces, ending at a space or NUL) or GNU's base-256 form. A negative number
+    /// (base-256 in two's complement, starting with 0xFF) only where <paramref name="negative"/> allows it: GNU tar
+    /// writes a time before 1970 that way.</summary>
+    internal static long Number(ReadOnlySpan<byte> field, string what, bool negative = false)
     {
+        if (field[0] == 0xFF && negative)
+        {
+            long n = -1;
+            for (int i = 1; i < field.Length; i++)
+            {
+                if (n < (long.MinValue >> 8)) throw new CorruptDataException($"damaged data (a TAR {what} is too small)");
+                n = (n << 8) | field[i];
+            }
+            return n;
+        }
         if ((field[0] & 0x80) != 0)
         {
             if (field[0] != 0x80) throw new CorruptDataException($"damaged data (a negative TAR {what})");

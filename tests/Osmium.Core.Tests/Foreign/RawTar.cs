@@ -6,7 +6,7 @@ namespace Osmium.Core.Tests.Foreign;
 internal static class RawTar
 {
     public static byte[] Header(string name, char type = '0', long size = 0, long mtime = 0, string link = "", string prefix = "",
-        bool star = false, byte[]? sizeField = null, byte[]? starAtime = null)
+        bool star = false, byte[]? sizeField = null, byte[]? starAtime = null, byte[]? mtimeField = null)
     {
         var h = new byte[512];
         Put(h, 0, name);
@@ -15,7 +15,8 @@ internal static class RawTar
         Put(h, 116, "0000000\0");
         if (sizeField is not null) sizeField.CopyTo(h, 124);
         else Put(h, 124, Convert.ToString(size, 8).PadLeft(11, '0') + "\0");
-        Put(h, 136, Convert.ToString(mtime, 8).PadLeft(11, '0') + "\0");
+        if (mtimeField is not null) mtimeField.CopyTo(h, 136);
+        else Put(h, 136, Convert.ToString(mtime, 8).PadLeft(11, '0') + "\0");
         h[156] = (byte)type;
         Put(h, 157, link);
         Put(h, 257, "ustar\0");

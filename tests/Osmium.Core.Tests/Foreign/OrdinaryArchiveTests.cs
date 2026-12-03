@@ -128,6 +128,34 @@ public class OrdinaryArchiveTests
         Assert.Null(s.Items[1].ModifiedUtc);
     }
 
+    /// <summary>A 12-byte GNU base-256 field: <paramref name="value"/> in two's complement, big-endian.</summary>
+    private static byte[] Base256(long value)
+    {
+        var f = new byte[12];
+        f.AsSpan(0, 4).Fill(value < 0 ? (byte)0xFF : (byte)0);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64BigEndian(f.AsSpan(4), value);
+        f[0] |= 0x80;
+        return f;
+    }
+
+    [Fact]
+    public void AGnuTarFileDatedBefore1970Opens()
+    {
+        using var t = new TempDir();
+        // GNU tar writes a time before 1970 in base-256, two's complement: the field starts with 0xFF.
+        string path = ForeignData.Write(t, "old.tar",
+        [
+            .. RawTar.Entry(RawTar.Header("old.txt", size: 1, mtimeField: Base256(-315619200)), "x"u8.ToArray()),
+            .. RawTar.Entry(RawTar.Header("new.txt", size: 1, mtimeField: Base256(1_700_000_000)), "y"u8.ToArray()),
+            .. RawTar.End,
+        ]);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Equal(new DateTime(1960, 1, 1, 0, 0, 0, DateTimeKind.Utc), s.Items[0].ModifiedUtc);
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(1_700_000_000), s.Items[1].ModifiedUtc);
+        var r = s.Extract(t.Sub("out"), new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal(2, r.FilesOk);
+    }
+
     [Fact]
     public void ATarNameWithBackslashesListsWithFolderSeparators()
     {

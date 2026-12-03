@@ -222,6 +222,16 @@ public class HostileShapeTests
     }
 
     [Fact]
+    public void ATarSizeInNegativeBase256IsDamage()
+    {
+        using var t = new TempDir();
+        var field = new byte[12];
+        field.AsSpan().Fill(0xFF);
+        var e = OpenTar(t, [.. RawTar.Header("a", sizeField: field), .. RawTar.End]);
+        Assert.Contains("negative TAR size", e?.Message ?? "");
+    }
+
+    [Fact]
     public void ATarThatEndsAfterAnExtendedHeaderIsDamage()
     {
         using var t = new TempDir();
