@@ -73,6 +73,9 @@ public static partial class Tokens
         ["TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver", "TextControlPlaceholderForegroundFocused",
          "ComboBoxPlaceHolderForeground"];
 
+    /// <summary>The thickness of card and box borders: 1 DIP, 2 in high contrast.</summary>
+    public const string BorderWidth = "BorderWidth";
+
     /// <summary>The resource disabled controls draw their text in: Muted in light and dark, GrayText in high contrast.</summary>
     public const string DisabledText = "DisabledText";
 
@@ -95,6 +98,8 @@ public static partial class Tokens
     private static ResourceDictionary HighContrastDictionary()
     {
         var d = Build(HighContrastColorOf, HighContrastDisabledText());
+        // Solid 2-px borders in high contrast: cards and boxes stay visible as outlines in the window-text colour.
+        d[BorderWidth] = new Avalonia.Thickness(2);
         var palette = Palette(HighContrastColorOf);
         Color window = HighContrastColorOf(ColorToken.Page), text = HighContrastColorOf(ColorToken.Text),
             highlight = HighContrastColorOf(ColorToken.Accent), highlightText = HighContrastColorOf(ColorToken.AccentText);
@@ -132,6 +137,21 @@ public static partial class Tokens
         foreach (var key in new[] { "ComboBoxDropDownGlyphForeground", "ComboBoxDropDownGlyphForegroundPointerOver",
             "ComboBoxDropDownGlyphForegroundPressed", "CheckBoxCheckBackgroundStrokeUnchecked", "ComboBoxBorderBrush", "TextControlBorderBrush" })
             d[key] = fore;
+        var win = new SolidColorBrush(window);
+        foreach (var key in new[] { "CheckBoxCheckGlyphForegroundUnchecked", "CheckBoxCheckGlyphForegroundUncheckedPointerOver",
+            "CheckBoxCheckGlyphForegroundUncheckedPressed", "CheckBoxCheckBackgroundFillUnchecked", "CheckBoxCheckBackgroundFillUncheckedPointerOver",
+            "SystemControlBackgroundAltHighBrush", "SystemControlBackgroundChromeMediumBrush", "SystemControlBackgroundChromeMediumLowBrush",
+            "SystemControlBackgroundAltMediumLowBrush", "SystemControlPageBackgroundAltHighBrush" })
+            d[key] = win;
+        // Fluent's shared brushes, which its templates use directly: text, glyphs and borders in WindowText.
+        foreach (var key in new[] { "SystemControlForegroundBaseHighBrush", "SystemControlForegroundBaseMediumHighBrush",
+            "SystemControlForegroundBaseMediumBrush", "SystemControlForegroundBaseMediumLowBrush", "SystemControlForegroundBaseLowBrush",
+            "SystemControlForegroundChromeHighBrush", "SystemControlForegroundChromeBlackHighBrush", "SystemControlHighlightBaseHighBrush",
+            "SystemControlHighlightBaseMediumHighBrush", "SystemControlForegroundAltHighBrush", "ScrollBarButtonArrowForeground",
+            "ScrollBarButtonArrowForegroundPointerOver", "ScrollBarButtonArrowForegroundPressed" })
+            d[key] = fore;
+        foreach (var key in new[] { "SystemControlHighlightAccentBrush", "SystemControlForegroundAccentBrush", "SystemControlHighlightListAccentLowBrush" })
+            d[key] = hl;
         // Placeholders are hints, not disabled text: WindowText like other text in high contrast.
         foreach (var key in PlaceholderKeys) d[key] = fore;
         return d;
@@ -143,7 +163,13 @@ public static partial class Tokens
 
     private static ResourceDictionary Build(Func<ColorToken, Color> color, Color disabled)
     {
-        var d = new ResourceDictionary();
+        var d = new ResourceDictionary
+        {
+            [BorderWidth] = new Avalonia.Thickness(1),
+            // The corner between two scroll bars: no square of Fluent's grey.
+            ["ScrollViewerScrollBarsSeparatorBackground"] = Brushes.Transparent,
+            ["ScrollBarsSeparatorBackground"] = Brushes.Transparent,
+        };
         foreach (var token in Enum.GetValues<ColorToken>())
         {
             var c = color(token);

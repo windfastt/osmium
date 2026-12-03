@@ -39,6 +39,7 @@ public class SpecimenTests
             Render.Shoot(w, $"kit-specimen-{(part == 1 ? "a" : "b")}");
             Clean(w);
             Render.AssertToken(Render.Frame(w), w, new Point(1040 - 4, 4), ColorToken.Page, "the page behind the specimen");
+            if (theme == "hc") Render.AssertHighContrast(w);
             w.Close();
         }
     });
@@ -77,7 +78,7 @@ public class SpecimenTests
         {
             var data = new TheoryData<string, string>();
             foreach (var id in new[] { "dialog-message-info", "dialog-message-error", "dialog-message-confirm", "dialog-message-ask" })
-                foreach (var theme in new[] { "light", "dark" }) data.Add(id, theme);
+                foreach (var theme in new[] { "light", "dark", "hc" }) data.Add(id, theme);
             return data;
         }
     }
@@ -94,6 +95,7 @@ public class SpecimenTests
             if (scale == 1.0) Render.Shoot(d, id);
             Clean(d);
             if (scale == 1.0) Render.AssertToken(Render.Frame(d), d, new Point(4, 4), ColorToken.Page, "the dialog's page");
+            if (theme == "hc") Render.AssertHighContrast(d);
             Assert.True(d.Bounds.Width <= 480 + 24 * 2 + 24 + 16 + 2, $"{id} is {d.Bounds.Width} wide: the text wraps at 480");
             switch (id)
             {

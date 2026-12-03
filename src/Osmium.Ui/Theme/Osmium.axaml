@@ -10,6 +10,7 @@
   <!-- body { background: var(page); color: var(ink); font: 400 14px var(font-body) } -->
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource Page}" />
+    <Setter Property="TransparencyBackgroundFallback" Value="{DynamicResource Page}" />
     <Setter Property="Foreground" Value="{DynamicResource Text}" />
     <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
     <Setter Property="FontSize" Value="{StaticResource SizeBody}" />
@@ -219,6 +220,7 @@
        keyboard focus a 1-px Focus outline inside the row. -->
   <Style Selector="ListBox">
     <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
   </Style>
   <Style Selector="ListBoxItem">
