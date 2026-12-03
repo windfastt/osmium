@@ -65,8 +65,10 @@ public sealed record RecycleDecision(IReadOnlyList<InputVerdict> Inputs)
 /// the size the builder reported.</item>
 /// <item>A file is in the archive, with the size and last-write time the scan recorded. A folder is in the archive,
 /// and a fresh listing that includes hidden, system and excluded files finds exactly the files the archive holds
-/// below it (same relative paths, sizes and last-write times) and otherwise only folders: no links, junctions or
-/// cloud placeholders, and not the archive itself. A folder then moves as one item. Either way, Osmium's extractor
+/// below it (same relative paths, sizes and last-write times) and otherwise only folders that the archive holds or
+/// that hold files it holds (an empty folder that was excluded or hidden would not come back): no links, junctions or
+/// cloud placeholders, and not the archive itself. A folder then moves as one item. No file has other names (hard
+/// links): moving one name frees no space, and the data stays reachable and changeable through the others. Either way, Osmium's extractor
 /// must accept every name involved (<see cref="PathSafety.Validate"/>): an entry it refuses would not come back, nor
 /// would one of two names in a folder that differ only in case where names ignore case (a folder Windows keeps
 /// case-sensitive can hold both). And neither the item nor anything in it holds data in a named stream (Windows'
@@ -170,6 +172,9 @@ public static class RecycleCandidates
     /// file, with the same change time, as when it was opened to be read: a file that appeared, went, was replaced or
     /// was written to meanwhile keeps the input, even with its size and last-write time put back. Files are read one at
     /// a time through one 1 MiB buffer.
+    /// <para>It judges each input it is given on its own, against the job's facts: it does not know which inputs
+    /// <see cref="Decide"/> let move, nor whether inputs overlap, so the caller passes only inputs that
+    /// <see cref="Decide"/> let move, one at a time, just before each moves.</para>
     /// </summary>
     /// <param name="ct">Stops the reading: the input then stays, because the job was canceled.</param>
     public static Func<string, string?> Recheck(RecycleFacts facts, Func<string, DriveType> driveType, CancellationToken ct = default) =>
@@ -279,6 +284,7 @@ public static class RecycleCandidates
         if (!archived.Files.TryGetValue(full, out var held)) return "it is not in the archive" + Describe(file.Attributes);
         if (held is null || file.Length != held.Scanned.Size || file.LastWriteTimeUtc != held.Scanned.ModifiedUtc) return "it changed after it was read";
         if (PathSafety.Validate(held.Scanned.RelPath) is { } unsafeName) return $"Osmium cannot extract it under its name ({unsafeName})";
+        if (rules.Links(full) > 1) return "it has other names (hard links), so moving it would free no space";
         contents?.Add(new Content(full, null, held.Hash));
         return null;
     }
@@ -290,7 +296,7 @@ public static class RecycleCandidates
         if (PathSafety.Validate(root.RelPath) is { } unsafeRoot) return $"Osmium cannot extract it under its name ({unsafeRoot})";
         if (IsInside(rules.Archive, full)) return "the archive is inside it";
         var found = new List<(string Rel, FileInfo Info)>();
-        var folders = new List<string>();
+        var folders = new List<(string Rel, FileAttributes Attributes)>();
         if (Walk(dir, rules, found, folders) is { } problem) return problem;
         string prefix = full + Path.DirectorySeparatorChar;
         var listed = new HashSet<string>(StringComparer.Ordinal);
@@ -302,14 +308,23 @@ public static class RecycleCandidates
             if (!archived.Files.TryGetValue(path, out var file)) return $"it holds a file that is not in the archive: {rel}{Describe(info.Attributes)}";
             if (file is null || info.Length != file.Scanned.Size || info.LastWriteTimeUtc != file.Scanned.ModifiedUtc) return $"{rel} changed after it was read";
             if (PathSafety.Validate(file.Scanned.RelPath) is { } unsafeName) return $"Osmium cannot extract {rel} under its name ({unsafeName})";
+            if (rules.Links(path) > 1) return $"it holds a file with other names (hard links): {rel}";
             held.Add(new Content(path, rel, file.Hash));
         }
         foreach (var path in archived.Under(prefix))
             if (!listed.Contains(path)) return $"{path[prefix.Length..]} is no longer there";
-        if (rules.NamesIgnoreCase && CaseClash(found.Select(f => f.Rel).Concat(folders)) is var (first, second))
+        // Extraction makes a folder that the archive lists, or one that holds a file it extracts; any other folder
+        // (empty, and left out as hidden, system or excluded) would not come back.
+        foreach (var (rel, attributes) in folders.OrderBy(f => f.Rel, StringComparer.Ordinal))
+        {
+            string path = prefix + rel;
+            if (!archived.Dirs.ContainsKey(path) && !archived.Under(path + Path.DirectorySeparatorChar).Any())
+                return $"it holds a folder that is not in the archive: {rel}{Describe(attributes, "folder")}";
+        }
+        if (rules.NamesIgnoreCase && CaseClash(found.Select(f => f.Rel).Concat(folders.Select(f => f.Rel))) is var (first, second))
             return $"it holds names that differ only in case ({first}, {second}), which extraction cannot restore as they are";
-        // Folders need not be in the archive, but a folder with a name extraction refuses would not come back.
-        foreach (var rel in folders.Order(StringComparer.Ordinal))
+        // A folder with a name extraction refuses would not come back either.
+        foreach (var rel in folders.Select(f => f.Rel).Order(StringComparer.Ordinal))
             if (PathSafety.Validate(root.RelPath + "/" + rel.Replace(Path.DirectorySeparatorChar, '/')) is { } unsafeFolder)
                 return $"Osmium cannot extract the folder {rel} under its name ({unsafeFolder})";
         contents?.AddRange(held);
@@ -416,7 +431,7 @@ public static class RecycleCandidates
     /// anything. Returns why the folder must stay when it holds a link, a cloud placeholder or data in an alternate
     /// stream, or cannot be read completely.
     /// </summary>
-    private static string? Walk(DirectoryInfo root, Rules rules, List<(string Rel, FileInfo Info)> found, List<string> folders)
+    private static string? Walk(DirectoryInfo root, Rules rules, List<(string Rel, FileInfo Info)> found, List<(string Rel, FileAttributes Attributes)> folders)
     {
         var options = new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, RecurseSubdirectories = false, ReturnSpecialDirectories = false };
         var pending = new Stack<(DirectoryInfo Dir, string Rel)>();
@@ -438,7 +453,7 @@ public static class RecycleCandidates
                 if (StreamProblem(child.FullName, rel, rules) is { } streams) return streams;
                 if (child is DirectoryInfo sub)
                 {
-                    folders.Add(rel);
+                    folders.Add((rel, sub.Attributes));
                     pending.Push((sub, rel));
                 }
                 else if (child is FileInfo file) found.Add((rel, file));
@@ -450,8 +465,8 @@ public static class RecycleCandidates
 
     private static bool IsInside(string path, string folder) => path.StartsWith(folder + Path.DirectorySeparatorChar, PathComparison);
 
-    private static string Describe(FileAttributes a) =>
-        (a & FileAttributes.Hidden) != 0 ? " (a hidden file)" : (a & FileAttributes.System) != 0 ? " (a system file)" : "";
+    private static string Describe(FileAttributes a, string kind = "file") =>
+        (a & FileAttributes.Hidden) != 0 ? $" (a hidden {kind})" : (a & FileAttributes.System) != 0 ? $" (a system {kind})" : "";
 
     private static string DriveName(DriveType type) => type switch
     {
@@ -479,6 +494,8 @@ public static class RecycleCandidates
         public Func<string, IReadOnlyList<string>> Streams { get; } = queries.Streams;
         /// <inheritdoc cref="FileSystemQueries.NamesIgnoreCase"/>
         public bool NamesIgnoreCase { get; } = queries.NamesIgnoreCase;
+        /// <inheritdoc cref="FileSystemQueries.Links"/>
+        public Func<string, uint> Links { get; } = queries.Links;
     }
 
     /// <summary>The scan's records of what the archive holds, by full path.</summary>

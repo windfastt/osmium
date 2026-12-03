@@ -173,7 +173,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   archive stores once, keeps the input where it is, as does canceling the job during this check. An input that holds
   data in an alternate data stream, which archives do not keep, stays too (only the mark of the web may be left
   behind), as does a folder holding names that differ only in case, since extraction on Windows could not give both
-  back. Nothing more moves once the archive itself has changed after it was checked, a paused job moves nothing until
+  back. A folder holding an empty folder that the archive does not hold (hidden, system or excluded) stays, since
+  extraction would not bring it back, and so does a file with other names (hard links), whose move would free no
+  space. Nothing more moves once the archive itself has changed after it was checked, a paused job moves nothing until
   it is resumed, and an item Windows moves without being given it stops the operation. Windows is never
   allowed to delete anything permanently or to take along items it was not given (such as a web page's `_files`
   folder). The job log names what moved and why the rest stayed; the job summary, history and notification count
