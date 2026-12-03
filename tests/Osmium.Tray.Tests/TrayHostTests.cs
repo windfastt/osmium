@@ -140,7 +140,23 @@ public class TrayHostTests
         using var rig = new TrayRig(s => { s.Cluster.LendThisPc = true; s.Cluster.ClusterKey = key.ToString(); s.Cluster.WorkerPort = port; },
             window: new RecordingWindow());
         rig.Until(() => rig.Host.WorkerError is not null, "the worker to fail");
-        Assert.Equal("busy: False", rig.Platform.Calls.Last(e => e.StartsWith("busy: ", StringComparison.Ordinal)));
+        Assert.StartsWith("busy: False", rig.Platform.Calls.Last(e => e.StartsWith("busy: ", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TurningKeepAwakeOffDuringAJobTakesEffectAtOnce()
+    {
+        using var rig = new TrayRig(window: new RecordingWindow());
+        rig.Host.Jobs.PauseAll(); // the job stays queued
+        rig.Loop.Run(() => rig.Host.HandleBatchAsync(new InvocationBatch("test", null, [In(rig.Folder, "missing.osa")])));
+        Assert.True(rig.Host.Jobs.AnyActive);
+        int before = rig.Platform.Calls.Count;
+        var s = rig.Host.Settings.Clone();
+        s.Performance.KeepAwake = false;
+        rig.Host.SaveSettings(s);
+        Assert.Contains("busy: True keep awake: False", rig.Platform.Calls.Skip(before));
+        rig.Host.Jobs.ResumeAll();
+        WaitForJobs(rig);
     }
 
     [Fact]

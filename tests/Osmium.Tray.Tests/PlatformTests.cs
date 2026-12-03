@@ -78,6 +78,35 @@ public class PlatformTests
     }
 
     [Fact]
+    public void KeepAwakeIsAskedOnlyWhileBusyAndClearedOtherwise()
+    {
+        Assert.Equal(Native.EsContinuous | Native.EsSystemRequired, WindowsPlatform.ExecutionState(busy: true, keepAwake: true));
+        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: true, keepAwake: false)); // turned off mid-job
+        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: false, keepAwake: false)); // the queue emptied
+        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: false, keepAwake: true));
+    }
+
+    [Fact]
+    public void TheFatalLineAndWhatWasQueuedBeforeItAreWrittenAtOnce()
+    {
+        Work.Isolate();
+        var sink = AppLog.Sink;
+        try
+        {
+            string file = LogFile.PathOf(DateTime.Now);
+            if (File.Exists(file)) File.Delete(file);
+            LogFile.Install();
+            string queued = "queued " + Guid.NewGuid().ToString("N");
+            AppLog.Info(queued);
+            Program.RecordFatal(new InvalidOperationException("the last words"));
+            string text = File.ReadAllText(file);
+            Assert.Contains(queued, text, StringComparison.Ordinal);
+            Assert.Contains("fatal: System.InvalidOperationException: the last words", text, StringComparison.Ordinal);
+        }
+        finally { AppLog.Sink = sink; }
+    }
+
+    [Fact]
     public void TheLogFileGetsOneLinePerEntryInTheDaysFile()
     {
         Work.Isolate();

@@ -156,7 +156,7 @@ internal static class Program
         TrayHost? host = null;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            AppLog.Error("fatal: " + e.ExceptionObject);
+            RecordFatal(e.ExceptionObject);
             host?.HideIcon();
             if (Environment.UserInteractive && Environment.GetEnvironmentVariable("CI") is null)
                 Native.MessageBox(0, (e.ExceptionObject as Exception)?.Message ?? "An unexpected error occurred.", "Osmium — unexpected error", Native.MbOk | Native.MbIconError);
@@ -237,5 +237,13 @@ internal static class Program
     {
         try { return WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName; }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { return Environment.UserName; }
+    }
+
+    /// <summary>Logs the exception that ends the process: the log writes at once from here on, so this line and every
+    /// line queued before it are in the file before the process ends.</summary>
+    internal static void RecordFatal(object exception)
+    {
+        LogFile.Flush(TimeSpan.FromSeconds(2));
+        AppLog.Error("fatal: " + exception);
     }
 }

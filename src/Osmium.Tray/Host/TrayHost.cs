@@ -276,6 +276,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             else if (startupChanged) _platform.SetStartup(s.General.StartWithWindows);
             if (workerChanged && _worker is not null) StopWorker(); // restarted below with the new configuration
             ApplyRuntimeSettings();
+            if (Jobs.AnyActive) _platform.SetBusy(true, s.Performance.Priority, s.Performance.KeepAwake);
         }
         finally { PushSettings(); Wake(); }
     }
@@ -364,7 +365,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
         // The notified flag stays: a worker that keeps failing on every settings save is not announced again.
         WorkerError = null;
-        _platform.SetBusy(true, Settings.Performance.Priority, keepAwake: false); // serving workers runs at the set priority
+        _platform.SetBusy(true, Settings.Performance.Priority, Jobs.AnyActive && Settings.Performance.KeepAwake); // serving workers runs at the set priority
         _workerWarning = null;
         AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         _workerCts = new CancellationTokenSource();
