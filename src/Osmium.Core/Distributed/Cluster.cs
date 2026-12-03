@@ -1,6 +1,7 @@
 using System.Buffers.Binary;
 using System.Collections.Concurrent;
 using System.Net.Sockets;
+using System.Security.Cryptography;
 using Osmium.Core.Container;
 using Osmium.Core.IO;
 using Osmium.Core.Pipeline;
@@ -182,6 +183,7 @@ public sealed class RemoteNode : IAsyncDisposable
         if (n != specs.Count) throw new InvalidDataException("worker returned a wrong number of results");
         var sizes = new long[n];
         for (int i = 0; i < n; i++) sizes[i] = r.I();
+        if (!r.End) throw new InvalidDataException("trailing bytes after the trial results");
         return sizes;
     }
 
@@ -260,7 +262,9 @@ public sealed class Cluster : IAsyncDisposable
 }
 
 /// <summary>Splits trial batches across the local machine and remote workers in proportion to free slots.
-/// A deterministic ~5 % of remote results are recomputed locally; any mismatch quarantines the worker.</summary>
+/// About 5 % of the successful remote results of deterministic pipelines, drawn at random for every batch so that a
+/// worker cannot tell which, are recomputed locally; a mismatch, or a size no sample can have, quarantines the worker.
+/// A trial the worker reports as failed runs locally instead and is not held against it.</summary>
 public sealed class DistributedTrialRunner(Cluster cluster, LocalTrialRunner local, double spotCheckRate) : ITrialRunner
 {
     public async Task<long[]> RunAsync(IReadOnlyList<PipelineSpec> specs, byte[] sample, CancellationToken ct)
@@ -304,20 +308,36 @@ public sealed class DistributedTrialRunner(Cluster cluster, LocalTrialRunner loc
                 await RunLocal(idx);
                 return;
             }
-            // deterministic spot checks
-            var check = idx.Select((specIdx, j) => (specIdx, j)).Where(t => sub[t.j].Deterministic && (sub[t.j].Hash % 1000) < spotCheckRate * 1000).ToList();
-            if (check.Count > 0)
+            async Task Quarantine(string why)
             {
-                var local2 = await local.RunAsync(check.Select(t => sub[t.j]).ToList(), sample, ct);
-                for (int k = 0; k < check.Count; k++)
+                node.Quarantined = true;
+                cluster.Log?.Invoke($"worker {node.Name} {why}; quarantined");
+                await RunLocal(idx);
+            }
+            for (int j = 0; j < idx.Count; j++)
+                if (sizes[j] < -1 || sizes[j] > WorkerResult.MaxPayload(sub[j], sample.Length))
                 {
-                    if (local2[k] != sizes[check[k].j])
+                    await Quarantine($"returned an impossible trial size {sizes[j]} for {sub[j]}");
+                    return;
+                }
+            // Failed trials (-1) run here; successful deterministic ones are spot-checked at random.
+            var failed = Enumerable.Range(0, idx.Count).Where(j => sizes[j] < 0).ToList();
+            var check = Enumerable.Range(0, idx.Count)
+                .Where(j => sizes[j] >= 0 && sub[j].Deterministic && RandomNumberGenerator.GetInt32(1_000_000) < spotCheckRate * 1_000_000).ToList();
+            var rerun = failed.Concat(check).ToList();
+            if (rerun.Count > 0)
+            {
+                var here = await local.RunAsync(rerun.Select(j => sub[j]).ToList(), sample, ct);
+                for (int k = 0; k < rerun.Count; k++)
+                {
+                    int j = rerun[k];
+                    // A size that only one side could compute (the other ran out of memory, say) is no proof of a lie.
+                    if (sizes[j] >= 0 && here[k] >= 0 && here[k] != sizes[j])
                     {
-                        node.Quarantined = true;
-                        cluster.Log?.Invoke($"worker {node.Name} returned a wrong trial result for {sub[check[k].j]}; quarantined");
-                        await RunLocal(idx);
+                        await Quarantine($"returned a wrong trial result for {sub[j]}");
                         return;
                     }
+                    sizes[j] = here[k];
                 }
             }
             for (int j = 0; j < idx.Count; j++) result[idx[j]] = sizes[j];
