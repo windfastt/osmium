@@ -119,6 +119,48 @@ public sealed class SalvageLimitTests
     }
 
     [Fact]
+    public void AFileWhoseOtherBlockFailsToDecodeIsLostNotWaitingForANewerVersion()
+    {
+        using var t = new TempDir();
+        var a = new byte[3000];
+        var b = new byte[4000];
+        new Random(1).NextBytes(a);
+        new Random(2).NextBytes(b);
+        string path = t.Sub("a.osa");
+        using (var w = new OsaWriter(path))
+        {
+            var (d0, p0) = PipelineExecutor.Encode(PipelineSpec.Parse("deflate", Reg), a, CodecContext.None);
+            var (d1, p1) = PipelineExecutor.Encode(PipelineSpec.Parse("store", Reg), b, CodecContext.None);
+            w.WriteBlock(d0, BlockBody.Hash128(a), p0, a.Length);
+            w.WriteBlock(d1, BlockBody.Hash128(b), p1, b.Length);
+            byte[] both = [.. a, .. b];
+            w.Finish([
+                new ArchiveEntry { Path = "both.bin", Kind = EntryKind.File, Size = both.Length, Hash = XxHash128.HashToUInt128(both),
+                    Segments = [new Segment(0, 0, a.Length), new Segment(1, 0, b.Length)] },
+                new ArchiveEntry { Path = "new.bin", Kind = EntryKind.File, Size = a.Length, Hash = XxHash128.HashToUInt128(a),
+                    Segments = [new Segment(0, 0, a.Length)] },
+            ], ct: TestContext.Current.CancellationToken);
+            w.Commit(overwrite: false);
+        }
+        long block1;
+        using (var r = OsaReader.Open(path)) block1 = r.Blocks[1].Offset;
+        // Block 1's raw hash is changed and its prefix CRC made to match: its body checks out, its content does not.
+        var bytes = File.ReadAllBytes(path);
+        int body = (int)block1 + Osa.FrameHeaderSize, descLength = bytes[body];
+        bytes[body + 1 + descLength] ^= 1;
+        int at = body + 1 + descLength + 16 + 8;
+        while ((bytes[at] & 0x80) != 0) at++;
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(at + 1), Osa.Crc(bytes.AsSpan(body, at + 1 - body)));
+        File.WriteAllBytes(path, bytes);
+
+        // A version that does not know deflate: block 0 needs a newer one.
+        var older = new MethodRegistry(Reg.All.Where(m => m is not Codecs.DeflateCodec));
+        var res = Salvage.Run(path, t.Sub("out"), null, new SalvageOptions { Registry = older }, Ct);
+        Assert.Equal(["new.bin"], res.NeedNewerVersion.Select(l => l.Path));
+        Assert.Equal(["both.bin"], res.Lost.Select(l => l.Path));
+    }
+
+    [Fact]
     public void WithItsFileListASmallArchiveCannotWriteFarMoreThanItsSize()
     {
         using var t = new TempDir();

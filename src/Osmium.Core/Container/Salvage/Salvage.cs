@@ -822,6 +822,8 @@ internal sealed class SalvageRun : IDisposable
         var planner = new TargetNames(_dest, names, own.Values, null, ArchiveIdentity);
         var planned = new List<FileJob>();
         var folders = new List<(ArchiveEntry Entry, string Path)>();
+        // Files whose only obstacle is a newer version: lost instead if one of their other blocks fails to decode.
+        var waiting = new List<ArchiveEntry>();
         foreach (var e in index.Entries) // index order: parents before children
         {
             if (!e.IsDirectory) _filesTotal++;
@@ -832,7 +834,7 @@ internal sealed class SalvageRun : IDisposable
                 var blocked = e.Segments.Select(s => s.Frame).Distinct()
                     .Where(k => chosen[k] is not { State: SalvageFrameState.Verified }).ToList();
                 if (blocked.Any(k => Status(k).State != SalvageBlockState.NeedsNewerVersion)) { _lost.Enqueue(new(e.Path, Needs(blocked))); continue; }
-                if (blocked.Count > 0) { _newer.Enqueue(new(e.Path, Needs(blocked))); continue; }
+                if (blocked.Count > 0) { waiting.Add(e); continue; }
             }
             var t = planner.Plan(path, e.IsDirectory, _o.Overwrite, TargetNames.SpelledOtherwise(_dest, e.Path, path));
             switch (t.Outcome)
@@ -849,7 +851,12 @@ internal sealed class SalvageRun : IDisposable
             }
         }
         long toWrite = planned.Sum(j => j.Entry.Size);
-        if (ExpandsTooMuch(toWrite, "the recovered files") || NoRoom(toWrite)) return [];
+        if (ExpandsTooMuch(toWrite, "the recovered files") || NoRoom(toWrite))
+        {
+            foreach (var e in waiting)
+                _newer.Enqueue(new(e.Path, Needs(e.Segments.Select(s => s.Frame).Where(k => chosen[k] is not { State: SalvageFrameState.Verified }))));
+            return [];
+        }
 
         var created = new List<string>(); // folders this run created
         try { Extractor.CreateFolder(_dest, created); }
@@ -917,7 +924,15 @@ internal sealed class SalvageRun : IDisposable
         }
         // Times and attributes only on folders this run created, never System or ReadOnly (as extraction does).
         Extractor.ApplyCreatedFolderMetadata(folders, created, names, eo);
+        foreach (var e in waiting)
+        {
+            var missing = Blocked(e);
+            if (missing.Any(k => Status(k).State != SalvageBlockState.NeedsNewerVersion)) _lost.Enqueue(new(e.Path, Needs(missing)));
+            else _newer.Enqueue(new(e.Path, Needs(missing)));
+        }
         return [.. Enumerable.Range(0, n).Select(Status)];
+
+        List<int> Blocked(ArchiveEntry e) => [.. e.Segments.Select(s => s.Frame).Distinct().Where(k => chosen[k] is not { Decoded: true })];
 
         void Complete(FileJob j)
         {
