@@ -130,6 +130,23 @@ public class SettingsPageTests
     });
 
     [Fact]
+    public Task VerificationIsRecommendedWhileOnAndACautionOnlyWhileOff() => Headless.Run(async () =>
+    {
+        var w = PageShots.Open(PageNames.Settings);
+        var page = Page(w);
+        await page.ShowCategory("Compression");
+        var row = page.Renderer.Rows.Single(r => r.D.Key == "Compression.VerifyBlocks");
+        Assert.Equal("Recommended", row.StateTag!.Text);
+        Assert.Equal(TagKind.Success, row.StateTag.Kind);
+        row.D.Set(false);
+        page.Renderer.UpdateStates();
+        Assert.Equal("Caution", row.StateTag.Text);
+        Assert.Equal(TagKind.Warning, row.StateTag.Kind);
+        page.Revert();
+        w.Close();
+    });
+
+    [Fact]
     public Task RejectedInputSurvivesRendersAndBlocksApply() => Headless.Run(async () =>
     {
         var messages = new List<string>();

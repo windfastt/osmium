@@ -118,6 +118,8 @@ public sealed class SettingsRenderer : UserControl
         public TextBlock Error { get; } = error;
         public TextBlock? Condition { get; } = condition;
         public Border? Divider { get; set; }
+        /// <summary>The tag of a setting that warns when turned off: "Recommended" while on, "Caution" while off.</summary>
+        public Tag? StateTag { get; set; }
     }
 
     private sealed record Rejected(string Label, string Category, object? Value, string Error);
@@ -126,9 +128,17 @@ public sealed class SettingsRenderer : UserControl
     {
         var label = new TextBlock { Text = d.Label, Classes = { "strong" }, TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center };
         var title = new WrapPanel { Orientation = Orientation.Horizontal, Children = { label } };
-        void AddTag(string text, TagKind kind) => title.Children.Add(new Tag { Text = text, Kind = kind, Margin = new Thickness(8, 2, 0, 2), VerticalAlignment = VerticalAlignment.Center });
+        Tag AddTag(string text, TagKind kind)
+        {
+            var tag = new Tag { Text = text, Kind = kind, Margin = new Thickness(8, 2, 0, 2), VerticalAlignment = VerticalAlignment.Center };
+            title.Children.Add(tag);
+            return tag;
+        }
         if (d.Experimental) AddTag("Experimental", TagKind.Warning);
-        if (d.Dangerous) AddTag("Caution", TagKind.Warning);
+        // A setting that is risky to turn off (verification) is recommended while on and a caution only while off.
+        Tag? stateTag = null;
+        if (d.Dangerous && d.WarnWhenOff && d.ValueType == typeof(bool)) stateTag = AddTag("Recommended", TagKind.Success);
+        else if (d.Dangerous) AddTag("Caution", TagKind.Warning);
         if (d.Advanced) AddTag("Advanced", TagKind.Neutral);
         if (d.RequiresRestart) AddTag("Restart required", TagKind.Neutral);
 
@@ -184,7 +194,7 @@ public sealed class SettingsRenderer : UserControl
         var divider = new Border { Height = 1, VerticalAlignment = VerticalAlignment.Top };
         divider.Bind(Border.BackgroundProperty, this.GetResourceObservable(Tokens.LineSoft));
         var root = new Grid { Children = { wrapper, divider } };
-        var row = new Row(d, root, editor, error, condition) { Divider = divider };
+        var row = new Row(d, root, editor, error, condition) { Divider = divider, StateTag = stateTag };
         if (_rejected.TryGetValue(d.Key, out var rej)) ShowError(row, rej.Error);
         return row;
     }
@@ -480,6 +490,12 @@ public sealed class SettingsRenderer : UserControl
         bool exp = _experimentalEnabled();
         foreach (var r in _rows)
         {
+            if (r.StateTag is { } tag)
+            {
+                bool on = r.D.Get() is true;
+                tag.Text = on ? "Recommended" : "Caution";
+                tag.Kind = on ? TagKind.Success : TagKind.Warning;
+            }
             bool visible = SettingReflector.Evaluate(r.D.VisibleWhen, _all, r.D.Category);
             bool enabled = SettingReflector.Evaluate(r.D.EnabledWhen, _all, r.D.Category) && (!r.D.Experimental || exp);
             if (_search && !visible)
