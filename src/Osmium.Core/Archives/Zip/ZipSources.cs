@@ -85,7 +85,7 @@ internal static partial class ZipSources
         int inside = name.Count(c => c == '/') - 1;
         string? folder = Path.GetDirectoryName(path);
         for (int i = 0; i < inside && folder is not null; i++, folder = Path.GetDirectoryName(folder))
-            if ((File.GetAttributes(folder) & FileAttributes.ReparsePoint) != 0) return true;
+            if (FileStat.IsLink(folder, File.GetAttributes(folder))) return true;
         return false;
     }
 
@@ -123,7 +123,8 @@ internal static partial class ZipSources
             else
             {
                 var attributes = File.GetAttributes(handle);
-                if ((attributes & FileAttributes.ReparsePoint) != 0) refusal = IsLink;
+                // A reparse point that is not a name surrogate (a cloud file) is the file itself.
+                if ((attributes & FileAttributes.ReparsePoint) != 0 && (!OperatingSystem.IsWindows() || FileStat.IsNameSurrogate(path))) refusal = IsLink;
                 else if ((attributes & FileAttributes.Directory) != 0) refusal = NotRegular;
                 else
                 {

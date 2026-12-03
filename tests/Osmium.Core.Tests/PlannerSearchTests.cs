@@ -434,22 +434,29 @@ public class PlannerSearchTests
 
         public HashSet<int> AliveDuringSearch { get; } = [];
 
-        public Task<long[]> RunAsync(IReadOnlyList<PipelineSpec> specs, byte[] sample, CancellationToken ct)
+        public async Task<long[]> RunAsync(IReadOnlyList<PipelineSpec> specs, byte[] sample, CancellationToken ct)
         {
             var sizes = specs.Select(s => size(s, sample)).ToArray();
+            bool check;
             lock (_samples)
             {
                 _samples.TryAdd(sample.Length, new WeakReference<byte[]>(sample));
-                if (++_calls == rungs + 1)
-                {
-                    GC.Collect();
-                    GC.WaitForPendingFinalizers();
-                    GC.Collect();
+                check = ++_calls == rungs + 1;
+            }
+            if (check)
+            {
+                // Collect once the planner is suspended on this call: then only what its search keeps across the await
+                // counts, not a stack slot the JIT has not cleared yet (which differs between machines).
+                await Task.Yield();
+                GC.Collect();
+                GC.WaitForPendingFinalizers();
+                GC.Collect();
+                lock (_samples)
                     foreach (var (length, w) in _samples)
                         if (w.TryGetTarget(out _)) AliveDuringSearch.Add(length);
-                }
+                GC.KeepAlive(sample);
             }
-            return Task.FromResult(sizes);
+            return sizes;
         }
     }
 

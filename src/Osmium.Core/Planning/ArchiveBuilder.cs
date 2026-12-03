@@ -210,13 +210,18 @@ public static class ArchiveBuilder
                     };
                     var rawHash = BlockBody.Hash128(raw);
                     CompressedBlock? best = null;
-                    foreach (var spec in specs)
+                    var tries = specs.ToList();
+                    for (int k = 0; k < tries.Count; k++)
                     {
+                        var spec = tries[k];
                         CompressedBlock c;
                         try { c = await o.Compressor.CompressAsync(spec, raw, ctx); }
-                        catch (Exception e) when (e is not OperationCanceledException && specs.Count > 1)
+                        catch (Exception e) when (e is not OperationCanceledException && (specs.Count > 1 || e is StageTooLargeException))
                         {
                             lock (warnings) warnings.Add($"block {b.Id}: {spec} failed ({e.Message})");
+                            // A filter that grows the block too far: the codec alone, then store, below.
+                            if (e is StageTooLargeException && spec.Filters.Any() && PipelineSpec.Of(spec.Codec.Method, spec.Codec.Params) is var plain && !tries.Contains(plain))
+                                tries.Add(plain);
                             continue;
                         }
                         if (best is null || c.Payload.Length < best.Payload.Length) best = c;
@@ -231,7 +236,8 @@ public static class ArchiveBuilder
                         if (back.Length != raw.Length || BlockBody.Hash128(back) != rawHash)
                             throw new InvalidOperationException($"Verification failed for block {b.Id} ({best.Descriptor.Spec}). The archive was not written. Please report this.");
                     }
-                    long decodeMem = best.Descriptor.Spec.DecodeMemory(raw.Length);
+                    // A filter may make a stage's input larger than the block; decoding holds the largest.
+                    long decodeMem = best.Descriptor.Spec.DecodeMemory(best.Descriptor.InputSizes.Max());
                     var charge = lease.Keep(best.Payload.Length);
                     queued = true;
                     lock (resultsLock) results[b.Id] = (best, rawHash, decodeMem, charge);
@@ -318,7 +324,7 @@ public static class ArchiveBuilder
         // anything. A fresh archive must be perfect: any warning fails the build.
         Report("Checking archive");
         double decodeSec;
-        long maxMem;
+        long maxMem, outLen;
         using (var check = OsaReader.Open(writer.TempPath, new OsaOpenOptions
                {
                    Password = () => o.Password, KeyCache = keyCache, KdfMemoryLimit = o.MemoryBudget, Cancellation = ct,
@@ -332,9 +338,10 @@ public static class ArchiveBuilder
                 throw new InvalidOperationException($"The written archive did not check out: {problem} The archive was not written.");
             decodeSec = check.EstimatedDecodeSeconds;
             maxMem = check.MaxBlockDecodeMemory;
+            outLen = check.FileLength;
         }
+        // Not read again by path: another program may move the archive as soon as it appears.
         writer.Commit(o.Overwrite);
-        long outLen = new FileInfo(o.OutputPath).Length;
         Report("Done");
         return new BuildResult(o.OutputPath, plan.TotalInput, outLen, plan.Files.Count, plan.Blocks.Count, sw.Elapsed, warnings, planLog, decodeSec, maxMem);
     }

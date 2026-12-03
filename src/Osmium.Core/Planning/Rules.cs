@@ -9,13 +9,20 @@ using Osmium.Core.Serialization;
 
 namespace Osmium.Core.Planning;
 
-/// <summary>gitignore-style globs over archive-relative paths ("/" separated, case-insensitive).</summary>
+/// <summary>
+/// gitignore-style globs over archive-relative paths ("/" separated, case-insensitive). An archive path starts with the
+/// name of the folder or file the user chose; a glob is matched against the whole path and against the path below that
+/// first name, so "build/**" excludes the build folder of a chosen project folder, and a leading "/" anchors a glob at
+/// the chosen folder ("/.env" is that folder's .env only). A glob without "/" matches a name at any depth. "*" and "?"
+/// stay within one name; "**" crosses folders and any character.
+/// </summary>
 public static class Glob
 {
     public static Regex ToRegex(string glob)
     {
-        var sb = new StringBuilder("^");
+        var sb = new StringBuilder(@"\A");
         bool anchored = glob.Contains('/');
+        if (glob.StartsWith('/')) glob = glob[1..];
         if (!anchored) sb.Append("(?:.*/)?");
         for (int i = 0; i < glob.Length; i++)
         {
@@ -33,9 +40,21 @@ public static class Glob
             else if (c == '?') sb.Append("[^/]");
             else sb.Append(Regex.Escape(c.ToString()));
         }
-        sb.Append('$');
-        return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+        sb.Append(@"\z");
+        return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.NonBacktracking);
     }
+
+    /// <summary>Whether <paramref name="glob"/> (from <see cref="ToRegex"/>) matches the archive path
+    /// <paramref name="relPath"/> or the part of it below its first name.</summary>
+    public static bool IsMatch(Regex glob, string relPath)
+    {
+        if (glob.IsMatch(relPath)) return true;
+        int slash = relPath.IndexOf('/');
+        return slash >= 0 && glob.IsMatch(relPath.AsSpan(slash + 1));
+    }
+
+    /// <summary>A path as a user may write it ("data\a.pak", "/data/a.pak") in the form of an archive path.</summary>
+    public static string Normalize(string path) => path.Replace('\\', '/').TrimStart('/');
 }
 
 public sealed class RuleMatch
@@ -90,15 +109,23 @@ public sealed class Rule
 
     public bool NeedsAnalysis => Match.Kinds is { Length: > 0 };
 
+    /// <summary>A rule's path names the whole archive path, or the path below the chosen folder.</summary>
+    private static bool PathMatches(string path, string relPath)
+    {
+        if (string.Equals(path, relPath, StringComparison.OrdinalIgnoreCase)) return true;
+        int slash = relPath.IndexOf('/');
+        return slash >= 0 && relPath.AsSpan(slash + 1).Equals(path, StringComparison.OrdinalIgnoreCase);
+    }
+
     public bool Matches(string relPath, long size, FileAnalysis? a)
     {
         if (!Enabled) return false;
         var m = Match;
-        if (m.Path is not null && !string.Equals(m.Path, relPath, StringComparison.OrdinalIgnoreCase)) return false;
+        if (m.Path is not null && !PathMatches(Glob.Normalize(m.Path), relPath)) return false;
         if (m.Globs is { Length: > 0 })
         {
             _globs ??= m.Globs.Select(Glob.ToRegex).ToArray();
-            if (!_globs.Any(g => g.IsMatch(relPath))) return false;
+            if (!_globs.Any(g => Glob.IsMatch(g, relPath))) return false;
         }
         if (m.Regex is not null)
         {
@@ -132,9 +159,19 @@ public sealed class EffectiveRules
     public HashSet<string> ForbidFilters { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, long> Params { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Provenance { get; } = [];
+    /// <summary>For each of <see cref="Params"/>, the rank of the rule that set it; and the rank of the rule that set
+    /// <see cref="Pipeline"/> (-1 when none did), so that <see cref="Forced"/> lets a higher rule's pipeline keep the
+    /// values it writes out.</summary>
+    internal Dictionary<string, int> ParamRank { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal int PipelineRank { get; set; } = -1;
     public bool Any => Pipeline is not null || Exclude || Solid != "auto" || ForbidCodecs.Count > 0 || ForbidFilters.Count > 0 || Params.Count > 0;
 
     public string Key => $"{Pipeline}|{Solid}|{string.Join(',', ForbidCodecs.Order())}|{string.Join(',', ForbidFilters.Order())}|{string.Join(',', Params.OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value))}";
+
+    /// <summary>Whether a rule sets <paramref name="method"/>'s parameter <paramref name="name"/> (by its own name or its
+    /// family's), which the parameter search then leaves as it is.</summary>
+    public bool Fixes(string method, string name) =>
+        Params.ContainsKey(method + "." + name) || Params.ContainsKey(MethodFamily.Of(method) + "." + name);
 
     /// <summary>False when a stage is forbidden by its own name or its family's (forbidding x86 also forbids x86v2).</summary>
     public bool Allows(PipelineSpec spec) =>
@@ -146,7 +183,13 @@ public sealed class EffectiveRules
 
     /// <summary>Applies "codec.param" overrides to a spec (unknown names are ignored). A family name also reaches its
     /// newer members ("cm.limit" sets cm2's limit); the method's own name wins over its family's.</summary>
-    public PipelineSpec Apply(PipelineSpec spec)
+    public PipelineSpec Apply(PipelineSpec spec) => Apply(spec, keepBelow: -1);
+
+    /// <summary>The forced <see cref="Pipeline"/> with the rules' parameters: those of rules ranked above the one that
+    /// set the pipeline apply to it; those ranked below apply only to parameters its text leaves out.</summary>
+    public PipelineSpec Forced() => Apply(Pipeline!, PipelineRank);
+
+    private PipelineSpec Apply(PipelineSpec spec, int keepBelow)
     {
         if (Params.Count == 0) return spec;
         var stages = spec.Stages.Select(s =>
@@ -161,6 +204,7 @@ public sealed class EffectiveRules
                     if (dot <= 0) continue;
                     if (!kv.Key[..dot].Equals(prefix, StringComparison.OrdinalIgnoreCase)) continue;
                     string name = kv.Key[(dot + 1)..].ToLowerInvariant();
+                    if (keepBelow >= 0 && ParamRank.GetValueOrDefault(kv.Key) < keepBelow && s.Params.Contains(name)) continue;
                     if (s.Method.Params.Any(d => d.Name == name)) p = p.With(name, kv.Value);
                 }
             return new StageSpec(s.Method, p);
@@ -249,20 +293,45 @@ public sealed class RuleSet
         foreach (var r in Rules)
         {
             if (!ids.Add(r.Id)) problems.Add($"{r.Id}: duplicate rule id");
-            try { if (r.Actions.Pipeline is { } p) PipelineSpec.Parse(p, registry); }
-            catch (Exception e) { problems.Add($"{r.Id}: pipeline: {e.Message}"); }
-            try { if (r.Match.Regex is { } rx) _ = new Regex(rx, RegexOptions.NonBacktracking); }
-            catch (Exception e) { problems.Add($"{r.Id}: regex: {e.Message}"); }
-            try { foreach (var g in r.Match.Globs ?? []) Glob.ToRegex(g); }
-            catch (Exception e) { problems.Add($"{r.Id}: glob: {e.Message}"); }
-            foreach (var kv in r.Actions.Params ?? [])
-            {
-                try { ParamValues.ParseNumber(kv.Value); }
-                catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
-                if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
-            }
+            problems.AddRange(Errors(r, registry));
             if (r.Match is { Path: null, Globs: null or [], Regex: null, Extensions: null or [], MinSize: null, MaxSize: null, Kinds: null or [] })
                 problems.Add($"{r.Id}: matches every file");
+        }
+        return problems;
+    }
+
+    /// <summary>
+    /// These rules without the ones that would fail when a file is matched or planned (a pipeline, regex, glob or
+    /// parameter that does not parse), each named in <paramref name="leftOut"/> with why: rules loaded for a job are
+    /// checked once, so one bad rule is reported instead of failing every job.
+    /// </summary>
+    public RuleSet WithoutInvalid(MethodRegistry registry, out List<string> leftOut)
+    {
+        leftOut = [];
+        var kept = new RuleSet { Version = Version };
+        foreach (var r in Rules)
+        {
+            var errors = Errors(r, registry);
+            if (errors.Count == 0) kept.Rules.Add(r);
+            else leftOut.Add(string.Join("; ", errors) + " (rule left out)");
+        }
+        return kept;
+    }
+
+    private static List<string> Errors(Rule r, MethodRegistry registry)
+    {
+        var problems = new List<string>();
+        try { if (r.Actions.Pipeline is { } p) PipelineSpec.Parse(p, registry); }
+        catch (Exception e) { problems.Add($"{r.Id}: pipeline: {e.Message}"); }
+        try { if (r.Match.Regex is { } rx) _ = new Regex(rx, RegexOptions.NonBacktracking); }
+        catch (Exception e) { problems.Add($"{r.Id}: regex: {e.Message}"); }
+        try { foreach (var g in r.Match.Globs ?? []) Glob.ToRegex(g); }
+        catch (Exception e) { problems.Add($"{r.Id}: glob: {e.Message}"); }
+        foreach (var kv in r.Actions.Params ?? [])
+        {
+            try { ParamValues.ParseNumber(kv.Value); }
+            catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
+            if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
         }
         return problems;
     }
@@ -272,16 +341,22 @@ public sealed class RuleSet
         var eff = new EffectiveRules();
         var matching = Rules.Where(r => r.Matches(relPath, size, analysis))
             .OrderBy(r => r.Layer).ThenBy(r => r.Priority).ThenBy(r => r.Order).ToList();
-        foreach (var r in matching)
+        for (int rank = 0; rank < matching.Count; rank++)
         {
+            var r = matching[rank];
             var a = r.Actions;
             if (a.Exclude == true) { eff.Exclude = true; eff.Provenance.Add($"exclude ← {r.Id}"); }
-            if (a.Store == true) { eff.Pipeline = PipelineSpec.Of(registry.Get("store")); eff.Provenance.Add($"store ← {r.Id}"); }
-            if (a.Pipeline is not null) { eff.Pipeline = PipelineSpec.Parse(a.Pipeline, registry); eff.Provenance.Add($"pipeline ← {r.Id}"); }
+            if (a.Store == true) { eff.Pipeline = PipelineSpec.Of(registry.Get("store")); eff.PipelineRank = rank; eff.Provenance.Add($"store ← {r.Id}"); }
+            if (a.Pipeline is not null) { eff.Pipeline = PipelineSpec.Parse(a.Pipeline, registry); eff.PipelineRank = rank; eff.Provenance.Add($"pipeline ← {r.Id}"); }
             if (a.Solid is not null) { eff.Solid = a.Solid; eff.Provenance.Add($"solid={a.Solid} ← {r.Id}"); }
             foreach (var c in a.ForbidCodecs ?? []) eff.ForbidCodecs.Add(c);
             foreach (var f in a.ForbidFilters ?? []) eff.ForbidFilters.Add(f);
-            foreach (var kv in a.Params ?? []) { eff.Params[kv.Key] = ParamValues.ParseNumber(kv.Value); eff.Provenance.Add($"{kv.Key}={kv.Value} ← {r.Id}"); }
+            foreach (var kv in a.Params ?? [])
+            {
+                eff.Params[kv.Key] = ParamValues.ParseNumber(kv.Value);
+                eff.ParamRank[kv.Key] = rank;
+                eff.Provenance.Add($"{kv.Key}={kv.Value} ← {r.Id}");
+            }
         }
         if (eff.Pipeline is not null && !eff.Allows(eff.Pipeline))
         {

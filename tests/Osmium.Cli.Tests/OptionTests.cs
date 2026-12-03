@@ -36,6 +36,23 @@ public sealed class OptionTests : IDisposable
         Assert.False(File.Exists(P("out.osa")));
     }
 
+    [Fact]
+    public async Task ARuleThatCannotWorkIsReportedOnceAndLeftOut()
+    {
+        File.WriteAllText(P("rules.json"), """
+            { "rules": [
+              { "id": "broken", "match": { "globs": ["*.txt"] }, "actions": { "pipeline": "nosuchcodec" } },
+              { "id": "fine", "match": { "globs": ["*.txt"] }, "actions": { "store": true } } ] }
+            """);
+
+        var r = await CliRunner.RunAsync(["a", P("out.osa"), P("in"), "--profile", "fast", "--rules", P("rules.json")]);
+
+        Assert.Equal(0, r.ExitCode);
+        Assert.Contains("rules: broken: pipeline:", r.Error);
+        Assert.Contains("(rule left out)", r.Error);
+        Assert.True(File.Exists(P("out.osa")));
+    }
+
     [Theory]
     [InlineData("x", "--overwrit", "--ov…")]
     [InlineData("t", "--overwrite", "--ov…")]

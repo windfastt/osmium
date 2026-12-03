@@ -1,3 +1,5 @@
+using Osmium.Core.IO;
+
 namespace Osmium.Core.Planning;
 
 public sealed record SourceFile(string FullPath, string RelPath, long Size, DateTime ModifiedUtc, DateTime CreatedUtc, FileAttributes Attributes)
@@ -61,30 +63,45 @@ public static class Scanner
         dirs.Sort((a, b) => string.CompareOrdinal(a.RelPath, b.RelPath));
         return new ScanResult(files, dirs, skipped);
 
-        void Walk(DirectoryInfo dir, string rel)
+        // Depth first in listing order, as a recursive walk would go, but with a stack of its own: a tree thousands of
+        // folders deep cannot overflow the thread's stack.
+        void Walk(DirectoryInfo top, string topRel)
         {
-            ct.ThrowIfCancellationRequested();
-            IEnumerable<FileSystemInfo> children;
-            try { children = dir.EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 }).ToList(); }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { skipped.Add($"{dir.FullName}: {e.Message}"); return; }
-            foreach (var c in children)
+            var stack = new Stack<(IEnumerator<FileSystemInfo> Children, string Rel)>();
+            Enter(top, topRel);
+            while (stack.Count > 0)
             {
+                var (children, rel) = stack.Peek();
+                if (!children.MoveNext()) { stack.Pop(); continue; }
+                var c = children.Current;
                 string childRel = rel + "/" + c.Name;
+                if (HasUnpairedSurrogate(c.Name)) { skipped.Add($"{c.FullName}: its name is not valid Unicode, left out"); continue; }
                 if (c is DirectoryInfo d)
                 {
-                    if ((d.Attributes & FileAttributes.ReparsePoint) != 0) { skipped.Add($"{d.FullName}: junction/symlink not followed"); continue; }
+                    if (FileStat.IsLink(d.FullName, d.Attributes)) { skipped.Add($"{d.FullName}: junction/symlink not followed"); continue; }
                     if (!AcceptAttrs(d.Attributes, childRel, d.FullName)) continue;
                     dirs.Add(new SourceDir(d.FullName, childRel, d.LastWriteTimeUtc, d.CreationTimeUtc, d.Attributes));
-                    Walk(d, childRel);
+                    Enter(d, childRel);
                 }
                 else if (c is FileInfo f && Accept(f, childRel, out var id)) files.Add(ToSource(f, childRel, id));
+            }
+
+            void Enter(DirectoryInfo dir, string rel)
+            {
+                ct.ThrowIfCancellationRequested();
+                try
+                {
+                    var list = dir.EnumerateFileSystemInfos("*", new EnumerationOptions { IgnoreInaccessible = false, AttributesToSkip = 0 }).ToList();
+                    stack.Push((list.GetEnumerator(), rel));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { skipped.Add($"{dir.FullName}: {e.Message}"); }
             }
         }
 
         bool Accept(FileInfo f, string rel, out UInt128? id)
         {
             id = null;
-            if ((f.Attributes & FileAttributes.ReparsePoint) != 0) { skipped.Add($"{f.FullName}: symbolic link skipped"); return false; }
+            if (FileStat.IsLink(f.FullName, f.Attributes)) { skipped.Add($"{f.FullName}: symbolic link skipped"); return false; }
             if (!AcceptAttrs(f.Attributes, rel, f.FullName)) return false;
             // A pipe could keep a read waiting for ever, and a device could feed it without end.
             (string? notRegular, id) = SourceIdentity.Look(f.FullName);
@@ -103,11 +120,29 @@ public static class Scanner
                 return false;
             }
             foreach (var rx in excludes)
-                if (rx.IsMatch(rel) || rx.IsMatch(Path.GetFileName(rel))) return false;
+                if (Glob.IsMatch(rx, rel)) return false;
             return true;
         }
     }
 
-    private static SourceFile ToSource(FileInfo f, string rel, UInt128? id) =>
-        new(f.FullName, rel, f.Length, f.LastWriteTimeUtc, f.CreationTimeUtc, f.Attributes) { FileId = id };
+    private static SourceFile ToSource(FileInfo f, string rel, UInt128? id)
+    {
+        // On Windows a folder listing keeps each hard link's own copy of the size and times, which goes stale when the
+        // file is changed through another link; every later read compares with what the scan took, so take them from
+        // the file itself.
+        if (OperatingSystem.IsWindows()) f.Refresh();
+        return new(f.FullName, rel, f.Length, f.LastWriteTimeUtc, f.CreationTimeUtc, f.Attributes) { FileId = id };
+    }
+
+    /// <summary>Whether <paramref name="name"/> holds half of a surrogate pair alone: such a name cannot be written as
+    /// UTF-8 and would come back as another name.</summary>
+    internal static bool HasUnpairedSurrogate(string name)
+    {
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (char.IsHighSurrogate(name[i]) && i + 1 < name.Length && char.IsLowSurrogate(name[i + 1])) i++;
+            else if (char.IsSurrogate(name[i])) return true;
+        }
+        return false;
+    }
 }

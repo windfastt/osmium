@@ -65,7 +65,9 @@ public static class Candidates
 
             case CompatClass.Image when rep?.Image is { } im:
             {
-                string f(int green) => $"image(offset={im.PixelOffset},width={im.Width},rows={im.Height},bpp={im.BytesPerPixel},rowbytes={im.RowBytes},green={green})";
+                // Subtracting green needs three colour bytes per pixel; below that both settings are the same filter.
+                bool colour = im.BytesPerPixel >= 3;
+                string f(int green) => $"image(offset={im.PixelOffset},width={im.Width},rows={im.Height},bpp={im.BytesPerPixel},rowbytes={im.RowBytes},green={(colour ? green : 0)})";
                 list.AddRange([$"{f(1)}+{cm("Binary", im.RowBytes)}", $"{f(1)}+{cm("Binary")}", $"{f(0)}+{cm("Binary")}",
                     $"{f(1)}+{lz(0, 0, 0)}", $"{f(0)}+{lz(0, 0, 0)}", $"delta(stride={im.BytesPerPixel})+{lz(0, 0, 0)}",
                     cm("Binary", im.RowBytes), lz(0, 0, 0)]);

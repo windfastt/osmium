@@ -119,7 +119,25 @@ public sealed class ArchivePlan
     public List<string> Warnings { get; } = [];
     public long TotalInput => Files.Sum(f => f.Src.Size);
     public long StoredInput => Units.Sum(u => u.Length);
-    public bool UsesExperimental => Profile.Experimental || Groups.Any(g => g.Spec?.Experimental == true);
+    private ILookup<int, PlanBlock>? _blocksByGroup;
+    private int _blocksIndexed = -1;
+
+    /// <summary>The blocks of group <paramref name="group"/>, in order, from an index built once the blocks are laid out
+    /// (rebuilt if blocks were added since).</summary>
+    internal IReadOnlyList<PlanBlock> BlocksOf(int group)
+    {
+        lock (Blocks)
+        {
+            if (_blocksByGroup is null || _blocksIndexed != Blocks.Count)
+            {
+                _blocksByGroup = Blocks.ToLookup(b => b.Group);
+                _blocksIndexed = Blocks.Count;
+            }
+            return [.. _blocksByGroup[group]];
+        }
+    }
+
+    public bool UsesExperimental => Profile.Experimental || Groups.Any(g => g.Spec?.Experimental == true || g.Alternates.Any(a => a.Experimental));
 }
 
 /// <summary>Builds an <see cref="ArchivePlan"/>: analysis → rules → dedup → groups → layout → pipeline choice.</summary>
@@ -127,6 +145,9 @@ public sealed class Planner(PlanOptions o)
 {
     private readonly MethodRegistry _reg = o.Registry;
     private void Log(string s) => o.Log?.Invoke(s);
+
+    /// <summary>How many groups are planned at once: enough to keep every thread busy while others wait for trials.</summary>
+    internal static int GroupsAtOnce(int threads) => Math.Max(4, 4 * Math.Max(1, threads));
 
     public async Task<ArchivePlan> BuildAsync(ScanResult scan, CancellationToken ct)
     {
@@ -190,11 +211,14 @@ public sealed class Planner(PlanOptions o)
         var trials = o.Trials ?? new LocalTrialRunner(o.Threads, gate);
         int done = 0;
         ct.ThrowIfCancellationRequested();
-        await Task.WhenAll(plan.Groups.OrderByDescending(g => g.Size).Select(async g =>
+        //    At most a few groups per thread are planned at once: each holds its samples until its trials have run, so
+        //    with many small groups (thousands of songs, each its own group) starting them all would hold every sample.
+        await Parallel.ForEachAsync(plan.Groups.OrderByDescending(g => g.Size).ThenBy(g => g.Id),
+            new ParallelOptions { MaxDegreeOfParallelism = GroupsAtOnce(o.Threads), CancellationToken = ct }, async (g, token) =>
         {
             await ChooseAsync(plan, g, trials, ct).ConfigureAwait(false);
             o.Progress?.Invoke("Planning", (double)Interlocked.Increment(ref done) / plan.Groups.Count);
-        })).ConfigureAwait(false);
+        }).ConfigureAwait(false);
         return plan;
     }
 
@@ -205,25 +229,38 @@ public sealed class Planner(PlanOptions o)
         var files = plan.Files;
         if (mode == DedupMode.Chunks)
         {
-            var seen = new Dictionary<(string, int), int>();
+            // A file that cannot be chunked is left out, with a warning, as analysis leaves out a file it cannot read:
+            // it would have no stored bytes and no hash.
+            var chunked = new List<(PlanFile File, List<ChunkInfo> Chunks)>();
             for (int i = 0; i < files.Count; i++)
             {
                 var f = files[i];
-                if (f.Src.Size == 0) continue;
-                List<ChunkInfo> chunks;
-                try
+                List<ChunkInfo> fileChunks = [];
+                if (f.Src.Size > 0)
                 {
-                    (chunks, var h) = DedupScanner.Chunk(f.Src, ct);
-                    f.Hash = h;
+                    try
+                    {
+                        (fileChunks, var h) = DedupScanner.Chunk(f.Src, ct);
+                        f.Hash = h;
+                    }
+                    catch (Exception e) when (e is (IOException or UnauthorizedAccessException) and not SourceChangedException)
+                    {
+                        plan.Warnings.Add($"{f.Src.RelPath}: cannot read ({e.Message}), left out");
+                        continue;
+                    }
                 }
-                catch (Exception e) when (e is (IOException or UnauthorizedAccessException) and not SourceChangedException)
+                chunked.Add((f, fileChunks));
+                o.Progress?.Invoke("Deduplicating", (double)(i + 1) / files.Count);
+            }
+            files.Clear();
+            files.AddRange(chunked.Select(c => c.File));
+            var seen = new Dictionary<(string, int, string), int>();
+            for (int i = 0; i < files.Count; i++)
+            {
+                var f = files[i];
+                foreach (var c in chunked[i].Chunks)
                 {
-                    plan.Warnings.Add($"{f.Src.RelPath}: cannot read ({e.Message})");
-                    continue;
-                }
-                foreach (var c in chunks)
-                {
-                    var key = (Convert.ToHexString(c.Sha), c.Length);
+                    var key = (Convert.ToHexString(c.Sha), c.Length, RuleDomain(f, i));
                     if (!seen.TryGetValue(key, out int unit))
                     {
                         unit = plan.Units.Count;
@@ -232,7 +269,6 @@ public sealed class Planner(PlanOptions o)
                     }
                     f.Units.Add(unit);
                 }
-                o.Progress?.Invoke("Deduplicating", (double)(i + 1) / files.Count);
             }
             long saved = plan.TotalInput - plan.StoredInput;
             if (saved > 0) Log($"chunk dedup removed {saved:N0} duplicate bytes");
@@ -243,7 +279,8 @@ public sealed class Planner(PlanOptions o)
         Array.Fill(duplicateOf, -1);
         if (mode == DedupMode.Files)
         {
-            foreach (var bySize in Enumerable.Range(0, files.Count).Where(i => files[i].Src.Size > 0).GroupBy(i => files[i].Src.Size).Where(g => g.Count() > 1))
+            foreach (var bySize in Enumerable.Range(0, files.Count).Where(i => files[i].Src.Size > 0)
+                .GroupBy(i => (files[i].Src.Size, RuleDomain(files[i], i))).Where(g => g.Count() > 1))
             {
                 var bySha = new Dictionary<string, int>();
                 foreach (int i in bySize)
@@ -270,6 +307,11 @@ public sealed class Planner(PlanOptions o)
         int dups = files.Count(f => f.DuplicateOf >= 0);
         if (dups > 0) Log($"whole-file dedup: {dups} duplicate file(s) stored once");
     }
+
+    /// <summary>Files share stored bytes only when the same rules decide how those bytes are stored: the same
+    /// pipeline, forbid lists, parameters and solid setting; a file in its own block shares with none.</summary>
+    private static string RuleDomain(PlanFile f, int index) =>
+        f.Rules.Solid == "own" ? $"{f.Rules.Key}|own:{index}" : f.Rules.Key;
 
     // ------------------------------------------------------------------ grouping
 
@@ -427,22 +469,36 @@ public sealed class Planner(PlanOptions o)
     private async Task ChooseAsync(ArchivePlan plan, PlanGroup g, ITrialRunner trials, CancellationToken ct)
     {
         var p = o.Profile;
-        long biggestBlock = plan.Blocks.Where(b => b.Group == g.Id).Select(b => b.RawSize).DefaultIfEmpty(0).Max();
+        long biggestBlock = plan.BlocksOf(g.Id).Select(b => b.RawSize).DefaultIfEmpty(0).Max();
         g.Explain.Add($"group {g.Id}: {g.Class}, {g.Units.Count} unit(s), {g.Size:N0} bytes{(g.Rep is null ? "" : ", e.g. " + g.Rep.Format)}");
         foreach (var pr in g.Rules.Provenance.Distinct()) g.Explain.Add("  rule: " + pr);
         if (g.Ordering is not null) g.Explain.Add("  " + g.Ordering);
 
         if (g.Forced)
         {
-            g.Spec = g.Rules.Apply(g.Rules.Pipeline!);
-            g.Explain.Add($"  forced pipeline: {g.Spec}");
-            return;
+            // A forced pipeline is held to the same limits as any candidate, except the profile's choice of codecs.
+            var forced = g.Rules.Forced();
+            string? why = !g.Rules.Allows(forced) ? "a rule forbids it"
+                : forced.Experimental && !o.AllowExperimental ? "it is experimental"
+                : forced.EncodeMemory(biggestBlock) > o.MemoryBudget || forced.DecodeMemory(biggestBlock) > o.MemoryBudget
+                    ? "it needs more memory than the budget" : null;
+            if (why is null)
+            {
+                g.Spec = forced;
+                g.Explain.Add($"  forced pipeline: {g.Spec}");
+                return;
+            }
+            g.Explain.Add($"  forced pipeline {forced} not used: {why}");
         }
 
         var all = Candidates.For(g.Class, g.Rep, p, _reg).Select(g.Rules.Apply).Distinct().ToList();
         var allowed = all.Where(s => Allowed(g, s, biggestBlock)).ToList();
         foreach (var s in all.Except(allowed)) g.Explain.Add($"  pruned {s} (rules, memory or profile)");
-        if (allowed.Count == 0) allowed.Add(PipelineSpec.Parse("zstd(level=19)", _reg));
+        if (allowed.Count == 0)
+        {
+            g.Explain.Add("  nothing allowed: stored");
+            allowed.Add(PipelineSpec.Parse("store", _reg));
+        }
 
         if (p.Rungs.Length == 0 || g.Size < 4096)
         {
@@ -610,8 +666,9 @@ public sealed class Planner(PlanOptions o)
         return best;
     }
 
-    /// <summary>±1 step on every tunable parameter dimension, plus removing each filter / adding a natural one.</summary>
-    private IEnumerable<PipelineSpec> Neighbours(PlanGroup g, PipelineSpec spec)
+    /// <summary>±1 step on every tunable parameter dimension, plus removing each filter / adding a natural one.
+    /// A parameter a rule sets is left as the rule set it, and an added filter takes the rules' parameters.</summary>
+    internal IEnumerable<PipelineSpec> Neighbours(PlanGroup g, PipelineSpec spec)
     {
         for (int i = 0; i < spec.Stages.Count; i++)
         {
@@ -619,7 +676,9 @@ public sealed class Planner(PlanOptions o)
             foreach (var d in st.Method.Params)
             {
                 var dim = d.Dimension;
-                if (dim.Count < 2) continue;
+                if (dim.Count < 2 || g.Rules.Fixes(st.Method.Name, d.Name)) continue;
+                // Subtracting green needs three colour bytes per pixel: below that, both values are the same filter.
+                if (st.Method.Name == "image" && d.Name == "green" && st.Params.Get("bpp", 3) < 3) continue;
                 long cur = st.Params.Get(d.Name, d.Default);
                 int idx = 0;
                 for (int k = 1; k < dim.Count; k++) if (Math.Abs(dim[k] - cur) < Math.Abs(dim[idx] - cur)) idx = k;
@@ -647,7 +706,7 @@ public sealed class Planner(PlanOptions o)
         };
         if (natural is not null && filters.Count < 3 && !Candidates.HasNaturalFilter(spec, natural))
         {
-            var add = PipelineSpec.Parse(natural + "+store", _reg).Stages[0];
+            var add = g.Rules.Apply(PipelineSpec.Parse(natural + "+store", _reg)).Stages[0];
             yield return spec.WithFilters(filters.Prepend(add));
         }
     }
@@ -661,7 +720,7 @@ public sealed class Planner(PlanOptions o)
     /// </summary>
     internal static byte[] BuildSample(ArchivePlan plan, PlanGroup g, long rung)
     {
-        var blocks = plan.Blocks.Where(b => b.Group == g.Id).ToList();
+        var blocks = plan.BlocksOf(g.Id);
         long total = blocks.Sum(b => b.RawSize);
         if (total <= rung || g.Class is CompatClass.Audio or CompatClass.Image)
         {

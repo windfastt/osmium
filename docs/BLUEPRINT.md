@@ -249,8 +249,10 @@ record RuleActions(PipelineSpec? Pipeline, bool? Store, bool? Exclude, string[]?
                    string? Solid /* auto | own | group:<name> */, bool? SkipDedup,
                    Dictionary<string,string>? Params /* "lzma.dict": "256MiB" */, string? Profile);
 ```
-- Match fields are AND-ed, array items OR-ed. Globs are relative to the job root with `/` separators and `**`;
-  case-insensitive on Windows. Regex uses `RegexOptions.NonBacktracking` with a timeout.
+- Match fields are AND-ed, array items OR-ed. Globs and paths use `/` separators (a `\` in a path is read as `/`) and
+  match the archive path or the path below the chosen folder, so `build/**` is the build folder of a chosen project;
+  a leading `/` anchors at the chosen folder, a glob without `/` matches a name at any depth, `*` stays within a name
+  and `**` crosses folders. Case-insensitive. Regex uses `RegexOptions.NonBacktracking` with a timeout.
 - **Precedence per action property**: highest `(Layer, Priority, Order)` wins (specificity was dropped after the
   critic review — simpler to explain). Layers: built-in < global (`%APPDATA%\Osmium\rules.json`, plus the codec/filter
   switches from Settings) < job (per-file patches from the Compress page).

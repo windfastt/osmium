@@ -84,7 +84,7 @@ internal static partial class Cli
     private static Func<ArchiveItem, bool>? Include(Args a)
     {
         if (IncludePatterns(a) is not { } rx) return null;
-        return i => rx.Any(x => x.IsMatch(i.Path));
+        return i => rx.Any(x => Glob.IsMatch(x, i.Path));
     }
 
     /// <summary>The progress line. A selection whose files are all empty has a known total of 0 bytes: it shows its

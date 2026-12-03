@@ -62,6 +62,49 @@ internal static partial class FileStat
         _ => "a special file",
     };
 
+    /// <summary>
+    /// Whether the file or folder at <paramref name="path"/>, with <paramref name="attributes"/> as listed, is a link the
+    /// scan must not follow: on Windows a reparse point whose tag is a name surrogate (a symbolic link, junction or
+    /// mount point; fails closed when the tag cannot be read), not a cloud placeholder or another reparse point that
+    /// holds the file's own data; elsewhere any symbolic link.
+    /// </summary>
+    public static bool IsLink(string path, FileAttributes attributes) =>
+        (attributes & FileAttributes.ReparsePoint) != 0 && (!OperatingSystem.IsWindows() || IsNameSurrogate(path));
+
+    private const uint NameSurrogateBit = 0x20000000;
+
+    /// <summary>Windows: the reparse tag of <paramref name="path"/> marks a name surrogate (fails closed: true when the
+    /// tag cannot be read).</summary>
+    public static bool IsNameSurrogate(string path)
+    {
+        // The long-path form, so that a file or folder deep in a long path is checked rather than refused.
+        string longPath = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path
+            : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..]
+            : @"\\?\" + path;
+        var handle = FindFirstFileW(longPath, out var data);
+        if (handle == new IntPtr(-1)) return true;
+        FindClose(handle);
+        return (data.dwFileAttributes & (uint)FileAttributes.ReparsePoint) != 0 && (data.dwReserved0 & NameSurrogateBit) != 0;
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct Win32FindData
+    {
+        public uint dwFileAttributes;
+        public uint ftCreationLow, ftCreationHigh, ftLastAccessLow, ftLastAccessHigh, ftLastWriteLow, ftLastWriteHigh;
+        public uint nFileSizeHigh, nFileSizeLow;
+        public uint dwReserved0; // the reparse tag when FILE_ATTRIBUTE_REPARSE_POINT is set
+        public uint dwReserved1;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string cFileName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern IntPtr FindFirstFileW(string fileName, out Win32FindData data);
+
+    [DllImport("kernel32.dll")]
+    private static extern bool FindClose(IntPtr handle);
+
     /// <summary>Whether <paramref name="mode"/> is a symbolic link's.</summary>
     public static bool IsLink(uint mode) => (mode & TypeMask) == 0xA000;
 
