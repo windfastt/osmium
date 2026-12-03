@@ -512,7 +512,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         _sizeColumn ??= new OsmiumListColumn<ArchiveRow>("Size", r => r.Size is { } s ? Amounts.Size(s) : "", By(RowSort.Size), ColumnClass.Number, 88);
         _packedColumn ??= new OsmiumListColumn<ArchiveRow>("Packed", r => r.PackedSize is { } s ? Amounts.Size(s) : "", By(RowSort.Packed), ColumnClass.Number, 88);
         _modifiedColumn ??= new OsmiumListColumn<ArchiveRow>("Modified", r => r.ModifiedUtc is { } m ? m.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture) : "",
-            By(RowSort.Modified), ColumnClass.Text, 140);
+            By(RowSort.Modified), ColumnClass.Text, 152);
         _typeColumn ??= new OsmiumListColumn<ArchiveRow>("Type", TypeOf, By(RowSort.Type), ColumnClass.Text, 104);
         _methodColumn ??= new OsmiumListColumn<ArchiveRow>("Method", r => r.Method is { } m ? DisplayText.Escape(m) : "", By(RowSort.Method), ColumnClass.Text, 128);
         _folderColumn ??= new OsmiumListColumn<ArchiveRow>("Folder", r => r.Parent.IsUnsafe ? ArchiveTree.UnsafeFolderName : DisplayText.Escape(r.Parent.Path),
