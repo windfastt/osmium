@@ -290,13 +290,18 @@ record RuleActions(PipelineSpec? Pipeline, bool? Store, bool? Exclude, string[]?
 
 ### 11.2 Secure channel
 - TCP port **46510**, UDP discovery **46511**.
-- Handshake: `Hello(nonceC, ephemeral P-256 pub, clusterTag)` → `Challenge(nonceS, ephemeral pub)` →
-  `Auth = HMAC(K_auth, "c-auth" ‖ transcriptHash)` → `AuthOk = HMAC(K_auth, "s-auth" ‖ transcriptHash)`.
-  The client proves knowledge first; comparisons use fixed-time equality.
+- Handshake (cluster protocol 2): `Hello(version, fingerprint, nonceC, ephemeral P-256 pub, clusterTag)` →
+  `Challenge(version, fingerprint, nonceS, ephemeral pub, clusterTag)`, each read exactly (nothing may follow; the key
+  must be an uncompressed P-256 key). `transcriptHash = SHA-256("osmium/cluster/v2/transcript" ‖ len ‖ Hello ‖ len ‖
+  Challenge)`; `PRK = HKDF-Extract(salt = transcriptHash, K_master ‖ ECDH secret)` gives the session keys and two
+  confirmation keys: `Auth = HMAC(K_c, "c-auth" ‖ transcriptHash)` → `AuthOk = HMAC(K_s, "s-auth" ‖ transcriptHash)`.
+  The client proves knowledge first; comparisons use fixed-time equality. Names, slots and memory follow encrypted
+  (`Caps`), clamped to 4096 slots and 16 TiB. A peer of another protocol version is refused with a message, never
+  downgraded.
 - `K_master` = 32 random bytes shown as a pairing code (`OSM1-…`, base32 with a checksum). Passphrase-derived keys
   were removed after the critic review (an eavesdropper could brute-force them offline from the handshake).
-  `K_auth`, `K_disc`, `clusterTag` are HKDF/HMAC derivations of it.
-- Session keys: `HKDF(K_master ‖ ECDH secret, salt = transcriptHash)` → separate keys and IVs per direction
+  `K_disc` and `clusterTag` are HKDF/HMAC derivations of it.
+- Session keys: from the same PRK → separate keys and IVs per direction
   (forward secrecy). Frames: `u32 len | AES-256-GCM(type ‖ body) | tag`, nonce = IV ⊕ sequence number,
   AAD = length; strict sequence check rejects replay/reorder. Max frame 1 MiB + overhead.
 

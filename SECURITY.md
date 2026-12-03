@@ -59,13 +59,16 @@ Documented behavior, not a vulnerability:
   exact sizes was on), the length of the file list (padded, so only roughly), and the archive's total size. File
   names, file sizes, times, methods, the creator and the contents are encrypted.
 - Workers see the content of the samples and blocks they compress, and anyone who has the cluster key is trusted.
-  PC names, core counts and memory sizes are sent unencrypted during the handshake. A helper sends its own to any PC
-  on the network that presents the cluster's identifier (visible in discovery broadcasts), before that PC has proven
-  it holds the key.
-- Trial results from workers are spot-checked (about 5 %, none for Deflate or Brotli); a dishonest worker can make
-  the planner choose a worse pipeline, but every block it returns is decoded and checked.
+  PC names, core counts and memory sizes are sent only after both PCs have proven they hold the key, encrypted. The
+  cluster's identifier is visible in discovery broadcasts and handshakes. PCs of an older cluster protocol are
+  refused, never served with a weaker handshake.
+- Trial results from workers are spot-checked (about 5 %, chosen at random for every batch, none for Deflate or
+  Brotli); a dishonest worker can make the planner choose a worse pipeline, but every block it returns is checked
+  against the request and decoded and compared before it is used.
 - The cluster key is stored in plain text in `settings.json`, in the user's profile or in the `data` folder of a
-  portable copy.
+  portable copy. Treat that file like the key itself: anyone who can read it can join the cluster. It is not
+  encrypted with the Windows account (DPAPI): a portable copy moves between PCs, and a program running as the same
+  user could decrypt it anyway. In memory the key bytes are zeroed once a job no longer needs them.
 - The builds are not code-signed yet, so Windows SmartScreen may warn.
 - Problems in third-party components belong with their maintainers (see
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)); please tell us if Osmium is affected.

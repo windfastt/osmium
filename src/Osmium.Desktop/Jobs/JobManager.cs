@@ -342,7 +342,7 @@ public sealed class JobManager : IDisposable
             try
             {
                 j.Phase = "Connecting to workers";
-                var key = ClusterKey.Parse(s.Cluster.ClusterKey);
+                using var key = ClusterKey.Parse(s.Cluster.ClusterKey);
                 var endpoints = new List<string>(s.Cluster.Workers);
                 if (s.Cluster.Discovery) endpoints.AddRange((await Discovery.ProbeAsync(key, TimeSpan.FromSeconds(1.5), ct)).Select(w => w.Endpoint));
                 cluster = await Cluster.ConnectAsync(endpoints, key, po.Threads, m => { lock (j.Log) j.Log.Add("cluster: " + m); }, ct);
