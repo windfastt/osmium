@@ -1084,7 +1084,7 @@ namespace Osmium.Cli
             _last = now;
             lock (this)
             {
-                if (text.Length > 110) text = text[..110];
+                text = DisplayText.Truncate(text, 110);
                 Console.Write("\r" + text.PadRight(_len));
                 _len = text.Length;
             }

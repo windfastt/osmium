@@ -158,4 +158,36 @@ public static class DisplayText
     private static bool IsDefaultIgnorable(int cp) =>
         cp is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or (>= 0x180B and <= 0x180F) or (>= 0x2060 and <= 0x206F)
             or 0x3164 or 0xFFA0 or (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF);
+
+    /// <summary>
+    /// At most <paramref name="max"/> characters, ending in "…" when cut. Never splits a surrogate pair, and never cuts
+    /// a marker that <see cref="Escape(string)"/> writes ("\u001b", "&lt;U+202E&gt;", "&lt;U+E0001&gt;"): such a pair or marker is kept whole or
+    /// left out.
+    /// </summary>
+    public static string Truncate(string s, int max)
+    {
+        if (s.Length <= max) return s;
+        if (max <= 0) return "";
+        int keep = max - 1;
+        if (keep > 0 && char.IsHighSurrogate(s[keep - 1])) keep--;
+        for (int start = Math.Max(0, keep - 9); start < keep; start++)
+            if (MarkerEnd(s, start) > keep)
+            {
+                keep = start;
+                break;
+            }
+        return s[..keep] + "…";
+    }
+
+    /// <summary>Where the marker starting at <paramref name="i"/> ends, or -1 when none starts there.</summary>
+    private static int MarkerEnd(string s, int i)
+    {
+        if (s[i] == '\\' && i + 6 <= s.Length && s[i + 1] == 'u' && IsHex(s.AsSpan(i + 2, 4))) return i + 6;
+        if (s[i] == '<' && s.AsSpan(i).StartsWith("<U+", StringComparison.Ordinal))
+            for (int digits = 4; digits <= 6 && i + 4 + digits <= s.Length; digits++)
+                if (s[i + 3 + digits] == '>' && IsHex(s.AsSpan(i + 3, digits))) return i + 4 + digits;
+        return -1;
+
+        static bool IsHex(ReadOnlySpan<char> span) => !span.ContainsAnyExcept("0123456789abcdefABCDEF");
+    }
 }

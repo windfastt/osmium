@@ -11,14 +11,9 @@ public static class TrayText
 {
     public const int TooltipMax = 127, BalloonTitleMax = 63, BalloonBodyMax = 255;
 
-    /// <summary>At most <paramref name="max"/> characters, ending in "…" when cut; never splits a surrogate pair.</summary>
-    public static string Truncate(string s, int max)
-    {
-        if (s.Length <= max) return s;
-        int keep = Math.Max(0, max - 1);
-        if (keep > 0 && char.IsHighSurrogate(s[keep - 1])) keep--;
-        return s[..keep] + "…";
-    }
+    /// <summary>At most <paramref name="max"/> characters, ending in "…" when cut; never splits a surrogate pair or an
+    /// escape marker (<see cref="DisplayText.Truncate"/>).</summary>
+    public static string Truncate(string s, int max) => DisplayText.Truncate(s, max);
 
     /// <summary>A job's name as the menu, tooltip and balloons show it: characters that change how text looks or where
     /// it goes (bidirectional controls, line breaks) are made visible.</summary>

@@ -180,4 +180,22 @@ public class DisplayTextTests
     [Fact]
     public void AJoinerBesideASymbolThatIsNotAnEmojiBecomesVisible() =>
         Assert.Equal("<<U+200D>\U0001F600", DisplayText.Escape("<\u200D\U0001F600"));
+
+    [Theory]
+    [InlineData("short", 10, "short")]
+    [InlineData("abcdefghij", 5, "abcd…")]
+    [InlineData("abc😀def", 5, "abc…")]              // the pair is kept whole or not at all
+    [InlineData("ab<U+202E>cdef", 8, "ab…")]          // a marker is kept whole or not at all
+    [InlineData("ab<U+E0001>cdef", 10, "ab…")]       // a marker for a character outside the BMP too
+    [InlineData("ab<U+10FFFF>cd", 11, "ab…")]
+    [InlineData("ab\\u001bcdef", 6, "ab…")]
+    [InlineData("ab\\u001bcdef", 9, "ab\\u001b…")]
+    [InlineData("abcdef", 0, "")]
+    [InlineData("abcdef", 1, "…")]
+    public void TruncatingNeverCutsAPairOrAMarker(string input, int max, string expected)
+    {
+        string cut = DisplayText.Truncate(input, max);
+        Assert.Equal(expected, cut);
+        Assert.True(cut.Length <= max);
+    }
 }
