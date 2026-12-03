@@ -58,8 +58,8 @@ public partial class LogPage : UserControl, IPage
     private List<LogRow> _shown = [];
     /// <summary>How many of the host's entries were taken, and the last one taken: the host's list starts again after a
     /// new connection, which these tell apart from new lines.</summary>
-    private int _taken;
-    private LogEntry? _lastTaken;
+    private long _taken; // entries of this connection already moved into the kept lines (dropped ones included)
+    private int _connection;
     private long _dropped, _waiting;
     private bool _flushPosted, _listening, _filled;
 
@@ -167,31 +167,32 @@ public partial class LogPage : UserControl, IPage
     /// <summary>Moves the host's new entries into the kept lines, dropping the oldest past <see cref="Capacity"/>.</summary>
     private void Take()
     {
-        var all = Host.Log.Entries;
-        bool same = _lastTaken is null ? _taken == 0 : _taken <= all.Count && ReferenceEquals(all[_taken - 1], _lastTaken);
-        if (!same)
+        var log = Host.Log;
+        var all = log.Entries;
+        long received = log.Received;
+        if (log.Connection != _connection)
         {
             // A new connection: the tray process sent its lines again from the start.
             _ring.Clear();
             _taken = 0;
             _dropped = 0;
-            _lastTaken = null;
+            _connection = log.Connection;
         }
-        int added = all.Count - _taken;
+        long added = received - _taken;
         if (added <= 0) return;
-        // Only the last Capacity entries can stay.
-        int from = Math.Max(_taken, all.Count - Capacity);
+        // Only the last Capacity entries can stay, and only those the host still holds can be read.
+        long first = received - all.Count; // the number of all[0]
+        long from = Math.Max(Math.Max(_taken, received - Capacity), first);
         _dropped += from - _taken;
         long seq = _ring.Count > 0 ? _ring[^1].Seq + 1 : _dropped;
-        for (int i = from; i < all.Count; i++) _ring.Add(LogRow.Of(all[i], seq++));
+        for (long n = from; n < received; n++) _ring.Add(LogRow.Of(all[(int)(n - first)], seq++));
         int over = _ring.Count - Capacity;
         if (over > 0)
         {
             _ring.RemoveRange(0, over);
             _dropped += over;
         }
-        _taken = all.Count;
-        _lastTaken = all[^1];
+        _taken = received;
         if (_frozen is not null) _waiting += added;
     }
 

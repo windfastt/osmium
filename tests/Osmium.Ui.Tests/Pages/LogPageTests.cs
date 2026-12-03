@@ -4,6 +4,7 @@ using Avalonia.VisualTree;
 using Osmium.Desktop.Link;
 using LogPage = Osmium.Ui.Pages.LogPage;
 using Osmium.Ui.Dialogs;
+using Osmium.Ui.Host;
 using Osmium.Ui.Pages;
 using Osmium.Ui.Shell;
 
@@ -135,6 +136,28 @@ public class LogPageTests
         Assert.Equal(total - LogPage.Capacity, page.Dropped);
         Assert.Equal($"line {total - LogPage.Capacity}", page.Shown[0].Message);
         Assert.Contains("Showing the last 2,000 lines", page.Note);
+        w.Close();
+    });
+
+    [Fact]
+    public Task WhileThePageIsPausedLinesPastTheWindowsOwnLimitAreCountedNotTakenForANewConnection() => Headless.Run(async () =>
+    {
+        var (w, page, host) = Open();
+        host.Log(E(0), E(1), E(2));
+        await PageShots.Until(() => page.Kept == 3);
+        page.TogglePause();
+        // More lines than the window keeps, in small bursts: once it drops its oldest, every burst shifts the list.
+        int more = HostLink.LogKept + 700;
+        for (int i = 0; i < more; i += 100)
+            host.Log(Enumerable.Range(3 + i, Math.Min(100, more - i)).Select(n => E(n)).ToArray());
+        await PageShots.Until(() => page.Note.Contains($"{more:N0} new lines wait", StringComparison.Ordinal), 20_000);
+        PageShots.Pump();
+        Assert.Equal(["line 0", "line 1", "line 2"], page.Shown.Select(r => r.Message));
+        Assert.Equal(3 + more - LogPage.Capacity, page.Dropped);
+        page.TogglePause();
+        PageShots.Pump();
+        Assert.Equal($"line {3 + more - 1}", page.Shown[^1].Message);
+        Assert.Equal(LogPage.Capacity, page.Shown.Count);
         w.Close();
     });
 

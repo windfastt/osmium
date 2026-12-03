@@ -32,6 +32,8 @@ public sealed class HostLink
     internal List<WatchFolderState> WatchList { get; } = [];
     internal ClusterState ClusterValue { get; set; } = ClusterState.Off;
     internal List<LogEntry> LogList { get; } = [];
+    internal long LogReceived { get; private set; }
+    internal int LogConnection { get; private set; }
 
     /// <summary>The most log entries the window keeps; older ones are dropped as new ones arrive.</summary>
     internal const int LogKept = 5000;
@@ -382,9 +384,19 @@ public sealed class HostLink
             case WatchFoldersPage p: if (p.Page == 0) WatchList.Clear(); WatchList.AddRange(p.Folders); ((WatchView)WatchFolders).Raise(); break;
             case ClusterStateMessage c: ClusterValue = c.State; ((ClusterView)Cluster).Raise(); break;
             case StatusLine s: Status = s.Segments; break;
-            case LogPage p: if (p.Page == 0) LogList.Clear(); AppendLog(LogList, p.Entries); ((LogView)Log).Raise(); break;
+            case LogPage p:
+                if (p.Page == 0)
+                {
+                    LogList.Clear();
+                    LogReceived = 0;
+                    LogConnection++;
+                }
+                AppendLog(LogList, p.Entries);
+                LogReceived += p.Entries.Count;
+                ((LogView)Log).Raise();
+                break;
             case RulesChanged: ((RulesView)Rules).Raise(); break;
-            case LogAppended a: AppendLog(LogList, a.Entries); ((LogView)Log).Raise(); break;
+            case LogAppended a: AppendLog(LogList, a.Entries); LogReceived += a.Entries.Count; ((LogView)Log).Raise(); break;
             default: Requests.Enqueue(m); break;
         }
     }
@@ -480,6 +492,8 @@ public sealed class HostLink
     private sealed class LogView(HostLink h) : ILogView
     {
         public IReadOnlyList<LogEntry> Entries => h.LogList;
+        public long Received => h.LogReceived;
+        public int Connection => h.LogConnection;
         public event Action? Changed;
         internal void Raise() => Changed?.Invoke();
     }

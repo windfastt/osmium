@@ -93,7 +93,16 @@ public interface IWatchFoldersView
 /// <summary>Osmium's log as the tray process holds it (the last 2,000 entries, then each new one).</summary>
 public interface ILogView
 {
+    /// <summary>The newest entries of this connection, oldest first; older ones are dropped past a limit.</summary>
     IReadOnlyList<LogEntry> Entries { get; }
+
+    /// <summary>How many entries this connection has received, dropped ones included: <see cref="Entries"/>[i] is entry
+    /// number <c>Received - Entries.Count + i</c>.</summary>
+    long Received { get; }
+
+    /// <summary>Changes each time the tray process sends its lines again from the start (a new connection).</summary>
+    int Connection { get; }
+
     event Action? Changed;
 }
 
