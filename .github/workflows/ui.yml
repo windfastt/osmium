@@ -378,7 +378,7 @@ jobs:
           $code = $LASTEXITCODE
           Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
           if ($code -ne 0) { Write-Host "::error title=Accessibility probe::the probe found problems (see uia-probe.log)"; exit 1 }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: ui-accessibility-${{ matrix.rid }}
@@ -387,7 +387,7 @@ jobs:
             artifacts/selftest/uia/*.log
             artifacts/selftest/uia/run-*/*.log
           if-no-files-found: warn
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: ui-selftest-screenshots-${{ matrix.rid }}
