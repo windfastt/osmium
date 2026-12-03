@@ -164,6 +164,14 @@ public sealed class SecureChannel : IAsyncDisposable
     private readonly byte[] _sendIv, _recvIv;
     private ulong _sendSeq, _recvSeq;
     private readonly SemaphoreSlim _sendLock = new(1, 1);
+    private volatile bool _broken;
+
+    /// <summary>How long writing one frame may take; a peer that stops reading breaks the channel after it.</summary>
+    public TimeSpan WriteTimeout { get; set; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>How long <see cref="ReceiveAsync"/> waits for a frame; infinite unless set. Both sides send a heartbeat
+    /// every 2 s, so a peer that sends nothing for this long is gone or stuck.</summary>
+    public TimeSpan IdleTimeout { get; set; } = Timeout.InfiniteTimeSpan;
 
     public string PeerName { get; }
     public int PeerSlots { get; }
@@ -302,23 +310,48 @@ public sealed class SecureChannel : IAsyncDisposable
             var plain = new byte[plainLen];
             plain[0] = type;
             body.Span.CopyTo(plain.AsSpan(1));
+            if (_broken) throw new IOException("The connection broke during an earlier send.");
             var nonce = new byte[12];
             Nonce(nonce, _sendIv, _sendSeq++);
             _send.Encrypt(nonce, plain, frame.AsSpan(4, plainLen), frame.AsSpan(4 + plainLen, 16), frame.AsSpan(0, 4));
-            await _s.WriteAsync(frame, ct);
-            await _s.FlushAsync(ct);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(WriteTimeout);
+            try
+            {
+                await _s.WriteAsync(frame, deadline.Token);
+                await _s.FlushAsync(deadline.Token);
+            }
+            catch (Exception e)
+            {
+                // Part of the frame may have been sent, and its sequence number is used: no later frame can follow.
+                _broken = true;
+                if (e is OperationCanceledException && !ct.IsCancellationRequested)
+                    throw new IOException($"The peer read nothing for {WriteTimeout.TotalSeconds:0} s.", e);
+                throw;
+            }
         }
         finally { _sendLock.Release(); }
     }
 
     public async Task<(byte Type, byte[] Body)> ReceiveAsync(CancellationToken ct)
     {
+        using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        idle.CancelAfter(IdleTimeout);
         var len = new byte[4];
-        await _s.ReadExactlyAsync(len, ct);
-        int n = BinaryPrimitives.ReadInt32LittleEndian(len);
-        if (n < 17 || n > Protocol.MaxFrame + 16) throw new InvalidDataException("Invalid frame length.");
-        var data = new byte[n];
-        await _s.ReadExactlyAsync(data, ct);
+        var data = Array.Empty<byte>();
+        int n;
+        try
+        {
+            await _s.ReadExactlyAsync(len, idle.Token);
+            n = BinaryPrimitives.ReadInt32LittleEndian(len);
+            if (n < 17 || n > Protocol.MaxFrame + 16) throw new InvalidDataException("Invalid frame length.");
+            data = new byte[n];
+            await _s.ReadExactlyAsync(data, idle.Token);
+        }
+        catch (OperationCanceledException e) when (!ct.IsCancellationRequested)
+        {
+            throw new IOException($"The peer sent nothing for {IdleTimeout.TotalSeconds:0} s.", e);
+        }
         var plain = new byte[n - 16];
         var nonce = new byte[12];
         Nonce(nonce, _recvIv, _recvSeq++);

@@ -25,6 +25,7 @@ public sealed class FakeWorker : IAsyncDisposable
     private readonly Answer _answer;
     private readonly int _slots;
     private readonly bool _heartbeat;
+    private readonly TimeSpan _stallUploads;
     private readonly Task _run;
     private int _open;
 
@@ -33,9 +34,11 @@ public sealed class FakeWorker : IAsyncDisposable
     public int OpenConnections => Volatile.Read(ref _open);
     public ConcurrentQueue<FakeTask> Received { get; } = new();
 
-    public FakeWorker(ClusterKey key, Answer answer, int slots = 2, bool heartbeat = true)
+    /// <param name="stallUploads">Stop reading for this long once a task begins (heartbeats go on), so the
+    /// coordinator's upload blocks; then read on (and notice a closed connection).</param>
+    public FakeWorker(ClusterKey key, Answer answer, int slots = 2, bool heartbeat = true, TimeSpan stallUploads = default)
     {
-        _key = key; _answer = answer; _slots = slots; _heartbeat = heartbeat;
+        _key = key; _answer = answer; _slots = slots; _heartbeat = heartbeat; _stallUploads = stallUploads;
         _listener.Start();
         Port = ((IPEndPoint)_listener.LocalEndpoint).Port;
         _run = Task.Run(AcceptLoopAsync);
@@ -93,6 +96,7 @@ public sealed class FakeWorker : IAsyncDisposable
                         var specs = new string[n];
                         for (int i = 0; i < n; i++) specs[i] = r.Str(8192);
                         open[id] = (kind, specs, new MemoryStream());
+                        if (_stallUploads > TimeSpan.Zero) await Task.Delay(_stallUploads, conn.Token);
                         break;
                     }
                     case Protocol.TaskData:
@@ -123,15 +127,18 @@ public sealed class FakeWorker : IAsyncDisposable
         }
     }
 
-    /// <summary>Waits until no coordinator connection is open, or fails the test after 10 s.</summary>
-    public async Task AssertNoConnectionAsync()
+    /// <summary>Waits until no coordinator connection is open, or fails the test after <paramref name="seconds"/>.</summary>
+    public async Task AssertNoConnectionAsync(int seconds = 10)
     {
-        var until = DateTime.UtcNow.AddSeconds(10);
+        var until = DateTime.UtcNow.AddSeconds(seconds);
         while (OpenConnections > 0 && DateTime.UtcNow < until) await Task.Delay(50);
         Assert.Equal(0, OpenConnections);
     }
 
     // ------------------------------------------------------------------ answers
+
+    /// <summary>Never answers (the worker keeps sending heartbeats).</summary>
+    public static Task Never(SecureChannel ch, FakeTask t, CancellationToken ct) => Task.Delay(Timeout.Infinite, ct);
 
     public static Task SendBlockAsync(SecureChannel ch, ulong id, BlockDescriptor desc, byte[] payload, CancellationToken ct) =>
         SendBlockAsync(ch, id, desc.Serialize(), payload, ct);

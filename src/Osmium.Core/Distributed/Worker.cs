@@ -19,6 +19,8 @@ public sealed record WorkerOptions
     public string Name { get; init; } = Environment.MachineName;
     public bool Discovery { get; init; } = true;
     public Action<string>? Log { get; init; }
+    /// <summary>A coordinator that sends nothing for this long (it sends a heartbeat every 2 s) is disconnected.</summary>
+    public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 public sealed record WorkerStats(int Connections, int Running, long TasksDone, long BytesIn, long BytesOut);
@@ -72,19 +74,34 @@ public sealed class WorkerServer(WorkerOptions o)
         public CancellationTokenSource Cts = new();
     }
 
+    /// <summary>Serves one accepted connection and owns it for its whole life: whatever happens, it is closed here.</summary>
     private async Task HandleAsync(TcpClient client, CancellationToken ct)
+    {
+        using (client)
+        {
+            try { await ServeAsync(client, ct); }
+            catch (OperationCanceledException) { }
+            catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException or InvalidDataException)
+            {
+                Log($"connection ended: {e.Message}");
+            }
+        }
+    }
+
+    private async Task ServeAsync(TcpClient client, CancellationToken ct)
     {
         var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
         client.NoDelay = true;
         SecureChannel ch;
-        if (!await _handshakes.WaitAsync(0, ct)) { client.Dispose(); return; }
+        if (!await _handshakes.WaitAsync(0, ct)) return;
         try
         {
             using var hsTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             hsTimeout.CancelAfter(TimeSpan.FromSeconds(5));
             ch = await SecureChannel.AcceptAsync(client.GetStream(), o.Key, o.Name, o.Slots, o.Memory, hsTimeout.Token);
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException or SocketException or System.Security.Cryptography.CryptographicException)
+        catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException or SocketException
+                                       or System.Security.Cryptography.CryptographicException or ArgumentException)
         {
             Log($"rejected {remote}: {e.Message}");
             client.Dispose();
@@ -92,6 +109,7 @@ public sealed class WorkerServer(WorkerOptions o)
             return;
         }
         finally { _handshakes.Release(); }
+        ch.IdleTimeout = o.IdleTimeout;
 
         Interlocked.Increment(ref _connections);
         Log($"coordinator '{ch.PeerName}' connected from {remote}");
@@ -166,8 +184,9 @@ public sealed class WorkerServer(WorkerOptions o)
             connCts.Cancel();
             foreach (var t in tasks.Values) t.Cts.Cancel();
             Interlocked.Decrement(ref _connections);
+            client.Dispose(); // also ends a send stuck in the socket
+            try { await heartbeat; } catch (Exception) { }
             await ch.DisposeAsync();
-            client.Dispose();
         }
     }
 
@@ -212,24 +231,30 @@ public sealed class WorkerServer(WorkerOptions o)
             }
             else
             {
+                BlockDescriptor desc;
+                byte[] payload;
+                bool verified;
                 await _slots.WaitAsync(ct);
                 Interlocked.Increment(ref _running);
                 try
                 {
                     using var lease = _mem.Acquire(mem, ct);
-                    var (desc, payload) = PipelineExecutor.Encode(specs[0], t.Buffer, new CodecContext { Token = ct });
+                    (desc, payload) = PipelineExecutor.Encode(specs[0], t.Buffer, new CodecContext { Token = ct });
                     // Workers verify their own output before returning it; the coordinator verifies again.
                     var back = PipelineExecutor.Decode(desc, payload, new CodecContext { Token = ct });
-                    if (!back.AsSpan().SequenceEqual(t.Buffer)) { await SendFailure(ch, t.Id, "self-verification failed", connCt); return; }
-                    var header = new BlobWriter().U64(t.Id).B(0).Str("").Bytes(desc.Serialize()).U((ulong)payload.Length).ToArray();
-                    await ch.SendLargeAsync(Protocol.ResultBegin, header, Protocol.ResultData, Protocol.ResultEnd, t.Id, payload, connCt);
-                    Interlocked.Add(ref _out, payload.Length);
+                    verified = back.AsSpan().SequenceEqual(t.Buffer);
                 }
                 finally { Interlocked.Decrement(ref _running); _slots.Release(); }
+                // The slot is free while the result travels: a slow link does not hold back other tasks.
+                if (!verified) { await SendFailure(ch, t.Id, "self-verification failed", connCt); return; }
+                var header = new BlobWriter().U64(t.Id).B(0).Str("").Bytes(desc.Serialize()).U((ulong)payload.Length).ToArray();
+                await ch.SendLargeAsync(Protocol.ResultBegin, header, Protocol.ResultData, Protocol.ResultEnd, t.Id, payload, connCt);
+                Interlocked.Add(ref _out, payload.Length);
             }
             Interlocked.Increment(ref _done);
         }
         catch (OperationCanceledException) { }
+        catch (Exception) when (connCt.IsCancellationRequested) { } // the connection is gone
         catch (Exception e) when (e is IOException or InvalidDataException or FormatException or ArgumentException)
         {
             try { await SendFailure(ch, t.Id, e.Message, connCt); } catch (Exception) { }

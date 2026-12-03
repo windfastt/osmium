@@ -1,5 +1,5 @@
 using System.Buffers.Binary;
-using System.Collections.Concurrent;
+using System.Net;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using Osmium.Core.Container;
@@ -9,27 +9,40 @@ using Osmium.Core.Planning;
 
 namespace Osmium.Core.Distributed;
 
-/// <summary>A connected remote worker as seen by the coordinator.</summary>
+/// <summary>
+/// A connected remote worker as seen by the coordinator. A worker that stops talking (no message for
+/// <see cref="SilenceLimit"/>), does not answer a call within its deadline, or whose upload is interrupted is given up
+/// for the rest of the job: its pending calls fail and its connection is closed at once.
+/// </summary>
 public sealed class RemoteNode : IAsyncDisposable
 {
+    /// <summary>How long a worker may send nothing at all (it sends a heartbeat every 2 s).</summary>
+    public static readonly TimeSpan SilenceLimit = TimeSpan.FromSeconds(10);
+
     private readonly SecureChannel _ch;
     private readonly TcpClient _client;
     private readonly CancellationTokenSource _cts = new();
-    private readonly ConcurrentDictionary<ulong, Pending> _pending = new();
+    private readonly object _lock = new();
+    private readonly Dictionary<ulong, Pending> _pending = []; // guarded by _lock, like Dead
+    private readonly Task _readLoop, _heartbeat;
     private long _nextId;
     private int _busy;
-    private DateTime _lastSeen = DateTime.UtcNow;
+    private long _lastSeen = Environment.TickCount64;
     private readonly Action<string>? _log;
+    private bool _dead;
 
     public string Endpoint { get; }
     public string Name => _ch.PeerName;
     public int Slots => _ch.PeerSlots;
     public long Memory => _ch.PeerMemory;
     public int Busy => _busy;
-    public bool Dead { get; private set; }
+    public bool Dead { get { lock (_lock) return _dead; } }
     public bool Quarantined { get; set; }
     public bool Usable => !Dead && !Quarantined;
     public long TasksDone;
+
+    /// <summary>The shortest deadline of a call; longer requests get more (see <see cref="CallDeadline"/>).</summary>
+    public TimeSpan MinCallTime { get; set; } = TimeSpan.FromMinutes(2);
 
     private sealed class Pending
     {
@@ -43,10 +56,13 @@ public sealed class RemoteNode : IAsyncDisposable
     private RemoteNode(string endpoint, TcpClient client, SecureChannel ch, Action<string>? log)
     {
         Endpoint = endpoint; _client = client; _ch = ch; _log = log;
-        _ = Task.Run(ReadLoopAsync);
-        _ = Task.Run(HeartbeatAsync);
+        _readLoop = Task.Run(ReadLoopAsync);
+        _heartbeat = Task.Run(HeartbeatAsync);
     }
 
+    /// <summary>Connects and authenticates. Errors: <see cref="FormatException"/> for an address that cannot be one,
+    /// <see cref="IOException"/>, <see cref="SocketException"/> or <see cref="InvalidDataException"/> for a worker that
+    /// cannot be used, <see cref="OperationCanceledException"/> when <paramref name="ct"/> or the 10 s limit ends it.</summary>
     public static async Task<RemoteNode> ConnectAsync(string endpoint, ClusterKey key, Action<string>? log, CancellationToken ct)
     {
         var (host, port) = ParseEndpoint(endpoint);
@@ -57,7 +73,7 @@ public sealed class RemoteNode : IAsyncDisposable
         {
             await client.ConnectAsync(host, port, timeout.Token);
             var ch = await SecureChannel.ConnectAsync(client.GetStream(), key, Environment.MachineName, timeout.Token);
-            return new RemoteNode($"{host}:{port}", client, ch, log);
+            return new RemoteNode(FormatEndpoint(host, port), client, ch, log);
         }
         catch
         {
@@ -66,11 +82,48 @@ public sealed class RemoteNode : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// Reads "host", "host:port", "[ipv6]" or "[ipv6]:port"; an IPv6 address without brackets is taken whole, with the
+    /// default port. Anything else, a port outside 1-65535 included, is a <see cref="FormatException"/>.
+    /// </summary>
     public static (string Host, int Port) ParseEndpoint(string ep)
     {
-        int colon = ep.LastIndexOf(':');
-        return colon > 0 && int.TryParse(ep[(colon + 1)..], out int p) ? (ep[..colon].Trim('[', ']'), p) : (ep, Protocol.DefaultPort);
+        string s = ep.Trim();
+        string host;
+        string? port = null;
+        if (s.StartsWith('['))
+        {
+            int close = s.IndexOf(']');
+            if (close < 0) throw new FormatException($"'{ep}' is not a worker address: ']' is missing.");
+            host = s[1..close];
+            string rest = s[(close + 1)..];
+            if (rest.Length > 0)
+            {
+                if (rest[0] != ':') throw new FormatException($"'{ep}' is not a worker address.");
+                port = rest[1..];
+            }
+            if (!IPAddress.TryParse(host, out _)) throw new FormatException($"'{ep}' is not a worker address: '{host}' is not an IP address.");
+        }
+        else if (s.Count(c => c == ':') > 1)
+        {
+            if (!IPAddress.TryParse(s, out _)) throw new FormatException($"'{ep}' is not a worker address.");
+            host = s;
+        }
+        else
+        {
+            int colon = s.IndexOf(':');
+            host = colon < 0 ? s : s[..colon];
+            if (colon >= 0) port = s[(colon + 1)..];
+        }
+        if (host.Length == 0 || host.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '/' or '\\' or '[' or ']'))
+            throw new FormatException($"'{ep}' is not a worker address.");
+        if (port is null) return (host, Protocol.DefaultPort);
+        if (!int.TryParse(port, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int p) || p is < 1 or > 65535)
+            throw new FormatException($"'{ep}' is not a worker address: the port must be a number from 1 to 65535.");
+        return (host, p);
     }
+
+    private static string FormatEndpoint(string host, int port) => host.Contains(':') ? $"[{host}]:{port}" : $"{host}:{port}";
 
     private async Task HeartbeatAsync()
     {
@@ -79,12 +132,22 @@ public sealed class RemoteNode : IAsyncDisposable
             while (!_cts.IsCancellationRequested)
             {
                 await Task.Delay(2000, _cts.Token);
+                // Checked before sending: a send can block behind a stuck upload, and the silence must still end it.
+                if (Environment.TickCount64 - Interlocked.Read(ref _lastSeen) > (long)SilenceLimit.TotalMilliseconds)
+                {
+                    Fail($"no message for {SilenceLimit.TotalSeconds:0} s");
+                    return;
+                }
                 await _ch.SendAsync(Protocol.Heartbeat, ReadOnlyMemory<byte>.Empty, _cts.Token);
-                if ((DateTime.UtcNow - _lastSeen).TotalSeconds > 10) Fail("no heartbeat for 10 s");
             }
         }
-        catch (Exception) when (_cts.IsCancellationRequested || Dead) { }
+        catch (Exception) when (_cts.IsCancellationRequested) { }
         catch (Exception e) { Fail(e.Message); }
+    }
+
+    private Pending? Find(ulong id)
+    {
+        lock (_lock) return _pending.GetValueOrDefault(id);
     }
 
     private async Task ReadLoopAsync()
@@ -94,20 +157,19 @@ public sealed class RemoteNode : IAsyncDisposable
             while (!_cts.IsCancellationRequested)
             {
                 var (type, body) = await _ch.ReceiveAsync(_cts.Token);
-                _lastSeen = DateTime.UtcNow;
+                Interlocked.Exchange(ref _lastSeen, Environment.TickCount64);
+                if (type != Protocol.Heartbeat && body.Length < 8) throw new InvalidDataException("Truncated message from worker.");
                 switch (type)
                 {
                     case Protocol.Heartbeat: break;
                     case Protocol.ResultBegin:
                     {
-                        ulong id = BinaryPrimitives.ReadUInt64LittleEndian(body);
-                        if (_pending.TryGetValue(id, out var p)) p.Header = body;
+                        if (Find(BinaryPrimitives.ReadUInt64LittleEndian(body)) is { } p) p.Header = body;
                         break;
                     }
                     case Protocol.ResultData:
                     {
-                        ulong id = BinaryPrimitives.ReadUInt64LittleEndian(body);
-                        if (_pending.TryGetValue(id, out var p))
+                        if (Find(BinaryPrimitives.ReadUInt64LittleEndian(body)) is { } p)
                         {
                             if (p.Data.Length + body.Length - 8 > p.MaxData)
                                 throw new InvalidDataException("worker sent more result data than the task can need");
@@ -118,7 +180,9 @@ public sealed class RemoteNode : IAsyncDisposable
                     case Protocol.ResultEnd:
                     {
                         ulong id = BinaryPrimitives.ReadUInt64LittleEndian(body);
-                        if (_pending.TryRemove(id, out var p))
+                        Pending? p;
+                        lock (_lock) _pending.Remove(id, out p);
+                        if (p is not null)
                         {
                             var r = new BlobReader(p.Header);
                             r.U64();
@@ -136,32 +200,60 @@ public sealed class RemoteNode : IAsyncDisposable
         catch (Exception) { }
     }
 
+    /// <summary>Gives the worker up: fails every pending call and closes the connection, which also ends a send or a
+    /// read that is stuck in the socket.</summary>
     private void Fail(string why)
     {
-        if (Dead) return;
-        Dead = true;
+        List<Pending> pending;
+        lock (_lock)
+        {
+            if (_dead) return;
+            _dead = true;
+            pending = [.. _pending.Values];
+            _pending.Clear();
+        }
         _log?.Invoke($"worker {Name} ({Endpoint}) lost: {why}");
-        foreach (var p in _pending.Values) p.Tcs.TrySetException(new IOException($"worker {Name} lost: {why}"));
-        _pending.Clear();
+        foreach (var p in pending) p.Tcs.TrySetException(new IOException($"worker {Name} lost: {why}"));
         _cts.Cancel();
+        _client.Dispose();
     }
+
+    /// <summary>How long a call may take: <see cref="MinCallTime"/>, plus ten times the cost model's encode estimate for
+    /// all its pipelines, plus the transfer at 1 MB/s.</summary>
+    public TimeSpan CallDeadline(IReadOnlyList<PipelineSpec> specs, long length) =>
+        MinCallTime + TimeSpan.FromSeconds(Math.Min(10 * specs.Sum(s => s.EstimateEncodeSeconds(length)) + length / 1e6, TimeSpan.FromDays(1).TotalSeconds));
 
     private async Task<(byte Status, string Error, byte[] Header, byte[] Data)> CallAsync(byte kind, IReadOnlyList<PipelineSpec> specs, byte[] input, long maxData, CancellationToken ct)
     {
-        if (Dead) throw new IOException("worker is not connected");
         ulong id = (ulong)Interlocked.Increment(ref _nextId);
         var p = new Pending { MaxData = maxData };
-        _pending[id] = p;
+        lock (_lock)
+        {
+            // Registered under the same lock as Fail, so a call is either failed by it or refused here, never stranded.
+            if (_dead) throw new IOException($"worker {Name} is not connected");
+            _pending[id] = p;
+        }
         Interlocked.Increment(ref _busy);
+        var deadline = CallDeadline(specs, input.Length);
+        using var expiry = new CancellationTokenSource(deadline);
+        using var onExpiry = expiry.Token.Register(() => Fail($"no answer within {deadline.TotalSeconds:0} s"));
+        using var call = CancellationTokenSource.CreateLinkedTokenSource(ct, expiry.Token);
         try
         {
             var h = new BlobWriter().U64(id).B(kind).U((ulong)input.Length).U((ulong)specs.Count);
             foreach (var s in specs) h.Str(s.ToString());
-            await _ch.SendLargeAsync(Protocol.TaskBegin, h.ToArray(), Protocol.TaskData, Protocol.TaskEnd, id, input, ct);
+            try { await _ch.SendLargeAsync(Protocol.TaskBegin, h.ToArray(), Protocol.TaskData, Protocol.TaskEnd, id, input, call.Token); }
+            catch (Exception e)
+            {
+                // Part of a frame may be on the wire: the channel cannot carry another one.
+                Fail(ct.IsCancellationRequested ? "upload cancelled" : e.Message);
+                ct.ThrowIfCancellationRequested();
+                throw new IOException($"worker {Name}: upload failed ({e.Message})", e);
+            }
             using var reg = ct.Register(() =>
             {
-                _ = _ch.SendAsync(Protocol.TaskCancel, BitConverter.GetBytes(id), CancellationToken.None);
-                p.Tcs.TrySetCanceled();
+                _ = SendQuietlyAsync(Protocol.TaskCancel, BitConverter.GetBytes(id));
+                p.Tcs.TrySetCanceled(ct);
             });
             var result = await p.Tcs.Task;
             Interlocked.Increment(ref TasksDone);
@@ -169,9 +261,15 @@ public sealed class RemoteNode : IAsyncDisposable
         }
         finally
         {
-            _pending.TryRemove(id, out _);
+            lock (_lock) _pending.Remove(id);
             Interlocked.Decrement(ref _busy);
         }
+    }
+
+    private async Task SendQuietlyAsync(byte type, byte[] body)
+    {
+        try { await _ch.SendAsync(type, body, _cts.Token); }
+        catch (Exception) { }
     }
 
     public async Task<long[]> TrialsAsync(IReadOnlyList<PipelineSpec> specs, byte[] sample, CancellationToken ct)
@@ -216,38 +314,70 @@ public sealed class RemoteNode : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        try { if (!Dead) await _ch.SendAsync(Protocol.Bye, ReadOnlyMemory<byte>.Empty, CancellationToken.None); } catch (Exception) { }
-        Dead = true;
+        if (!Dead)
+        {
+            // A polite goodbye, but never a wait on a worker that does not read.
+            using var bye = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+            try { await _ch.SendAsync(Protocol.Bye, ReadOnlyMemory<byte>.Empty, bye.Token); } catch (Exception) { }
+        }
+        lock (_lock) _dead = true;
         _cts.Cancel();
-        await _ch.DisposeAsync();
         _client.Dispose();
+        try { await Task.WhenAll(_readLoop, _heartbeat); } catch (Exception) { }
+        await _ch.DisposeAsync();
     }
 }
 
 /// <summary>A set of connected workers plus the local machine.</summary>
 public sealed class Cluster : IAsyncDisposable
 {
+    /// <summary>Workers connected at the same time while a job starts.</summary>
+    public const int ParallelConnects = 8;
+
     public List<RemoteNode> Nodes { get; } = [];
     public int LocalSlots { get; init; } = Environment.ProcessorCount;
     public Action<string>? Log { get; init; }
     public int RemoteSlots => Nodes.Where(n => n.Usable).Sum(n => n.Slots);
 
-    public static async Task<Cluster> ConnectAsync(IEnumerable<string> endpoints, ClusterKey key, int localSlots, Action<string>? log, CancellationToken ct)
+    /// <summary>
+    /// Connects to every endpoint at once (<see cref="ParallelConnects"/> at a time) within one overall
+    /// <paramref name="deadline"/> (5 s by default); a worker that cannot be used, a bad address included, or that is not
+    /// ready in time is logged as "cannot use worker" and skipped. Only <paramref name="ct"/> ends it with an exception,
+    /// after closing the connections made so far.
+    /// </summary>
+    public static async Task<Cluster> ConnectAsync(IEnumerable<string> endpoints, ClusterKey key, int localSlots, Action<string>? log, CancellationToken ct, TimeSpan? deadline = null)
     {
         var c = new Cluster { LocalSlots = localSlots, Log = log };
-        foreach (var ep in endpoints.Distinct())
+        var list = endpoints.Select(e => e.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var nodes = new RemoteNode?[list.Count];
+        using var overall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        overall.CancelAfter(deadline ?? TimeSpan.FromSeconds(5));
+        using var gate = new SemaphoreSlim(ParallelConnects);
+        async Task One(int i)
         {
+            string ep = list[i];
             try
             {
-                var n = await RemoteNode.ConnectAsync(ep, key, log, ct);
-                c.Nodes.Add(n);
-                log?.Invoke($"connected to worker {n.Name} ({n.Endpoint}): {n.Slots} slot(s), {n.Memory >> 20} MiB");
+                await gate.WaitAsync(overall.Token);
+                try { nodes[i] = await RemoteNode.ConnectAsync(ep, key, log, overall.Token); }
+                finally { gate.Release(); }
             }
-            catch (Exception e) when (e is IOException or SocketException or InvalidDataException or OperationCanceledException)
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (OperationCanceledException) { log?.Invoke($"cannot use worker {ep}: no answer in time"); }
+            catch (Exception e) when (e is IOException or SocketException or InvalidDataException or FormatException
+                                           or ArgumentException or CryptographicException)
             {
                 log?.Invoke($"cannot use worker {ep}: {e.Message}");
             }
         }
+        await Task.WhenAll(Enumerable.Range(0, list.Count).Select(One));
+        c.Nodes.AddRange(nodes.OfType<RemoteNode>());
+        if (ct.IsCancellationRequested)
+        {
+            await c.DisposeAsync();
+            ct.ThrowIfCancellationRequested();
+        }
+        foreach (var n in c.Nodes) log?.Invoke($"connected to worker {n.Name} ({n.Endpoint}): {n.Slots} slot(s), {n.Memory >> 20} MiB");
         return c;
     }
 
@@ -257,7 +387,7 @@ public sealed class Cluster : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        foreach (var n in Nodes) await n.DisposeAsync();
+        await Task.WhenAll(Nodes.Select(n => n.DisposeAsync().AsTask()));
     }
 }
 
