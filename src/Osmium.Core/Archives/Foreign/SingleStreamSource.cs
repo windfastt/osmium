@@ -28,7 +28,7 @@ internal sealed class SingleStreamSource : ForeignSource
         try
         {
             using (var slice = new FileSlice(s._handle, 0, s.FileLength, 256))
-                s._layout = ForeignErrors.Guard(s.Name, () => StreamCodecs.Inspect(compression, slice, options.Limits, s.Name));
+                s._layout = ForeignErrors.Guard(s.Name, () => StreamCodecs.Inspect(compression, slice, options.Limits, s.Name, ct));
             s.SetEntries([new ForeignEntry
             {
                 Index = 0,
@@ -82,7 +82,7 @@ internal sealed class SingleStreamSource : ForeignSource
         try
         {
             op.Sink.Accept(e, rel, () => new EntryContent(
-                new CountingStream(ForeignErrors.Guard(Name, () => StreamCodecs.Open(_compression, slice, Options.Limits, Name)), op.Guard),
+                new CountingStream(ForeignErrors.Guard(Name, () => StreamCodecs.Open(_compression, slice, Options.Limits, Name, op.Token)), op.Guard),
                 Verified: !_layout.Unchecked));
         }
         catch (EntryDataException) { }

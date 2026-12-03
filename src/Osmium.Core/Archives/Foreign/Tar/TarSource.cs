@@ -50,7 +50,7 @@ internal sealed class TarSource : ForeignSource
         if (_compression != StreamCompression.None)
         {
             using var slice = new FileSlice(_handle, 0, FileLength, 256);
-            _layout = ForeignErrors.Guard(Name, () => StreamCodecs.Inspect(_compression, slice, Options.Limits, Name));
+            _layout = ForeignErrors.Guard(Name, () => StreamCodecs.Inspect(_compression, slice, Options.Limits, Name, ct));
         }
         if (!Options.ListEagerly)
         {
@@ -82,7 +82,7 @@ internal sealed class TarSource : ForeignSource
     {
         var slice = new FileSlice(_handle, 0, FileLength);
         slice.OnRead = n => onRead(slice.BytesRead);
-        using var decoded = new CountingStream(StreamCodecs.Open(_compression, slice, Options.Limits, Name), guard);
+        using var decoded = new CountingStream(StreamCodecs.Open(_compression, slice, Options.Limits, Name, guard.Token), guard);
         var reader = new TarHeaderReader(decoded);
         int count = 0;
         while (true)

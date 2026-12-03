@@ -32,7 +32,7 @@ internal static class StreamCodecs
 
     /// <summary>Reads what can be known without decoding (and runs the memory pre-checks). <paramref name="input"/>
     /// is seekable and covers exactly the compressed data.</summary>
-    public static StreamLayout Inspect(StreamCompression c, Stream input, ImportLimits limits, string name)
+    public static StreamLayout Inspect(StreamCompression c, Stream input, ImportLimits limits, string name, CancellationToken ct = default)
     {
         switch (c)
         {
@@ -40,7 +40,7 @@ internal static class StreamCodecs
                 using (var xz = new XzDecoder(input, limits, name))
                     return new StreamLayout(xz.UncompressedSize, xz.Unchecked, xz.StreamCount == 1 ? "1 stream" : $"{xz.StreamCount} streams");
             case StreamCompression.Zstd:
-                var z = ZstdFrames.Walk(input, limits, name);
+                var z = ZstdFrames.Walk(input, limits, name, ct);
                 return new StreamLayout(z.ContentSize, !z.AllChecksummed, z.Frames == 1 ? "1 frame" : $"{z.Frames} frames");
             default:
                 return new StreamLayout(null, false, "");
@@ -48,7 +48,7 @@ internal static class StreamCodecs
     }
 
     /// <summary>A decoder over <paramref name="input"/> (seekable, exactly the compressed data, owned by the result).</summary>
-    public static Stream Open(StreamCompression c, Stream input, ImportLimits limits, string name)
+    public static Stream Open(StreamCompression c, Stream input, ImportLimits limits, string name, CancellationToken ct = default)
     {
         input.Position = 0;
         return c switch
@@ -57,7 +57,7 @@ internal static class StreamCodecs
             StreamCompression.GZip => new GZipChecked(input),
             StreamCompression.BZip2 => new BZip2Stream(input, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true),
             StreamCompression.Xz => new XzDecoder(input, limits, name),
-            StreamCompression.Zstd => ZstdFrames.Open(input, ZstdFrames.Walk(input, limits, name), limits),
+            StreamCompression.Zstd => ZstdFrames.Open(input, ZstdFrames.Walk(input, limits, name, ct), limits),
             _ => throw new ArgumentOutOfRangeException(nameof(c)),
         };
     }
@@ -198,11 +198,12 @@ internal static class ZstdFrames
 
     private const uint FrameMagic = 0xFD2FB528;
 
-    public static Layout Walk(Stream input, ImportLimits limits, string name) => Walk(input, limits, name, firstOnly: false);
+    public static Layout Walk(Stream input, ImportLimits limits, string name, CancellationToken ct = default) =>
+        Walk(input, limits, name, firstOnly: false, ct);
 
-    public static Layout FirstFrame(Stream input, ImportLimits limits, string name) => Walk(input, limits, name, firstOnly: true);
+    public static Layout FirstFrame(Stream input, ImportLimits limits, string name) => Walk(input, limits, name, firstOnly: true, default);
 
-    private static Layout Walk(Stream input, ImportLimits limits, string name, bool firstOnly)
+    private static Layout Walk(Stream input, ImportLimits limits, string name, bool firstOnly, CancellationToken ct)
     {
         long len = input.Length, pos = 0;
         int frames = 0;
@@ -210,8 +211,10 @@ internal static class ZstdFrames
         bool allChecked = true;
         long maxWindow = 0;
         Span<byte> b = stackalloc byte[18];
+        long blocks = 0;
         while (pos < len)
         {
+            ct.ThrowIfCancellationRequested();
             if (len - pos < 4) throw Trailing(frames);
             Read(input, pos, b[..4]);
             uint magic = BinaryPrimitives.ReadUInt32LittleEndian(b);
@@ -219,8 +222,10 @@ internal static class ZstdFrames
             {
                 if (len - pos < 8) throw Corrupt("damaged skippable frame");
                 Read(input, pos + 4, b[..4]);
-                pos += 8 + BinaryPrimitives.ReadUInt32LittleEndian(b);
-                if (pos > len) throw Corrupt("damaged skippable frame");
+                // 64-bit: the 32-bit size plus the 8 header bytes must not wrap back to where the walk stands.
+                long skip = 8L + BinaryPrimitives.ReadUInt32LittleEndian(b);
+                if (skip > len - pos) throw Corrupt("damaged skippable frame");
+                pos += skip;
                 continue;
             }
             if (magic != FrameMagic) throw Trailing(frames);
@@ -267,6 +272,7 @@ internal static class ZstdFrames
             // Blocks: a 3-byte header each, then the block's bytes (one byte for RLE).
             while (true)
             {
+                if ((++blocks & 0xFFF) == 0) ct.ThrowIfCancellationRequested();
                 if (pos + 3 > len) throw Corrupt("the stream is truncated");
                 Read(input, pos, b[..3]);
                 uint bh = (uint)(b[0] | b[1] << 8 | b[2] << 16);

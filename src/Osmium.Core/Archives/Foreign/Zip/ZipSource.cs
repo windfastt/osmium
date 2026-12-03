@@ -161,7 +161,7 @@ internal sealed class ZipSource : ForeignSource
                 s = zc;
             }
         }
-        s = Decoder(r, s, e.Path, r.Encrypted ? null : raw);
+        s = Decoder(r, s, e.Path, r.Encrypted ? null : raw, op.Token);
         uint? crc = r.IsAes && r.AesVersion == 2 ? null : r.Crc; // AE-2 stores no CRC: its authentication code stands for it
         s = new VerifyingStream(new CountingStream(s, op.Guard), r.UncompressedSize, crc, "the file");
         if (aes is not null) s = WinZipAesStream.CheckAtEnd(s, aes.Finish);
@@ -172,14 +172,14 @@ internal sealed class ZipSource : ForeignSource
     /// <summary>The decoder for the entry's method, after the memory pre-checks (decoders allocate what they declare).</summary>
     /// <param name="plain">The entry's bytes in the file when they are not encrypted: seekable, so Zstandard frames can
     /// be walked (and their windows checked) and xz read from its index before decoding. Null inside encryption.</param>
-    private Stream Decoder(ZipRecord r, Stream s, string name, FileSlice? plain)
+    private Stream Decoder(ZipRecord r, Stream s, string name, FileSlice? plain, CancellationToken ct)
     {
         var limits = Options.Limits;
         switch (r.RealMethod)
         {
             case 93 when plain is not null:
             {
-                var layout = ZstdFrames.Walk(plain, limits, name);
+                var layout = ZstdFrames.Walk(plain, limits, name, ct);
                 plain.Position = 0;
                 return ZstdFrames.Open(new EndGuardStream(plain), layout, limits);
             }
@@ -304,7 +304,7 @@ internal sealed class ZipSource : ForeignSource
             matched = true;
             try
             {
-                using var check = new VerifyingStream(new CountingStream(Decoder(r, zc, entry.Path, plain: null), op.Guard), r.UncompressedSize, r.Crc, "the file");
+                using var check = new VerifyingStream(new CountingStream(Decoder(r, zc, entry.Path, plain: null, op.Token), op.Guard), r.UncompressedSize, r.Crc, "the file");
                 var sink = new DiscardSink();
                 int n;
                 while ((n = check.Read(buf, 0, buf.Length)) > 0)
