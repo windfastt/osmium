@@ -73,8 +73,8 @@ public class TrayWindowTests
         loop.Every(TimeSpan.FromMilliseconds(500), () => Note("refresh"));
         loop.Every(TimeSpan.FromMilliseconds(100), () => Note("shell"));
         loop.After(TimeSpan.FromMilliseconds(1500), () => Note("aggregate"));
-        var fromJobs = Task.Run(() => { loop.Post(() => Note("job finished")); loop.Post(() => Note("busy")); });
-        fromJobs.Wait(TestContext.Current.CancellationToken);
+        var fromJobs = Task.Run(() => { loop.Post(() => Note("job finished")); loop.Post(() => Note("busy")); }, TestContext.Current.CancellationToken);
+        Assert.True(SpinWait.SpinUntil(() => fromJobs.IsCompleted, TimeSpan.FromSeconds(10)));
         loop.Pump();
         loop.Advance(TimeSpan.FromMilliseconds(500));
         Assert.Equal(["job finished", "busy", "shell", "shell", "shell", "shell", "refresh", "shell"], order); // same time: started first runs first
@@ -84,7 +84,7 @@ public class TrayWindowTests
 
         // Send from another thread waits for the loop to run it.
         int ran = 0;
-        var sender = Task.Run(() => loop.Send(_ => ran = Environment.CurrentManagedThreadId, null));
+        var sender = Task.Run(() => loop.Send(_ => ran = Environment.CurrentManagedThreadId, null), TestContext.Current.CancellationToken);
         Assert.True(loop.PumpUntil(() => sender.IsCompleted));
         Assert.Equal(Environment.CurrentManagedThreadId, ran);
     }

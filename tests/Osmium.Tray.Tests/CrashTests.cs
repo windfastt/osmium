@@ -29,10 +29,10 @@ public class CrashTests
 
         rig.Starter.Processes[0].Exit(); // a native crash
         rig.Until(() => ask.IsCompleted && password.IsCompleted && save.IsCompleted && files.IsCompleted, "the safe outcomes");
-        Assert.False(ask.Result);     // Stop: writes nothing
-        Assert.Null(password.Result); // cancelled: the job is canceled, nothing written
-        Assert.Null(save.Result);     // cancelled: nothing queued
-        Assert.Empty(files.Result);
+        Assert.False(ask.Completed());     // Stop: writes nothing
+        Assert.Null(password.Completed()); // cancelled: the job is canceled, nothing written
+        Assert.Null(save.Completed());     // cancelled: nothing queued
+        Assert.Empty(files.Completed());
         rig.Until(() => rig.Launcher.State == WindowState.NotRunning, "the window to be gone");
         var balloon = Assert.Single(rig.Icon.Balloons);
         Assert.Equal("Osmium's window closed unexpectedly.", balloon.Title);
@@ -65,7 +65,7 @@ public class CrashTests
         Assert.False(ask.IsCompleted);
         rig.Loop.Advance(LinkProtocol.HeartbeatInterval);
         rig.Until(() => ask.IsCompleted, "the safe outcome");
-        Assert.False(ask.Result);
+        Assert.False(ask.Completed());
         var balloon = Assert.Single(rig.Icon.Balloons);
         Assert.Equal("Osmium's window is not responding.", balloon.Title);
 

@@ -146,7 +146,7 @@ public class WindowLauncherTests
         pending!.Window = FakeWindow.ConnectNow(rig.Listener, pending);
         pending.Window.Answers.Enqueue(true);
         rig.Until(() => ask.IsCompleted && show.IsCompleted && open.IsCompleted && add.IsCompleted, "the queued requests");
-        Assert.True(ask.Result);
+        Assert.True(ask.Completed());
         Assert.Equal(["open first.osa", "add a.txt | b.txt", "ask Extract anyway?", "show Jobs"], pending.Window.Requests);
     }
 
@@ -160,7 +160,7 @@ public class WindowLauncherTests
         Assert.False(ask.IsCompleted);
         rig.Loop.Advance(TimeSpan.FromSeconds(2));
         rig.Until(() => ask.IsCompleted, "the safe outcome");
-        Assert.False(ask.Result);
+        Assert.False(ask.Completed());
         Assert.True(rig.Starter.Processes[0].Terminated);
         Assert.Equal(1, rig.Launcher.Failures);
         Assert.Equal(WindowState.NotRunning, rig.Launcher.State);
@@ -190,7 +190,7 @@ public class WindowLauncherTests
         using var rig = new TrayRig();
         rig.Loop.Run(() => rig.Launcher.ShowAsync("Compress")); // answered: nothing in flight
         var first = rig.Starter.Processes[0];
-        var may = rig.Loop.Run(() => first.Window.RequestAsync(new MayExitRequest()));
+        var may = rig.Loop.Run(() => first.Window!.RequestAsync(new MayExitRequest()));
         Assert.True(Assert.IsType<MayExitReply>(may).Yes);
         Assert.Equal(WindowState.Exiting, rig.Launcher.State);
         var show = rig.Launcher.ShowAsync("Archives");

@@ -1,6 +1,15 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using System.Security.Principal;
 using Osmium.Core.Serialization;
+using Osmium.Desktop.Ipc;
 using Osmium.Desktop.Link;
+using Osmium.Desktop.Settings;
 using Osmium.Desktop.Shell;
+using Osmium.Tray.Host;
+using Osmium.Tray.Host.Tray;
+using Osmium.Tray.Host.Window;
+using Osmium.Tray.Platform;
 
 [assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(
     System.Runtime.InteropServices.DllImportSearchPath.ApplicationDirectory | System.Runtime.InteropServices.DllImportSearchPath.System32)]
@@ -8,22 +17,166 @@ using Osmium.Desktop.Shell;
 namespace Osmium.Tray;
 
 /// <summary>
-/// <c>Osmium.App.exe</c>, the tray process: the same arguments and exit codes as the app it replaces. This first
-/// version starts, shows nothing and ends; it ends at once on <c>--quit</c>. <c>--selftest-aot-parity &lt;file&gt;
-/// [archives…]</c> writes the parity document (it reads and writes nothing of the user's).
+/// <c>Osmium.App.exe</c>, the tray process: the same arguments and exit codes as the app it replaces. A second process
+/// forwards its command to the running one and exits (0, or 2 when nothing answered); <c>--register</c> and
+/// <c>--unregister</c> change the Explorer integration; <c>--quit</c> ends a running Osmium (or a window process left
+/// after a crash); otherwise this process becomes the tray host on its own Win32 message loop.
+/// <c>--selftest-aot-parity &lt;file&gt; [archives…]</c> writes the parity document (it reads and writes nothing of the
+/// user's).
 /// </summary>
 internal static class Program
 {
     public const string AppUserModelId = "Osmium.Desktop";
 
+    /// <summary>The installer's sentinel (<c>CheckForMutexes</c>, <c>StopRunning</c>); both processes hold it.</summary>
+    public const string Sentinel = "Osmium.App.Running";
+
     [STAThread]
     private static int Main(string[] args)
     {
         // First of all: restrict where native libraries load from (no other code has run yet).
-        Osmium.Desktop.NativeLoading.Restrict();
+        bool restricted = Desktop.NativeLoading.Restrict();
         if (args.Length >= 2 && args[0] == "--selftest-aot-parity")
             return AotParity.RunAsync(args[1], (w, work) => CoreParity.WriteAsync(w, work, args[2..], CancellationToken.None)).GetAwaiter().GetResult();
-        _ = AppCommand.Parse(args); // arguments are checked as today's; nothing runs yet
+        var cmd = AppCommand.Parse(args);
+        if (!OperatingSystem.IsWindows())
+        {
+            Console.Error.WriteLine("Osmium runs on Windows.");
+            return 1;
+        }
+        if (!restricted) AppLog.Warn("The library search order could not be restricted.");
+        return Run(cmd);
+    }
+
+    /// <summary>The message a second process forwards to the running one, as today.</summary>
+    internal static IpcMessage ForwardMessage(AppCommand cmd) => cmd.Kind switch
+    {
+        "quit" => new IpcMessage { Type = "quit" },
+        "invoke" => new IpcMessage { Verb = cmd.Verb, Profile = cmd.Profile, Args = cmd.Paths ?? [], Cwd = Environment.CurrentDirectory },
+        "tray" => new IpcMessage { Type = "ping" },
+        _ => new IpcMessage { Type = "show" },
+    };
+
+    [SupportedOSPlatform("windows")]
+    private static int Run(AppCommand cmd)
+    {
+        try { Native.SetCurrentProcessExplicitAppUserModelID(AppUserModelId); } catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException) { }
+
+        switch (cmd.Kind)
+        {
+            case "register":
+                return Registration.Apply(cmd.Scope, cmd.Features, new SettingsStore(AppPaths.SettingsFile).Load().Integration.QuickProfiles);
+            case "unregister":
+                return Registration.Remove(cmd.Scope);
+        }
+
+        bool selfTest = cmd.Kind == "selftest";
+        string user = UserKey();
+        int session = Process.GetCurrentProcess().SessionId;
+        string pipe, link;
+        Mutex? single = null, running = null;
+        if (selfTest)
+        {
+            // Isolated from any Osmium the user runs: its own pipes and data folders, and neither mutex.
+            var run = Guid.NewGuid();
+            pipe = $"Osmium.SelfTest.{run:N}";
+            link = LinkProtocol.SelfTestPipeName(run);
+            AppPaths.Override = Path.Combine(Path.GetFullPath(cmd.Arg ?? "selftest"), "data");
+        }
+        else
+        {
+            pipe = IpcProtocol.PipeName(user, session);
+            link = LinkProtocol.PipeName(user, session);
+            single = new Mutex(true, $@"Local\Osmium.App.{user}", out bool primary);
+            if (!primary)
+            {
+                // Explorer started this process with the right to take the foreground: hand it to the running instance,
+                // or the window or password prompt it opens stays behind Explorer and typing goes there.
+                try { Native.AllowSetForegroundWindow(Native.AsfwAny); } catch (EntryPointNotFoundException) { }
+                bool ok = IpcProtocol.ForwardAsync(pipe, ForwardMessage(cmd), TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                single.Dispose();
+                return ok ? 0 : 2;
+            }
+            if (cmd.Kind == "quit")
+            {
+                // No tray process runs; a window process may (after a crash): end it as --quit ends Osmium.
+                QuitWindowAlone(link);
+                single.Dispose();
+                return 0;
+            }
+            running = new Mutex(false, Sentinel);
+        }
+
+        var store = new SettingsStore(AppPaths.SettingsFile);
+        var settings = store.Load();
+        LogFile.Install();
+        if (store.LastError is { } err) AppLog.Warn($"settings were unreadable and have been reset ({err}); a backup was kept.");
+
+        _ = Native.CoInitializeEx(0, 0x2); // apartment-threaded: the shell's calls (Explorer, the Recycle Bin)
+        using var window = new TrayWindow();
+        using var icon = new NotifyIcon(window);
+        var platform = new WindowsPlatform(window);
+        var mode = selfTest ? LinkMode.SelfTest : LinkMode.Normal;
+        var launcher = new WindowLauncher(window, new WindowStarter(), new PipeLinkListener(link, mode), mode);
+        TrayHost? host = null;
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            AppLog.Error("fatal: " + e.ExceptionObject);
+            host?.HideIcon();
+            Native.MessageBox(0, (e.ExceptionObject as Exception)?.Message ?? "An unexpected error occurred.", "Osmium — unexpected error", Native.MbOk | Native.MbIconError);
+        };
+        TaskScheduler.UnobservedTaskException += (_, e) => { AppLog.Warn("background task: " + e.Exception.Message); e.SetObserved(); };
+
+        using (host = new TrayHost(store, settings, cmd, pipe, new TrayParts(window, icon, platform), _ => launcher, AppPaths.HistoryFile))
+        {
+            window.Attach(host);
+            launcher.Attach(host);
+            DarkMenus.Apply();
+            window.Post(host.Start);
+            window.Run();
+        }
+        running?.Dispose();
+        single?.Dispose();
         return 0;
+    }
+
+    /// <summary>
+    /// <c>--quit</c> with no tray process: a window process left after a tray crash reconnects every 2 s, so this
+    /// process listens on the link for a few seconds, adopts it for the exit only, asks it to exit as <c>--quit</c> does
+    /// (its unsaved edits are not kept, as today), waits up to 10 s and then ends it.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    private static void QuitWindowAlone(string link)
+    {
+        if (Process.GetProcessesByName(Path.GetFileNameWithoutExtension(ProgramFiles.Window)).Length == 0) return;
+        var found = new TaskCompletionSource<LinkPeer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var listener = new PipeLinkListener(link, LinkMode.Normal);
+        listener.Start(peer => found.TrySetResult(peer));
+        if (!found.Task.Wait(TimeSpan.FromSeconds(5))) return;
+        var peer = found.Task.Result;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            if (peer.Transport.ReceiveAsync(timeout.Token).GetAwaiter().GetResult() is Hello)
+            {
+                peer.Transport.SendAsync(new Welcome(true, LinkMode.Normal, null), timeout.Token).GetAwaiter().GetResult();
+                peer.Transport.SendAsync(new ExitWindow { Id = 1 }, timeout.Token).GetAwaiter().GetResult();
+            }
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or System.Text.Json.JsonException or InvalidDataException) { }
+        try
+        {
+            using var process = Process.GetProcessById(peer.ProcessId);
+            if (!process.WaitForExit(TimeSpan.FromSeconds(10))) process.Kill();
+        }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        peer.Transport.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(1));
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string UserKey()
+    {
+        try { return WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName; }
+        catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { return Environment.UserName; }
     }
 }

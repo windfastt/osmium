@@ -15,6 +15,16 @@ public sealed class TrayCollection
     public const string Name = "tray";
 }
 
+internal static class TaskResults
+{
+    /// <summary>The result of a task the test has already seen complete (pumped on the tray loop).</summary>
+    public static T Completed<T>(this Task<T> task)
+    {
+        Assert.True(task.IsCompleted, "The task has not completed.");
+        return task.GetAwaiter().GetResult();
+    }
+}
+
 /// <summary>A folder for one test under the test's output folder (never the user's data).</summary>
 internal static class Work
 {

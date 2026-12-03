@@ -140,7 +140,7 @@ public class LinkTests
             using var rig = Linked();
             var tooBig = rig.Launcher.AskAsync(new string('q', LinkProtocol.MaxMessage), "Yes", "No", "job", false);
             rig.Until(() => tooBig.IsCompleted, "the refused question's safe outcome");
-            Assert.False(tooBig.Result);
+            Assert.False(tooBig.Completed());
             Assert.True(oversized > LinkProtocol.MaxMessage);
             rig.Window.Answers.Enqueue(true);
             Assert.True(rig.Loop.Run(() => rig.Launcher.AskAsync("Still there?", "Yes", "No", "job", false)));
@@ -238,8 +238,8 @@ public class LinkTests
         var first = rig.Launcher.AskAsync("First?", "Yes", "No", "job one", false);
         var second = rig.Launcher.AskAsync("Second?", "Yes", "No", "job two", false);
         rig.Until(() => first.IsCompleted && second.IsCompleted, "the answers");
-        Assert.True(first.Result);
-        Assert.False(second.Result);
+        Assert.True(first.Completed());
+        Assert.False(second.Completed());
         Assert.Equal(["ask First?", "ask Second?"], rig.Window.Requests.Where(r => r.StartsWith("ask", StringComparison.Ordinal)));
     }
 
