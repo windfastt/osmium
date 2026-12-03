@@ -50,16 +50,24 @@ internal static class StreamCodecs
     /// <summary>A decoder over <paramref name="input"/> (seekable, exactly the compressed data, owned by the result).</summary>
     public static Stream Open(StreamCompression c, Stream input, ImportLimits limits, string name, CancellationToken ct = default)
     {
-        input.Position = 0;
-        return c switch
+        try
         {
-            StreamCompression.None => input,
-            StreamCompression.GZip => new GZipChecked(input),
-            StreamCompression.BZip2 => new BZip2Stream(input, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true),
-            StreamCompression.Xz => new XzDecoder(input, limits, name),
-            StreamCompression.Zstd => ZstdFrames.Open(input, ZstdFrames.Walk(input, limits, name, ct), limits),
-            _ => throw new ArgumentOutOfRangeException(nameof(c)),
-        };
+            input.Position = 0;
+            return c switch
+            {
+                StreamCompression.None => input,
+                StreamCompression.GZip => new GZipChecked(input),
+                StreamCompression.BZip2 => new BZip2Stream(input, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true),
+                StreamCompression.Xz => new XzDecoder(input, limits, name),
+                StreamCompression.Zstd => ZstdFrames.Open(input, ZstdFrames.Walk(input, limits, name, ct), limits),
+                _ => throw new ArgumentOutOfRangeException(nameof(c)),
+            };
+        }
+        catch
+        {
+            input.Dispose(); // the result would have owned it
+            throw;
+        }
     }
 
     /// <summary>The first <paramref name="count"/> decoded bytes (format detection). Memory pre-checks apply; the
@@ -309,6 +317,17 @@ internal static class ZstdFrames
     {
         if (input.CanSeek) input.Position = 0;
         var d = new ZstdSharp.DecompressionStream(input, 1 << 17, checkEndOfStream: true, leaveOpen: false);
+        try { SetWindow(d, layout, limits, walked); }
+        catch
+        {
+            d.Dispose();
+            throw;
+        }
+        return d;
+    }
+
+    private static void SetWindow(ZstdSharp.DecompressionStream d, Layout layout, ImportLimits limits, bool walked)
+    {
         int log = 10;
         if (walked)
             while (log < 31 && (1L << log) < layout.MaxWindow) log++;
@@ -318,6 +337,5 @@ internal static class ZstdFrames
             while (log < 31 && (1L << (log + 1)) <= cap) log++;
         }
         d.SetParameter(ZstdSharp.Unsafe.ZSTD_dParameter.ZSTD_d_windowLogMax, log);
-        return d;
     }
 }

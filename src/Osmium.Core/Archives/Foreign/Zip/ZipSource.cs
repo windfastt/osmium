@@ -152,7 +152,7 @@ internal sealed class ZipSource : ForeignSource
                     ?? throw new CorruptDataException("damaged data (wrong password or damaged file: the password verifier does not match)");
                 long cipher = r.CompressedSize - WinZipAes.Overhead(r.AesStrength);
                 if (cipher < 0) throw new CorruptDataException("damaged data (the entry is too short)");
-                s = aes = new WinZipAesStream(raw, keys.Key, keys.MacKey, cipher);
+                s = aes = new WinZipAesStream(raw, keys.Key, keys.MacKey, cipher, op.Token);
             }
             else
             {
