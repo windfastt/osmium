@@ -20,7 +20,7 @@ public class PlatformTests
     [InlineData(32)]
     public void TheRingFillsClockwiseFromTheTop(int size)
     {
-        uint fill = RingRasteriser.Argb(255, 40, 170, 230);
+        uint fill = RingRasteriser.Token(Desktop.Theming.ColorToken.Live, dark: true);
         var empty = RingRasteriser.Draw(size, 0, false, false, lightTaskbar: false);
         var quarter = RingRasteriser.Draw(size, 7, false, false, lightTaskbar: false);
         var full = RingRasteriser.Draw(size, RingRasteriser.Steps, false, false, lightTaskbar: false);
@@ -41,8 +41,8 @@ public class PlatformTests
     {
         var paused = RingRasteriser.Draw(16, 25, paused: true, failed: false, lightTaskbar: true);
         var failed = RingRasteriser.Draw(16, 25, paused: false, failed: true, lightTaskbar: true);
-        Assert.Equal(RingRasteriser.Argb(255, 240, 170, 40), At(paused, 16, 8, 1));
-        Assert.Equal(RingRasteriser.Argb(255, 232, 70, 60), At(failed, 16, 8, 1));
+        Assert.Equal(RingRasteriser.Token(Desktop.Theming.ColorToken.Warning, dark: false), At(paused, 16, 8, 1));
+        Assert.Equal(RingRasteriser.Token(Desktop.Theming.ColorToken.Danger, dark: false), At(failed, 16, 8, 1));
     }
 
     [Fact]
