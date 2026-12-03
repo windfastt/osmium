@@ -190,6 +190,9 @@ public sealed class ArchiveIndex
             var p = new byte[shared + suffix];
             prev.AsSpan(0, shared).CopyTo(p);
             r2.Raw(suffix).CopyTo(p.AsSpan(shared));
+            // Every writer sorts the paths by their bytes (FORMAT §3): a path that does not come after the one before it
+            // is damage or a crafted file list, never one Osmium wrote.
+            if (i > 0 && p.AsSpan().SequenceCompareTo(prev) <= 0) throw new CorruptDataException("The paths in the file list are not in order.");
             prev = p;
             // '/' is one byte in UTF-8 and never part of another character, so the bytes give the depth.
             if (limits.MaxPathDepth < int.MaxValue && p.AsSpan().Count((byte)'/') + 1 is var depth && depth > limits.MaxPathDepth)

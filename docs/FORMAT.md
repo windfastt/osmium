@@ -154,7 +154,7 @@ varint metaCount · (str key · bytes value)*        e.g. "creator" (UTF-8, what
 - Frame offsets are implicit: `offset(frame k) = headerLength + Σ_{j<k} (gapBefore_j + frameLength_j) + gapBefore_k`.
 - A file is the concatenation of its segments; segments of different files may overlap (dedup). Empty files have no
   segments; every directory (including empty ones) is stored so attributes and times can be restored.
-- Reader invariants: no duplicate paths; Σ segment lengths = size; offset + length ≤ rawSize of the frame; rawSize ≤ 2^30;
+- Reader invariants: every path comes after the one before it in ordinal byte order (so none repeats); Σ segment lengths = size; offset + length ≤ rawSize of the frame; rawSize ≤ 2^30;
   path ≤ 32 KiB; stageCount ≤ 8; decodeMemKiB ≤ the configured limit (otherwise ask before decoding).
 - Readers check the index as they decode it, before they allocate anything for what it declares: every count against
   the bytes that are left (at the fewest bytes an item can take), the entry count and every path's depth against their

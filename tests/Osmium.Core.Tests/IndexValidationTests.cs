@@ -61,6 +61,28 @@ public class IndexValidationTests
         Assert.Contains("outside its block", e.Message);
     }
 
+    [Theory]
+    [InlineData("b", "a")]  // out of order
+    [InlineData("a", "a")]  // the same path twice, in bytes
+    [InlineData("ab", "a")] // a path before its own prefix
+    public void PathsThatAreNotInOrderAreCorrupt(string first, string second)
+    {
+        var idx = new ArchiveIndex();
+        idx.Entries.Add(new ArchiveEntry { Path = "x", Kind = EntryKind.Directory });
+        idx.Entries.Add(new ArchiveEntry { Path = "yy", Kind = EntryKind.Directory });
+        var raw = idx.Serialize();
+        // Each record: length, shared prefix (0), suffix length, the suffix. Swap in paths in the order a writer never uses.
+        int x = Array.IndexOf(raw, (byte)'x'), y = Array.IndexOf(raw, (byte)'y');
+        Assert.Equal(1, raw[x - 1]);
+        Assert.Equal(2, raw[y - 1]);
+        var crafted = raw[..(x - 3)]
+            .Concat(Record(first)).Concat(raw[(x + 3)..(y - 3)]).Concat(Record(second)).Concat(raw[(y + 4)..]).ToArray();
+        var e = Assert.ThrowsAny<IOException>(() => ArchiveIndex.Deserialize(crafted, 0, Reg));
+        Assert.IsType<CorruptDataException>(e);
+
+        static byte[] Record(string path) => [(byte)(path.Length + 4), 0, (byte)path.Length, .. System.Text.Encoding.UTF8.GetBytes(path), 1, 0];
+    }
+
     [Fact]
     public void BlockWithWrappedRawSizeIsCorrupt()
     {
