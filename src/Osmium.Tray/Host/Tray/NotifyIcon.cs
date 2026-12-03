@@ -32,8 +32,12 @@ internal sealed unsafe partial class NotifyIcon(TrayWindow window) : ITrayIcon, 
         var d = Data(NIF_MESSAGE | NIF_ICON | NIF_TIP | NIF_SHOWTIP);
         if (!Shell_NotifyIconW(NIM_ADD, &d))
         {
-            // Explorer may still be starting; the add is retried at the next TaskbarCreated.
-            AppLog.Warn("The notification-area icon was not added (Shell_NotifyIcon NIM_ADD failed).");
+            // Explorer may still be starting; the host tries again. The log says why Windows refused.
+            int error = Marshal.GetLastPInvokeError();
+            bool taskbar;
+            fixed (char* name = "Shell_TrayWnd") taskbar = FindWindowW(name, null) != 0;
+            AppLog.Warn($"The notification-area icon was not added (Shell_NotifyIcon NIM_ADD failed, error {error}; "
+                + $"taskbar window {(taskbar ? "present" : "absent")}).");
             return false;
         }
         d.uVersion = NOTIFYICON_VERSION_4;
@@ -221,9 +225,12 @@ internal sealed unsafe partial class NotifyIcon(TrayWindow window) : ITrayIcon, 
         public nint hbmMask, hbmColor;
     }
 
-    [LibraryImport("shell32.dll")]
+    [LibraryImport("shell32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool Shell_NotifyIconW(uint message, NOTIFYICONDATAW* data);
+
+    [LibraryImport("user32.dll")]
+    private static partial nint FindWindowW(char* className, char* windowName);
 
     private const uint ImageIcon = 1, LrShared = 0x8000;
 

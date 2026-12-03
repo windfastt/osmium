@@ -197,8 +197,18 @@ jobs:
           $tray = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList '--tray' -PassThru
           if (-not (Wait-Log 'Osmium started')) { Fail 'the tray process did not start' }
           if (Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue) { Fail 'the tray process started a window by itself' }
+          # The icon at the first start. A runner whose session has no working notification area refuses it from the
+          # start (the log names Windows' error); then only the Explorer-restart check is skipped.
+          $noTray = $false
+          if (-not (Wait-Log 'Notification-area icon added' 1 35)) {
+            $refused = @(Read-Log | Select-String -SimpleMatch 'NIM_ADD failed')
+            if ($refused.Count -eq 0) { Fail 'the notification-area icon was not added and the log does not say why' }
+            $noTray = $true
+            Write-Host "::notice title=Smoke::This runner's session has no working notification area: $($refused[0].Line.Trim()). The Explorer-restart check is skipped."
+          } else { Write-Host 'ok    the notification-area icon was added' }
           # Explorer restarts: the icon is added again (log line).
-          if (Get-Process -Name explorer -ErrorAction SilentlyContinue) {
+          if ($noTray) { Write-Host 'skip  the icon after an Explorer restart (no notification area on this runner)' }
+          elseif (Get-Process -Name explorer -ErrorAction SilentlyContinue) {
             Stop-Process -Name explorer -Force
             Start-Process explorer.exe
             if (-not (Wait-Log 'Notification-area icon added again after Explorer restarted' 1 60)) { Fail 'the icon was not added again after Explorer restarted' }

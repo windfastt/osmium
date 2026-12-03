@@ -834,7 +834,6 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _iconAdded = _icon.Add();
         if (_iconAdded)
         {
-            if (!afterRestart && attempt == 1) return;
             _lastTooltip = null;
             _lastProgress = null;
             Refresh();
