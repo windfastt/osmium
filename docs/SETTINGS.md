@@ -97,7 +97,7 @@ Encryption defaults.
 
 | Setting | Default | Range / choices | Notes |
 |---|---|---|---|
-| **Encrypt new archives by default**<br>Ticks Encrypt on the Compress page. Explorer quick-compress and watch folders do not encrypt. | off |  |  |
+| **Encrypt new archives by default**<br>Ticks Encrypt on the Compress page, and Explorer quick-compress asks for a password. Watch folders pause while it is on, because they cannot ask for one. | off |  |  |
 | **Password protection**<br>How much work every password guess costs, for new encrypted archives. Standard: Argon2id with 1 GiB of memory, about a second to open. Strong: 2 GiB, about three times as long. Maximum: 4 GiB, about six times as long; PCs with less than 8 GB of memory may not open it. Compatible: PBKDF2, which Osmium 0.1 can open, but guessing is far cheaper. | Standard | Standard · Strong · Maximum · Compatible |  |
 | **PBKDF2 iterations**<br>For Compatible protection only. Higher = slower guessing and slower to open. | 600000 | 100,000 – 20,000,000 | advanced, shown when `Protection=Compatible` |
 | **Remember passwords until Osmium exits**<br> | off |  |  |

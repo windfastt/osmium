@@ -111,7 +111,7 @@ public class ProtectionSettingsTests
     public void TheSettingsSayWhatTheyDo()
     {
         var s = new OsmiumSettings();
-        Assert.Equal("Ticks Encrypt on the Compress page. Explorer quick-compress and watch folders do not encrypt.",
+        Assert.Equal("Ticks Encrypt on the Compress page, and Explorer quick-compress asks for a password. Watch folders pause while it is on, because they cannot ask for one.",
             Setting(s, "Security.EncryptByDefault").Description);
         var protection = Setting(s, "Security.Protection");
         Assert.Equal(["Standard", "Strong", "Maximum", "Compatible"], protection.Choices);

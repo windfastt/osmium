@@ -134,7 +134,7 @@ public sealed class PerformanceSettings
 [SettingsCategory("Security", Order = 6, Glyph = "", Description = "Encryption defaults.")]
 public sealed class SecuritySettings
 {
-    [Setting("Encrypt new archives by default", Description = "Ticks Encrypt on the Compress page. Explorer quick-compress and watch folders do not encrypt.", Order = 0)]
+    [Setting("Encrypt new archives by default", Description = "Ticks Encrypt on the Compress page, and Explorer quick-compress asks for a password. Watch folders pause while it is on, because they cannot ask for one.", Order = 0)]
     public bool EncryptByDefault { get; set; }
     [Setting("Password protection", Description = "How much work every password guess costs, for new encrypted archives. Standard: Argon2id with 1 GiB of memory, about a second to open. Strong: 2 GiB, about three times as long. Maximum: 4 GiB, about six times as long; PCs with less than 8 GB of memory may not open it. Compatible: PBKDF2, which Osmium 0.1 can open, but guessing is far cheaper.", Order = 1)]
     public PasswordProtection Protection { get; set; } = PasswordProtection.Standard;
