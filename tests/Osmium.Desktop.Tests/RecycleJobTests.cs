@@ -15,7 +15,7 @@ public sealed class RecycleJobTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-recycle-jobs-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-recycle-jobs-");
     private readonly FakeRecycler _bin;
     private readonly string _photos, _notes;
 
@@ -32,8 +32,7 @@ public sealed class RecycleJobTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private string Write(string rel, string text = "some text")

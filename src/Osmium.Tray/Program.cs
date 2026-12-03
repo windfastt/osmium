@@ -22,7 +22,10 @@ namespace Osmium.Tray;
 /// <c>--unregister</c> change the Explorer integration; <c>--quit</c> ends a running Osmium (or a window process left
 /// after a crash); otherwise this process becomes the tray host on its own Win32 message loop.
 /// <c>--selftest-aot-parity &lt;file&gt; [archives…]</c> writes the parity document (it reads and writes nothing of the
-/// user's).
+/// user's). <c>--selftest-ui &lt;dir&gt; [dark]</c> runs the self-test in both processes, isolated from any Osmium the user
+/// runs (its own pipes, no mutex, every data folder under &lt;dir&gt;), and exits with 0 when no step failed; with
+/// <c>--probe &lt;page&gt;</c> the window shows that page (<c>shell</c>: the shell and the kit) for the accessibility probe
+/// instead, and waits until the probe ends both processes.
 /// </summary>
 internal static class Program
 {
@@ -94,12 +97,13 @@ internal static class Program
             link = LinkProtocol.PipeName(user, session);
             Step("single-instance mutex");
             single = new Mutex(true, $@"Local\Osmium.App.{user}", out bool primary);
+            if (!primary) primary = TakeAbandoned(single);
             if (!primary)
             {
-                // Explorer started this process with the right to take the foreground: hand it to the running instance,
-                // or the window or password prompt it opens stays behind Explorer and typing goes there.
-                try { Native.AllowSetForegroundWindow(Native.AsfwAny); } catch (EntryPointNotFoundException) { }
-                bool ok = IpcProtocol.ForwardAsync(pipe, ForwardMessage(cmd), TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                // Explorer started this process with the right to take the foreground: hand it to the running instance
+                // (and only to it), or the window or password prompt it opens stays behind Explorer.
+                bool ok = IpcProtocol.ForwardAsync(pipe, ForwardMessage(cmd), TimeSpan.FromSeconds(10),
+                    connected: pid => { if (pid != 0) Native.AllowSetForegroundWindow(pid); }).GetAwaiter().GetResult();
                 single.Dispose();
                 return ok ? 0 : 2;
             }
@@ -118,6 +122,15 @@ internal static class Program
         Step("module check");
         ModuleCheck.CheckThisProcess(trayProcess: true);
         Step("settings");
+        bool dark = selfTest && cmd.Paths?.Contains("dark", StringComparer.OrdinalIgnoreCase) == true;
+        if (selfTest && !File.Exists(AppPaths.SettingsFile))
+        {
+            // The run's own settings: its theme, whatever Windows uses.
+            var initial = new OsmiumSettings();
+            initial.General.Theme = dark ? ThemeMode.Dark : ThemeMode.Light;
+            Directory.CreateDirectory(Path.GetDirectoryName(AppPaths.SettingsFile)!);
+            new SettingsStore(AppPaths.SettingsFile).Save(initial);
+        }
         var store = new SettingsStore(AppPaths.SettingsFile);
         var settings = store.Load();
         if (store.LastError is { } err) AppLog.Warn($"settings were unreadable and have been reset ({err}); a backup was kept.");
@@ -131,11 +144,19 @@ internal static class Program
         var platform = new WindowsPlatform(window);
         var mode = selfTest ? LinkMode.SelfTest : LinkMode.Normal;
         Step("the link's server");
-        var launcher = new WindowLauncher(window, new WindowStarter(), new PipeLinkListener(link, mode), mode);
+        string outDir = Path.GetFullPath(cmd.Arg ?? "selftest");
+        var selfTestRun = selfTest ? new SelfTest.TraySelfTest(outDir, dark, window, window.Handle) : null;
+        // "--probe <page>": the accessibility probe's run; the window shows the page (or the shell and the kit) and waits.
+        int probeAt = cmd.Paths is { } extra ? Array.FindIndex(extra, a => a == "--probe") : -1;
+        string? probe = probeAt >= 0 && probeAt + 1 < cmd.Paths!.Length ? cmd.Paths[probeAt + 1] : null;
+        var starter = new WindowStarter(selfTest
+            ? ["--selftest-out", outDir, .. dark ? new[] { "--selftest-dark" } : [], .. probe is null ? [] : new[] { "--selftest-probe", probe }]
+            : null);
+        var launcher = new WindowLauncher(window, starter, new PipeLinkListener(link, mode), mode);
         TrayHost? host = null;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
-            AppLog.Error("fatal: " + e.ExceptionObject);
+            RecordFatal(e.ExceptionObject);
             host?.HideIcon();
             if (Environment.UserInteractive && Environment.GetEnvironmentVariable("CI") is null)
                 Native.MessageBox(0, (e.ExceptionObject as Exception)?.Message ?? "An unexpected error occurred.", "Osmium — unexpected error", Native.MbOk | Native.MbIconError);
@@ -147,15 +168,35 @@ internal static class Program
         {
             window.Attach(host);
             launcher.Attach(host);
+            if (selfTestRun is not null)
+            {
+                host.SelfTestHandler = selfTestRun.Handle;
+                window.Post(() => selfTestRun.Start(host, launcher));
+            }
             Step("the menu's theme");
             DarkMenus.Apply();
             Step("the message loop");
             window.Post(host.Start);
             window.Run();
         }
+        LogFile.Flush(TimeSpan.FromSeconds(2));
         running?.Dispose();
         single?.Dispose();
-        return 0;
+        return selfTestRun?.ExitCode ?? 0;
+    }
+
+    /// <summary>
+    /// The single-instance mutex exists but its owner may have ended without releasing it (a crash): then this process
+    /// takes it and runs, instead of forwarding to nobody. True when this process now owns it.
+    /// </summary>
+    internal static bool TakeAbandoned(Mutex single)
+    {
+        try { return single.WaitOne(0); }
+        catch (AbandonedMutexException)
+        {
+            AppLog.Warn("The previous Osmium ended without releasing its single-instance lock; this one takes over.");
+            return true;
+        }
     }
 
     /// <summary>
@@ -196,5 +237,13 @@ internal static class Program
     {
         try { return WindowsIdentity.GetCurrent().User?.Value ?? Environment.UserName; }
         catch (Exception e) when (e is System.Security.SecurityException or UnauthorizedAccessException) { return Environment.UserName; }
+    }
+
+    /// <summary>Logs the exception that ends the process: the log writes at once from here on, so this line and every
+    /// line queued before it are in the file before the process ends.</summary>
+    internal static void RecordFatal(object exception)
+    {
+        LogFile.Flush(TimeSpan.FromSeconds(2));
+        AppLog.Error("fatal: " + exception);
     }
 }

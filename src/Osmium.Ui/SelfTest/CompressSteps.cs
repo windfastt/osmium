@@ -59,19 +59,35 @@ internal static partial class SelfTest
 
         ctx.Step("Compress page: ZIP", () =>
         {
+            // A folder of its own holding exactly the sample files: the first job's .osa sits beside them in the sample
+            // folder, and the page still lists the files that job compressed.
+            string folder = Path.Combine(ctx.TempDir, "ZIP sample");
+            Directory.CreateDirectory(folder);
+            foreach (var f in ctx.SampleFiles) File.Copy(f, Path.Combine(folder, Path.GetFileName(f)), overwrite: true);
+            page.Clear();
             page.SelectFormat(zip: true);
-            page.AddPaths([ctx.SampleFolder]);
-            ctx.Pump();
-            ctx.Shoot(main, "page-compress-zip", "Compress page with ZIP file chosen: what does not apply to ZIP files is off, and the line says why");
-            Audit(ctx, main, "Compress page, ZIP");
-            var start = page.StartCompressionAsync();
-            ctx.Await(start);
-            var job = WaitForJob(ctx, start.Result ?? throw new InvalidOperationException("the Compress button started no ZIP job"));
-            if (job.State != JobState.Completed || job.LeftOut != 0) throw new InvalidOperationException($"the ZIP job ended {job.State}, {job.LeftOut} left out: {job.Error}");
-            using var zip = System.IO.Compression.ZipFile.OpenRead(job.Output!);
-            if (zip.Entries.Count(e => e.Length > 0) != ctx.SampleFiles.Count) throw new InvalidOperationException("the ZIP file does not hold every sample file");
-            page.SelectFormat(zip: false);
-            ctx.RestoreMain();
+            try
+            {
+                page.AddPaths([folder]);
+                ctx.Pump();
+                ctx.Shoot(main, "page-compress-zip", "Compress page with ZIP file chosen: what does not apply to ZIP files is off, and the line says why");
+                Audit(ctx, main, "Compress page, ZIP");
+                var start = page.StartCompressionAsync();
+                ctx.Await(start);
+                var job = WaitForJob(ctx, start.Result ?? throw new InvalidOperationException("the Compress button started no ZIP job"));
+                if (job.State != JobState.Completed || job.LeftOut != 0) throw new InvalidOperationException($"the ZIP job ended {job.State}, {job.LeftOut} left out: {job.Error}");
+                using var zip = System.IO.Compression.ZipFile.OpenRead(job.Output!);
+                var held = zip.Entries.Where(e => e.Name.Length > 0).Select(e => e.Name).Order(StringComparer.Ordinal).ToList();
+                var want = ctx.SampleFiles.Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal).ToList();
+                if (!held.SequenceEqual(want))
+                    throw new InvalidOperationException($"the ZIP file holds {string.Join(", ", held)} instead of the sample files {string.Join(", ", want)}");
+            }
+            finally
+            {
+                page.SelectFormat(zip: false);
+                page.Clear();
+                ctx.RestoreMain();
+            }
         });
 
         ctx.Step("Jobs: left out", () =>
@@ -81,14 +97,23 @@ internal static partial class SelfTest
             File.Copy(ctx.SampleFiles[0], Path.Combine(folder, Path.GetFileName(ctx.SampleFiles[0])));
             try { File.CreateSymbolicLink(Path.Combine(folder, "link.txt"), ctx.SampleFiles[0]); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ctx.Note("symbolic links cannot be made here: " + e.Message); return; }
-            page.AddPaths([folder]);
-            page.SelectProfile("fast");
-            var start = page.StartCompressionAsync();
-            ctx.Await(start);
-            var job = WaitForJob(ctx, start.Result ?? throw new InvalidOperationException("no job for the folder with a link"));
-            if (job.LeftOut != 1 || TrayText.FinishedStatus(job) != "Completed — 1 file left out")
-                throw new InvalidOperationException($"expected one file left out, got {job.LeftOut}: {TrayText.FinishedStatus(job)}");
-            ctx.RestoreMain();
+            page.Clear();
+            page.SelectFormat(zip: false);
+            try
+            {
+                page.AddPaths([folder]);
+                page.SelectProfile("fast");
+                var start = page.StartCompressionAsync();
+                ctx.Await(start);
+                var job = WaitForJob(ctx, start.Result ?? throw new InvalidOperationException("no job for the folder with a link"));
+                if (job.LeftOut != 1 || TrayText.FinishedStatus(job) != "Completed — 1 file left out")
+                    throw new InvalidOperationException($"expected one file left out, got {job.LeftOut}: {TrayText.FinishedStatus(job)}");
+            }
+            finally
+            {
+                page.Clear();
+                ctx.RestoreMain();
+            }
         });
 
         ctx.Step("Compress page: empty", () =>

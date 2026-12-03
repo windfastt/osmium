@@ -282,6 +282,14 @@ public sealed class MainWindow : Window
         return true;
     }
 
+    /// <summary>Closes the window without asking about unsaved edits, which are discarded (the self-test's close and
+    /// reopen cycles).</summary>
+    internal void CloseDiscarding()
+    {
+        _closeConfirmed = true;
+        Close();
+    }
+
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);

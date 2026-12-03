@@ -108,7 +108,8 @@ public sealed class OsaWriter : IDisposable
 
     /// <summary>
     /// Checks the options (an empty password or text that cannot be stored: <see cref="ArgumentException"/>; key
-    /// derivation outside the limits or below the minimum, or needing more memory than this PC has or than
+    /// derivation outside the limits, below the minimum or above the work of the strongest preset, or needing more
+    /// memory than this PC has or than
     /// <see cref="OsaWriterOptions.KdfMemoryLimit"/>: refused), derives the key, and only then creates the temporary file.
     /// </summary>
     public OsaWriter(string finalPath, OsaWriterOptions? options = null)

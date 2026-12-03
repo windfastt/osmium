@@ -20,7 +20,7 @@ public class PlatformTests
     [InlineData(32)]
     public void TheRingFillsClockwiseFromTheTop(int size)
     {
-        uint fill = RingRasteriser.Argb(255, 40, 170, 230);
+        uint fill = RingRasteriser.Token(Desktop.Theming.ColorToken.Live, dark: true);
         var empty = RingRasteriser.Draw(size, 0, false, false, lightTaskbar: false);
         var quarter = RingRasteriser.Draw(size, 7, false, false, lightTaskbar: false);
         var full = RingRasteriser.Draw(size, RingRasteriser.Steps, false, false, lightTaskbar: false);
@@ -41,8 +41,8 @@ public class PlatformTests
     {
         var paused = RingRasteriser.Draw(16, 25, paused: true, failed: false, lightTaskbar: true);
         var failed = RingRasteriser.Draw(16, 25, paused: false, failed: true, lightTaskbar: true);
-        Assert.Equal(RingRasteriser.Argb(255, 240, 170, 40), At(paused, 16, 8, 1));
-        Assert.Equal(RingRasteriser.Argb(255, 232, 70, 60), At(failed, 16, 8, 1));
+        Assert.Equal(RingRasteriser.Token(Desktop.Theming.ColorToken.Warning, dark: false), At(paused, 16, 8, 1));
+        Assert.Equal(RingRasteriser.Token(Desktop.Theming.ColorToken.Danger, dark: false), At(failed, 16, 8, 1));
     }
 
     [Fact]
@@ -78,14 +78,43 @@ public class PlatformTests
     }
 
     [Fact]
+    public void KeepAwakeIsAskedOnlyWhileBusyAndClearedOtherwise()
+    {
+        Assert.Equal(Native.EsContinuous | Native.EsSystemRequired, WindowsPlatform.ExecutionState(busy: true, keepAwake: true));
+        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: true, keepAwake: false)); // turned off mid-job
+        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: false, keepAwake: false)); // the queue emptied
+        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: false, keepAwake: true));
+    }
+
+    [Fact]
+    public void TheFatalLineAndWhatWasQueuedBeforeItAreWrittenAtOnce()
+    {
+        Work.Isolate();
+        var sink = AppLog.Sink;
+        try
+        {
+            string file = LogFile.PathOf(DateTime.Now);
+            if (File.Exists(file)) File.Delete(file);
+            LogFile.Install();
+            string queued = "queued " + Guid.NewGuid().ToString("N");
+            AppLog.Info(queued);
+            Program.RecordFatal(new InvalidOperationException("the last words"));
+            string text = File.ReadAllText(file);
+            Assert.Contains(queued, text, StringComparison.Ordinal);
+            Assert.Contains("fatal: System.InvalidOperationException: the last words", text, StringComparison.Ordinal);
+        }
+        finally { AppLog.Sink = sink; }
+    }
+
+    [Fact]
     public void TheLogFileGetsOneLinePerEntryInTheDaysFile()
     {
         Work.Isolate();
         var day = new DateTime(2026, 12, 3, 9, 15, 0, DateTimeKind.Local);
         string file = LogFile.PathOf(day);
         if (File.Exists(file)) File.Delete(file);
-        LogFile.Write(new LogEntry(day, "info", "first"));
-        LogFile.Write(new LogEntry(day.AddSeconds(1), "warn", "second"));
+        LogFile.WriteNow(new LogEntry(day, "info", "first"));
+        LogFile.WriteNow(new LogEntry(day.AddSeconds(1), "warn", "second"));
         Assert.Equal(["09:15:00.000 [info] first", "09:15:01.000 [warn] second"], File.ReadAllLines(file));
     }
 }
@@ -108,5 +137,24 @@ public class ProgramArgsTests
         Assert.Equal(("invoke", "open"), (open.Type, open.Verb));
         var compress = Program.ForwardMessage(AppCommand.Parse([Path.Combine("x", "b.txt")]));
         Assert.Equal("compress-dialog", compress.Verb);
+    }
+
+    [Fact]
+    public void ASingleInstanceLockLeftByACrashedOsmiumIsTakenOver()
+    {
+        string name = "Osmium.Test." + Guid.NewGuid().ToString("N");
+        var crashed = new Thread(() => new Mutex(true, name, out _)); // owns it and ends without releasing it
+        crashed.Start();
+        crashed.Join();
+        using var mine = new Mutex(true, name, out bool created);
+        Assert.False(created);
+        Assert.True(Program.TakeAbandoned(mine));
+
+        using var held = new Mutex(true, name + ".held", out _);
+        bool otherTook = true;
+        var other = new Thread(() => { using var m = new Mutex(false, name + ".held"); otherTook = Program.TakeAbandoned(m); });
+        other.Start();
+        other.Join();
+        Assert.False(otherTook); // a running owner keeps it
     }
 }

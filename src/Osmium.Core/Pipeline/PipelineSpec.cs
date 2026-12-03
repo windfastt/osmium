@@ -80,6 +80,7 @@ public sealed class PipelineSpec : IEquatable<PipelineSpec>
             int id = r.Int(65535);
             stages.Add(BlockDescriptor.StoredStage(id, ParamValues.Deserialize(r.Bytes(4096)), registry, null));
         }
+        if (!r.End) throw new InvalidDataException("Trailing bytes after the pipeline.");
         return BlockDescriptor.Pipeline(stages, null);
     }
 

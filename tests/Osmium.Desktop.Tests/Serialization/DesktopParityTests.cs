@@ -51,6 +51,9 @@ public class DesktopParityTests
         Assert.Equal(JsonSerializer.Serialize(new OsmiumSettings(), reflection), json.GetProperty("settingsDefault").GetString());
         Assert.Equal(JsonSerializer.Serialize(JsonSerializer.Deserialize<OsmiumSettings>(DesktopParity.SettingsSample, reflection), reflection),
             json.GetProperty("settingsReadAndWritten").GetString());
-        Assert.Equal(json.GetProperty("settingsReadAndWritten").GetString(), json.GetProperty("settingsCloned").GetString());
+        // A clone is repaired like a load: the sample's out-of-range CM memory is clamped into its range.
+        var normalized = JsonSerializer.Deserialize<OsmiumSettings>(DesktopParity.SettingsSample, reflection)!;
+        SettingsNormalizer.Normalize(normalized);
+        Assert.Equal(JsonSerializer.Serialize(normalized, reflection), json.GetProperty("settingsCloned").GetString());
     }
 }
