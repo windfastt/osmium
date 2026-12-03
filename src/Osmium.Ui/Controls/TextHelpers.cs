@@ -60,3 +60,40 @@ public sealed class MiddleEllipsis : TextBlock
         new FormattedText(text, System.Globalization.CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(FontFamily, FontStyle, FontWeight), FontSize, null).Width;
 }
+
+/// <summary>How paths wrap when they are shown whole (a message dialog's path line).</summary>
+public static class PathText
+{
+    /// <summary>The zero-width space: a break opportunity that shows nothing.</summary>
+    public const char Break = '\u200B';
+
+    /// <summary>The word joiner: no break here (after a space or a hyphen inside a name).</summary>
+    public const char Join = '\u2060';
+
+    /// <summary>
+    /// <paramref name="path"/> for display, wrapping only after a separator: a break opportunity after each <c>\</c> and
+    /// <c>/</c>, none inside a name (no break after its spaces and hyphens), none between a drive and its first
+    /// separator ("C:\" stays together) and none inside the leading run of a network path ("\\server"). The path itself
+    /// (copied, read aloud) never carries these characters; <see cref="Plain"/> removes them.
+    /// </summary>
+    public static string Breakable(string path)
+    {
+        var sb = new System.Text.StringBuilder(path.Length + path.Length / 4);
+        bool leading = true;
+        for (int i = 0; i < path.Length; i++)
+        {
+            char c = path[i];
+            sb.Append(c);
+            bool separator = c is '\\' or '/';
+            leading &= separator;
+            if (i + 1 == path.Length) break;
+            bool nextIsSeparator = path[i + 1] is '\\' or '/';
+            if (separator && !nextIsSeparator && !leading) sb.Append(Break);
+            else if (c is ' ' or '-' or '\u2010' or '\t') sb.Append(Join);
+        }
+        return sb.ToString();
+    }
+
+    /// <summary>The path a display string from <see cref="Breakable"/> shows.</summary>
+    public static string Plain(string display) => display.Replace(Break.ToString(), "", StringComparison.Ordinal).Replace(Join.ToString(), "", StringComparison.Ordinal);
+}

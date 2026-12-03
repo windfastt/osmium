@@ -34,16 +34,20 @@ public static partial class Tokens
 
     public static Color ColorOf(ColorToken token, bool dark) => Color.FromUInt32(0xFF000000u | (uint)ColorTokens.Get(token, dark));
 
-    /// <summary>The token colours in high contrast: the system colours on Windows, a black-and-white set elsewhere.</summary>
+    private static uint Sys(int index, uint fallback) => OperatingSystem.IsWindows() ? FromColorRef(GetSysColor(index)) : fallback;
+
+    /// <summary>
+    /// The token colours in high contrast: the system colours on Windows, a black-and-white set elsewhere. Secondary and
+    /// muted text is WindowText like all enabled text: in high contrast GrayText means disabled, so only
+    /// <see cref="HighContrastDisabledText"/> uses it.
+    /// </summary>
     public static Color HighContrastColorOf(ColorToken token)
     {
-        uint Sys(int index, uint fallback) => OperatingSystem.IsWindows() ? FromColorRef(GetSysColor(index)) : fallback;
         uint window = Sys(5, 0x000000), text = Sys(8, 0xFFFFFF), highlight = Sys(13, 0x1AEBFF), highlightText = Sys(14, 0x000000),
-            gray = Sys(17, 0x3FF23F), hot = Sys(26, 0x75E9FC);
+            hot = Sys(26, 0x75E9FC);
         uint value = token switch
         {
             ColorToken.Page or ColorToken.Card or ColorToken.Sunk or ColorToken.Code or ColorToken.Subtle => window,
-            ColorToken.Muted => gray,
             ColorToken.Accent or ColorToken.AccentHover or ColorToken.AccentPressed or ColorToken.Focus or ColorToken.Mark => highlight,
             ColorToken.AccentText => highlightText,
             ColorToken.AccentInk => hot,
@@ -51,6 +55,12 @@ public static partial class Tokens
         };
         return Color.FromUInt32(0xFF000000u | value);
     }
+
+    /// <summary>The text of disabled controls in high contrast: the system's GrayText.</summary>
+    public static Color HighContrastDisabledText() => Color.FromUInt32(0xFF000000u | Sys(17, 0x3FF23F));
+
+    /// <summary>The resource disabled controls draw their text in: Muted in light and dark, GrayText in high contrast.</summary>
+    public const string DisabledText = "DisabledText";
 
     private static uint FromColorRef(uint bgr) => ((bgr & 0xFF) << 16) | (bgr & 0xFF00) | ((bgr >> 16) & 0xFF);
 
@@ -60,16 +70,16 @@ public static partial class Tokens
     /// <summary>Puts the light, dark and high-contrast dictionaries into <paramref name="resources"/>.</summary>
     public static void Install(IResourceDictionary resources)
     {
-        resources.ThemeDictionaries[ThemeVariant.Light] = Build(t => ColorOf(t, dark: false));
-        resources.ThemeDictionaries[ThemeVariant.Dark] = Build(t => ColorOf(t, dark: true));
-        resources.ThemeDictionaries[HighContrast] = Build(HighContrastColorOf);
+        resources.ThemeDictionaries[ThemeVariant.Light] = Build(t => ColorOf(t, dark: false), ColorOf(ColorToken.Muted, dark: false));
+        resources.ThemeDictionaries[ThemeVariant.Dark] = Build(t => ColorOf(t, dark: true), ColorOf(ColorToken.Muted, dark: true));
+        resources.ThemeDictionaries[HighContrast] = Build(HighContrastColorOf, HighContrastDisabledText());
     }
 
     /// <summary>Rebuilds the high-contrast dictionary from the current system colours (they change with the theme).</summary>
     public static void RefreshHighContrast(IResourceDictionary resources) =>
-        resources.ThemeDictionaries[HighContrast] = Build(HighContrastColorOf);
+        resources.ThemeDictionaries[HighContrast] = Build(HighContrastColorOf, HighContrastDisabledText());
 
-    private static ResourceDictionary Build(Func<ColorToken, Color> color)
+    private static ResourceDictionary Build(Func<ColorToken, Color> color, Color disabled)
     {
         var d = new ResourceDictionary();
         foreach (var token in Enum.GetValues<ColorToken>())
@@ -79,6 +89,7 @@ public static partial class Tokens
             d[token + "Color"] = c;
         }
         // A selected row: Accent at about an eighth over Card, so the row's text keeps its colour and contrast.
+        d[DisabledText] = new SolidColorBrush(disabled);
         d["SelectionFill"] = new SolidColorBrush(color(ColorToken.Accent), 0.14);
         return d;
     }

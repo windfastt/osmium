@@ -21,8 +21,9 @@ public enum MessageKind { Info, Error, Question, Warning }
 [LayoutStrict]
 public sealed partial class MessageDialog : ThemedDialog
 {
-    internal MessageDialog(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault = false)
+    internal MessageDialog(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault = false, string? path = null)
     {
+        Path = path;
         Kind = kind;
         Text = text;
         Title = title;
@@ -43,7 +44,16 @@ public sealed partial class MessageDialog : ThemedDialog
             _ => Tokens.WarningText,
         }));
         var message = new TextBlock { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
-        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { glyph, message } };
+        Control words = message;
+        if (path is not null)
+        {
+            // The path on its own line in the mono role, wrapping only after a separator; it is read aloud and copied
+            // as it is.
+            var line = new TextBlock { Text = PathText.Breakable(path), TextWrapping = TextWrapping.Wrap, MaxWidth = 480, Classes = { "mono" } };
+            Avalonia.Automation.AutomationProperties.SetName(line, path);
+            words = new StackPanel { Spacing = 8, Children = { message, line } };
+        }
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 16, Children = { glyph, words } };
         Body = row;
         if (yes is null)
         {
@@ -59,6 +69,9 @@ public sealed partial class MessageDialog : ThemedDialog
     public MessageKind Kind { get; }
     public string Text { get; }
 
+    /// <summary>The path the message is about, shown on its own line (null: none).</summary>
+    public string? Path { get; }
+
     /// <summary>True when the dialog was answered with its first word (or OK).</summary>
     public bool Answer { get; private set; }
 
@@ -67,7 +80,7 @@ public sealed partial class MessageDialog : ThemedDialog
 
     /// <summary>What Ctrl+C copies: the title, the text and the buttons' words, as Windows' own message boxes do.</summary>
     public string CopyText =>
-        string.Join(Environment.NewLine, Title, "", Text, "", string.Join("   ", Buttons.Select(b => b.Content as string)));
+        string.Join(Environment.NewLine, new[] { Title, "", Text, Path, "", string.Join("   ", Buttons.Select(b => b.Content as string)) }.OfType<string>());
 
     protected override void OnKeyDown(Avalonia.Input.KeyEventArgs e)
     {

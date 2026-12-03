@@ -8,6 +8,9 @@ using Osmium.Ui.Dialogs;
 using Osmium.Ui.Host;
 using Osmium.Ui.Kit;
 using Osmium.Ui.Shell;
+using Osmium.Ui.Theming;
+using Avalonia.Media;
+using Avalonia.VisualTree;
 
 namespace Osmium.Ui.Tests.Kit;
 
@@ -63,7 +66,7 @@ public class SpecimenTests
     private static MessageDialog Dialog(string id) => id switch
     {
         "dialog-message-info" => Ui.BuildMessage(MessageKind.Info, "The archive was tested: 1,204 files, no errors.", "photos.osa", null, null),
-        "dialog-message-error" => Ui.BuildMessage(MessageKind.Error, "Osmium could not write " + LongPath + ". The disk is full.", "Compress", null, null),
+        "dialog-message-error" => Ui.BuildMessage(MessageKind.Error, "Osmium could not write the archive: the disk is full.", "Compress", null, null, path: LongPath),
         "dialog-message-confirm" => Ui.BuildMessage(MessageKind.Question, "Remove the 3 finished jobs from the list?", "Jobs", "Yes", "No"),
         _ => Ui.BuildMessage(MessageKind.Warning, Expansion, "photos.zip", "Extract anyway", "Stop"),
     };
@@ -123,6 +126,62 @@ public class SpecimenTests
         Avalonia.Threading.Dispatcher.UIThread.RunJobs();
         Assert.False(d.Answer);
         Assert.False(d.IsVisible);
+    });
+
+    [Fact]
+    public void APathWrapsOnlyAfterASeparator()
+    {
+        Assert.Equal("C:\\\u200BUsers\\\u200Bsomeone\\\u200Ba.osa", PathText.Breakable(@"C:\Users\someone\a.osa"));
+        Assert.Equal("\\\\server\\\u200Bshare\\\u200Bx", PathText.Breakable(@"\\server\share\x"));
+        Assert.Equal("/home/\u200Bme/\u200Bf", PathText.Breakable("/home/me/f"));
+        Assert.Equal("a \u2060b-\u2060c\\\u200Bd", PathText.Breakable(@"a b-c\d"));
+        Assert.Equal("dir\\", PathText.Breakable("dir\\"));
+        Assert.Equal("name.osa", PathText.Breakable("name.osa"));
+    }
+
+    [Fact]
+    public Task TheErrorsPathIsOnItsOwnLineAndCopiedAsItIs() => Headless.Run(() =>
+    {
+        var d = Dialog("dialog-message-error");
+        Render.Show(d);
+        var line = d.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Classes.Contains("mono"));
+        Assert.Equal(LongPath, PathText.Plain(line.Text!));
+        Assert.Equal(LongPath, Avalonia.Automation.AutomationProperties.GetName(line));
+        Assert.Contains(LongPath, d.CopyText, StringComparison.Ordinal);
+        Assert.DoesNotContain(PathText.Break, d.CopyText);
+        Assert.DoesNotContain(PathText.Join, d.CopyText);
+        // Every wrapped line but the last ends right after a separator.
+        foreach (var l in line.TextLayout.TextLines.SkipLast(1))
+        {
+            string text = line.Text!.Substring(l.FirstTextSourceIndex, l.Length).TrimEnd(PathText.Break, PathText.Join);
+            Assert.True(text.EndsWith('\\'), $"a line of the path ends inside a name: '{text}'");
+        }
+        Assert.True(line.TextLayout.TextLines.Count > 1);
+        d.Close();
+    });
+
+    // ------------------------------------------------------------------ high contrast
+
+    [Fact]
+    public Task InHighContrastOnlyDisabledTextIsGrayText() => Headless.Run(() =>
+    {
+        var gray = Tokens.HighContrastDisabledText();
+        foreach (var part in new[] { 1, 2 })
+        {
+            var w = Render.Host(new Specimen(part), 1040, 1600, Tokens.HighContrast);
+            int disabled = 0;
+            foreach (var t in w.GetVisualDescendants().OfType<TextBlock>().Where(t => t.IsEffectivelyVisible && !string.IsNullOrEmpty(t.Text)))
+            {
+                var color = (t.Foreground as ISolidColorBrush)?.Color;
+                if (t.IsEffectivelyEnabled)
+                    Assert.True(color != gray, $"enabled text \"{t.Text}\" ({string.Join(" ", t.Classes)}) is GrayText in high contrast");
+                else if (color == gray) disabled++;
+            }
+            if (part == 1) Assert.True(disabled > 0, "the disabled buttons' text is GrayText");
+            w.Close();
+        }
+        Assert.Equal(Tokens.HighContrastColorOf(ColorToken.Text), Tokens.HighContrastColorOf(ColorToken.Muted));
+        Assert.Equal(Tokens.HighContrastColorOf(ColorToken.Text), Tokens.HighContrastColorOf(ColorToken.TextSecondary));
     });
 
     // ------------------------------------------------------------------ the shell's pages

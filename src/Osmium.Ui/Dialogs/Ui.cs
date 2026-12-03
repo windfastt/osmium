@@ -21,8 +21,9 @@ public static class Ui
     /// <summary>Information with OK.</summary>
     public static Task InfoAsync(string text, string title = "Osmium") => ShowAsync(MessageKind.Info, text, title, null, null, false);
 
-    /// <summary>An error with OK; paths and names in <paramref name="text"/> wrap.</summary>
-    public static Task ErrorAsync(string text, string title = "Osmium") => ShowAsync(MessageKind.Error, text, title, null, null, false);
+    /// <summary>An error with OK; <paramref name="path"/>, when given, is shown on its own line and wraps only after a
+    /// separator.</summary>
+    public static Task ErrorAsync(string text, string title = "Osmium", string? path = null) => ShowAsync(MessageKind.Error, text, title, null, null, false, path);
 
     /// <summary>A Yes/No question; <b>No</b> is the default and Esc answers it. True only for Yes.</summary>
     public static Task<bool> ConfirmAsync(string text, string title = "Osmium") => ShowAsync(MessageKind.Question, text, title, "Yes", "No", false);
@@ -41,17 +42,17 @@ public static class Ui
     }
 
     /// <summary>The dialog <see cref="InfoAsync"/> and the others would show, unshown (tests).</summary>
-    internal static MessageDialog BuildMessage(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault = false) =>
-        new(kind, text, title, yes, no, yesIsDefault);
+    internal static MessageDialog BuildMessage(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault = false, string? path = null) =>
+        new(kind, text, title, yes, no, yesIsDefault, path);
 
-    private static async Task<bool> ShowAsync(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault)
+    private static async Task<bool> ShowAsync(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault, string? path = null)
     {
         if (Unattended is { } report)
         {
-            report(text);
+            report(path is null ? text : text + " " + path);
             return false;
         }
-        var dialog = BuildMessage(kind, text, title, yes, no, yesIsDefault);
+        var dialog = BuildMessage(kind, text, title, yes, no, yesIsDefault, path);
         await dialog.ShowModalAsync();
         return dialog.Answer;
     }

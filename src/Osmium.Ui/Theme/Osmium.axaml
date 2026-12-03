@@ -164,7 +164,7 @@
   <Style Selector="Button:disabled">
     <Setter Property="Background" Value="{DynamicResource Card}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
-    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+    <Setter Property="Foreground" Value="{DynamicResource DisabledText}" />
   </Style>
   <!-- A button that is only text in a header or a rail: no face of its own. -->
   <Style Selector="Button.flat">
