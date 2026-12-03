@@ -110,7 +110,7 @@ public sealed class ArchiveNameTests : IDisposable
         var files = Osmium.Desktop.Samples.SampleFiles.Write(dir);
         var s = new OsmiumSettings();
         var po = JobManager.BuildPlanOptions(s, new JobRequest { Profile = profile }, new RuleSet(), null);
-        var plan = await new Planner(po).BuildAsync(Scanner.Scan([dir]), TestContext.Current.CancellationToken);
+        var plan = await new Planner(po).BuildAsync(Scanner.Scan([dir], ct: TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
         var chosen = plan.Groups.Select(g => "auto: " + CompressPreview.Short(g.Spec!)).ToHashSet();
         var previews = files.Select(f => CompressPreview.PlanText(s, profile, [], new RuleSet(), Path.GetFileName(f), new FileInfo(f).Length, Sniffer.Analyze(f, 16), null)).ToHashSet();
         Assert.Equal(chosen.Order(), previews.Order());

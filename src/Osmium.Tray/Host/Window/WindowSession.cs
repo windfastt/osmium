@@ -188,7 +188,7 @@ internal sealed class WindowSession
         foreach (var page in _host.JobPages()) Send(page);
         Send(new HistoryPage([]));
         Send(_host.SettingsForWindow());
-        Send(new StagingPage([]));
+        Send(_host.StagingPageNow());
         foreach (var page in _host.WatchFolderPages()) Send(page);
         Send(new ClusterStateMessage(_host.ClusterStateNow()));
         Send(new StatusLine(_host.StatusNow()));
@@ -254,7 +254,8 @@ internal sealed class WindowSession
                 return new ClusterKeyReply(_host.Settings.Cluster.ClusterKey);
             case FindWorkers:
                 return new NamesReply(await _host.FindWorkersAsync());
-            case StagingDecision:
+            case StagingDecision d:
+                _host.DecideStaging(d.Item, d.Finish);
                 return new Done();
             case CachedPasswordRequest c:
                 return new CachedPasswordReply(_host.CachedPassword(c.Path));

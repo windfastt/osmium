@@ -35,8 +35,12 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private readonly BalloonQueue _balloons;
     private readonly Dictionary<string, string> _sessionPasswords = new(StringComparer.OrdinalIgnoreCase);
     private readonly InvocationCoalescer _coalescer;
-    private readonly WatchFolderEngine _watch = new();
+    private readonly WatchFolderEngine _watch;
     private readonly List<FileSystemWatcher> _watchers = [];
+    private readonly HashSet<string> _retryPassword = new(StringComparer.OrdinalIgnoreCase);
+    private readonly StagingRecords _staging;
+    private string? _watchKey;
+    private IDisposable? _rewatch;
     private readonly List<JobSnapshot> _recentFinished = [];
     private readonly List<IDisposable> _timers = [];
     private readonly JobFeed _feed = new();
@@ -78,6 +82,18 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         Jobs.JobFinished += j => _loop.Post(() => Guard("job", () => OnJobFinished(j)));
         Jobs.BusyChanged += busy => _loop.Post(() => Guard("busy", () => _platform.SetBusy(busy, Settings.Performance.Priority, Settings.Performance.KeepAwake)));
         Jobs.PasswordPrompt = AskPassword;
+        Jobs.PasswordRejected = ForgetPassword;
+        // Questions from the job's thread go to the window process; with no answer (it cannot start, or it ended while
+        // asking) each takes the safe default: stop, cancel, do not open.
+        Jobs.ConfirmLargeExpansion = (a, f, b) => Window!.AskFromWorker(ExpansionQuestion(a, f, b), "Extract anyway", "Stop", "Large archive", yesIsDefault: false);
+        Jobs.ConfirmLargeKeyMemory = (a, need, limit) => Window!.AskFromWorker(JobManager.MemoryQuestion(a, need, limit), $"Use {JobManager.SizeWords(need)}", "Cancel", "More memory needed", yesIsDefault: false);
+        Jobs.ConfirmSlowKeyDerivation = (_, q) => Window!.AskFromWorker(q, "Check anyway", "Cancel", "Slow password check", yesIsDefault: false);
+        Jobs.ConfirmOpenAnyway = (_, q) => Window!.AskFromWorker(q, "Open anyway", "Cancel", "Osmium", yesIsDefault: false);
+        if (Jobs.HistoryProblem is { } problem) AppLog.Warn(problem);
+        _watch = new WatchFolderEngine { Settings = () => Settings, IsBusy = Jobs.IsBeingWritten };
+        _watch.Paused += (folder, text) => _loop.Post(() => Guard("watch", () => OnWatchPaused(folder, text)));
+        _staging = new StagingRecords(StagingRecords.DefaultFile, m => AppLog.Warn(m));
+        _staging.Changed += () => _loop.Post(() => Guard("staging", () => Pushed?.Invoke(StagingPageNow())));
         Window = window(this);
         TrayMenu = new TrayMenu(BuildMenu);
     }
@@ -129,6 +145,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             _ipc.Start();
         }
         ApplyRuntimeSettings();
+        ShowUnfinishedExtractions();
         if (Command.Kind == "invoke") HandleMessage(new IpcMessage { Verb = Command.Verb, Profile = Command.Profile, Args = Command.Paths ?? [] });
         else if (Command.Kind is not ("tray" or "selftest")) ShowMain();
         AppLog.Info($"Osmium started ({(AppPaths.Portable ? "portable" : "installed")})");
@@ -155,11 +172,19 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         if (_loop.IsLoopThread) throw new InvalidOperationException("A password is asked for from a job thread, never from the tray's thread.");
         string key = Path.GetFullPath(archive);
+        bool retry;
         lock (_sessionPasswords)
-            if (Settings.Security.RememberForSession && _sessionPasswords.TryGetValue(key, out var cached)) return cached;
+        {
+            retry = _retryPassword.Contains(key);
+            if (!retry && Settings.Security.RememberForSession && _sessionPasswords.TryGetValue(key, out var cached)) return cached;
+        }
         Task<string?>? asked = null;
-        _loop.Context.Send(_ => asked = Window.AskPasswordAsync($"Password for {Path.GetFileName(archive)}", confirm: false, retry: false), null);
-        string? password = asked!.GetAwaiter().GetResult();
+        _loop.Context.Send(_ => asked = Window.AskPasswordAsync($"Password for {Path.GetFileName(archive)}", confirm: false, retry), null);
+        string? password;
+        try { password = asked!.GetAwaiter().GetResult(); }
+        catch (Exception e) when (e is IOException or InvalidOperationException or OperationCanceledException) { password = null; }
+        // The retry mark goes with an answer or a cancel; a wrong password marks it again.
+        lock (_sessionPasswords) _retryPassword.Remove(key);
         if (password is not null && Settings.Security.RememberForSession)
             lock (_sessionPasswords) _sessionPasswords[key] = password;
         return password;
@@ -179,11 +204,28 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         lock (_sessionPasswords) _sessionPasswords[Path.GetFullPath(archive)] = password;
     }
 
-    /// <summary>Forgets the session password of <paramref name="archive"/> (it was wrong).</summary>
+    /// <summary>Forgets the session password of <paramref name="archive"/> (it was wrong); the next prompt for it, from
+    /// a job or the Archives page, says the last one was wrong.</summary>
     public void ForgetPassword(string archive)
     {
-        lock (_sessionPasswords) _sessionPasswords.Remove(Path.GetFullPath(archive));
+        string key = Path.GetFullPath(archive);
+        lock (_sessionPasswords)
+        {
+            _sessionPasswords.Remove(key);
+            _retryPassword.Add(key);
+        }
     }
+
+    /// <summary>Whether the next prompt for <paramref name="archive"/> is the retry variant.</summary>
+    internal bool RetryMarked(string archive)
+    {
+        lock (_sessionPasswords) return _retryPassword.Contains(Path.GetFullPath(archive));
+    }
+
+    /// <summary>The expansion question: "photos.zip expands to more than 1,000 times its size (about 1.2 TB)…".</summary>
+    public static string ExpansionQuestion(string archive, double factor, long bytes) =>
+        $"{Osmium.Core.Text.DisplayText.Escape(Path.GetFileName(archive))} expands to more than {(double.IsFinite(factor) ? Math.Floor(factor) : 1000):N0} times its size "
+        + $"(about {TrayText.Bytes(bytes)}). Archives like this are sometimes made to fill the disk. Extract anyway?";
 
     // ------------------------------------------------------------------ settings
 
@@ -391,43 +433,156 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     // ------------------------------------------------------------------ watch folders
 
-    private void SetupWatchFolders()
+    /// <summary>Starts a watcher for each enabled watch folder (once per folder; nested folders too, each event goes to
+    /// the most specific one). Watchers are made again only when the watch settings changed, or after one failed.</summary>
+    private void SetupWatchFolders(bool force = false)
     {
-        foreach (var w in _watchers) w.Dispose();
+        var w = Settings.Watch;
+        string key = string.Join("|", w.Enabled, Settings.Security.EncryptByDefault,
+            string.Join(";", w.Folders.Select(f => $"{f.Enabled}:{f.Path}:{f.IncludeSubfolders}")));
+        if (!force && key == _watchKey) { PushWatch(); return; }
+        _watchKey = key;
+        foreach (var x in _watchers) x.Dispose();
         _watchers.Clear();
-        if (!Settings.Watch.Enabled) return;
-        foreach (var cfg in Settings.Watch.Folders.Where(f => f.Enabled && Directory.Exists(f.Path)))
+        if (w.Enabled)
         {
-            var fsw = new FileSystemWatcher(cfg.Path)
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var cfg in w.Folders.Where(f => f.Enabled && Directory.Exists(f.Path)))
             {
-                IncludeSubdirectories = cfg.IncludeSubfolders,
-                InternalBufferSize = 64 * 1024,
-                NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite,
-            };
-            void Touch(string path)
-            {
-                try
+                string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cfg.Path));
+                if (!seen.Add(full)) { AppLog.Warn($"watch folder {cfg.Path} is listed twice; it is watched once"); continue; }
+                try { _watchers.Add(Watch(cfg)); _watch.ReportError(cfg.Path, null); }
+                catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException)
                 {
-                    var fi = new FileInfo(path);
-                    if (fi.Exists && (fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline)) == 0)
-                        _watch.Touch(cfg, path, fi.Length, fi.LastWriteTimeUtc);
+                    _watch.ReportError(cfg.Path, e.Message);
+                    AppLog.Warn($"watch folder {cfg.Path}: {e.Message}");
                 }
-                catch (IOException) { }
             }
-            fsw.Created += (_, e) => Touch(e.FullPath);
-            fsw.Changed += (_, e) => Touch(e.FullPath);
-            fsw.Renamed += (_, e) => Touch(e.FullPath);
-            fsw.Error += (_, e) => AppLog.Warn($"watch folder {cfg.Path}: {e.GetException().Message}");
-            fsw.EnableRaisingEvents = true;
-            _watchers.Add(fsw);
         }
+        PushWatch();
+    }
+
+    private FileSystemWatcher Watch(WatchFolderConfig cfg)
+    {
+        var started = DateTime.UtcNow;
+        var fsw = new FileSystemWatcher(cfg.Path)
+        {
+            IncludeSubdirectories = cfg.IncludeSubfolders,
+            InternalBufferSize = 64 * 1024,
+            NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite | NotifyFilters.Attributes,
+        };
+        fsw.Created += (_, e) => Touch(cfg, e.FullPath);
+        fsw.Changed += (_, e) => Touch(cfg, e.FullPath);
+        fsw.Renamed += (_, e) => Touch(cfg, e.FullPath);
+        fsw.Error += (_, e) =>
+        {
+            string why = e.GetException().Message;
+            AppLog.Warn($"watch folder {cfg.Path}: {why}");
+            _loop.Post(() => Guard("watch", () => OnWatcherError(cfg, why, started)));
+        };
+        fsw.EnableRaisingEvents = true;
+        return fsw;
+    }
+
+    /// <summary>The one rule for which files a watch folder takes, when an event arrives and when it settles: it exists
+    /// and is not hidden, system or offline (a cloud placeholder).</summary>
+    internal static (long Size, DateTime Mtime)? Eligible(string path)
+    {
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists || (fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline)) != 0) return null;
+            return (fi.Length, fi.LastWriteTimeUtc);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+    }
+
+    private void Touch(WatchFolderConfig cfg, string path)
+    {
+        if (Eligible(path) is { } st) _watch.Touch(cfg, path, st.Size, st.Mtime);
+    }
+
+    /// <summary>A watcher failed (its buffer overflowed, or the folder went away): it is made again after a pause, and
+    /// the files changed since it started are looked at again, so a burst is not lost.</summary>
+    private void OnWatcherError(WatchFolderConfig cfg, string why, DateTime started)
+    {
+        _watch.ReportError(cfg.Path, why);
+        PushWatch();
+        _rewatch?.Dispose();
+        _rewatch = _loop.After(TimeSpan.FromSeconds(5), () => Guard("watch", () =>
+        {
+            _rewatch = null;
+            SetupWatchFolders(force: true);
+            if (!Directory.Exists(cfg.Path)) return;
+            var options = new EnumerationOptions { RecurseSubdirectories = cfg.IncludeSubfolders, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
+            int n = 0;
+            foreach (var f in new DirectoryInfo(cfg.Path).EnumerateFiles("*", options))
+            {
+                if (++n > 100_000) break;
+                if (f.LastWriteTimeUtc >= started.AddMinutes(-1)) Touch(cfg, f.FullName);
+            }
+        }));
+    }
+
+    private void OnWatchPaused(string folder, string text)
+    {
+        AppLog.Warn($"watch folder {folder}: {text}");
+        if (Settings.General.Notifications != NotificationMode.None)
+            Notify(NotifyKind.Warning, "Watch folder paused",
+                TrayText.Truncate($"{folder}: encryption is on, but this folder has no password, so its files are not compressed.", TrayText.BalloonBodyMax), "settings");
+        PushWatch();
+    }
+
+    private void PushWatch()
+    {
+        foreach (var page in WatchFolderPages()) Pushed?.Invoke(page);
     }
 
     /// <summary>The watch folders' states, paged.</summary>
     public IEnumerable<WatchFoldersPage> WatchFolderPages() =>
-        LinkLimits.Pages(Settings.Watch.Folders.Select(f => LinkLimits.Cap(new WatchFolderState(f.Path,
-                !Settings.Watch.Enabled || !f.Enabled ? "Off" : Directory.Exists(f.Path) ? "Watching" : "Folder not found", null, null))).ToList(),
+        LinkLimits.Pages(Settings.Watch.Folders.Select(f => LinkLimits.Cap(new WatchFolderState(f.Path, _watch.StateOf(f).Text, null, null))).ToList(),
             (items, page, last) => new WatchFoldersPage(items) { Page = page, Last = last });
+
+    // ------------------------------------------------------------------ unfinished Extract here folders
+
+    public const string StagingTag = "staging:";
+
+    /// <summary>One balloon per unfinished Extract here folder after a crash; the Jobs page shows the same records, so
+    /// they are reachable when a balloon is suppressed. Not answered, a record stays for the next start.</summary>
+    private void ShowUnfinishedExtractions()
+    {
+        foreach (var p in _staging.Pending())
+            Notify(NotifyKind.Info, "Osmium stopped before it finished extracting", TrayText.Truncate(StagingText(p), TrayText.BalloonBodyMax), StagingTag + p.Record.Id);
+        Pushed?.Invoke(StagingPageNow());
+    }
+
+    private static string StagingText(StagingPending p) =>
+        $"Osmium stopped before it finished extracting {Osmium.Core.Text.DisplayText.Escape(Path.GetFileName(p.Record.Archive))}. "
+        + $"{p.Files:N0} file{(p.Files == 1 ? " is" : "s are")} in {Osmium.Core.Text.DisplayText.Escape(p.Record.Staging)}.";
+
+    /// <summary>The pending records as the window shows them.</summary>
+    public StagingPage StagingPageNow() =>
+        new([.. _staging.Pending().Select(p => new StagingItem(p.Record.Id, p.Record.Archive, StagingText(p), p.Record.CreatedUtc))]);
+
+    /// <summary>Finish (move the files where Extract here puts them) or leave a record, and show the result in Explorer.</summary>
+    public void DecideStaging(string id, bool finish)
+    {
+        var p = _staging.Pending().FirstOrDefault(x => x.Record.Id == id);
+        if (p is null) return;
+        string? where = finish ? _staging.Finish(p.Record) : _staging.Leave(p.Record);
+        if (where is not null) _platform.Reveal(where);
+    }
+
+    /// <summary>A click on a staging balloon: Finish moves the files; anything else (Leave as it is, or no answer because
+    /// the window process could not ask) shows the folder and keeps the record, which the Jobs page also offers.</summary>
+    private async Task AskStagingAsync(string id)
+    {
+        var p = _staging.Pending().FirstOrDefault(x => x.Record.Id == id);
+        if (p is null) return;
+        if (await Window.AskAsync(StagingText(p) + " Finish now? Osmium moves the files where Extract here puts them.", "Finish", "Leave as it is", "Osmium", yesIsDefault: true))
+            DecideStaging(id, finish: true);
+        else _platform.Reveal(p.Record.Staging);
+    }
 
     // ------------------------------------------------------------------ IPC and Explorer verbs
 
@@ -449,28 +604,41 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         switch (b.Verb)
         {
             case "compress-dialog" or "sendto":
+                // The Compress page ticks Encrypt itself when "Encrypt new archives by default" is on.
                 await Window.AddPathsAsync(b.Paths);
                 break;
             case "compress-quick":
             {
-                string output = InvocationCoalescer.ArchiveNameFor(b.Paths);
-                if (Settings.General.Output == OutputLocation.Folder && Directory.Exists(Settings.General.OutputFolder))
-                    output = InvocationCoalescer.Unique(Path.Combine(Settings.General.OutputFolder, Path.GetFileName(output)));
-                else if (Settings.General.Output == OutputLocation.Ask)
+                if (await OutputFor(b.Paths, ".osa", "Osmium archive|*.osa") is not { } output) break;
+                string? password = null;
+                if (Settings.Security.EncryptByDefault)
                 {
-                    var picked = await Window.PickSaveFileAsync("Save the archive as", Path.GetFileName(output), ["Osmium archive|*.osa"]);
-                    if (picked is null) break;
-                    output = picked;
+                    // Asked twice in the window process; Cancel, or no answer, queues nothing and writes nothing.
+                    password = await Window.AskPasswordAsync($"Password for {Path.GetFileName(output)}", confirm: true, retry: false);
+                    if (password is null) { AppLog.Info("shell: compress-quick canceled at the password"); break; }
                 }
-                Enqueue(new JobRequest { Kind = JobKind.Compress, Inputs = [.. b.Paths], Output = output, Profile = b.Profile, Origin = "shell" });
+                Enqueue(new JobRequest { Kind = JobKind.Compress, Inputs = [.. b.Paths], Output = output, Profile = b.Profile, Password = password, Origin = "shell" });
+                break;
+            }
+            case "zip":
+            {
+                if (Settings.Security.EncryptByDefault
+                    && !await Window.AskAsync(ZipUnencryptedQuestion, "Make ZIP file", "Cancel", "Osmium", yesIsDefault: false))
+                    break;
+                if (await OutputFor(b.Paths, ".zip", "ZIP file|*.zip") is not { } output) break;
+                Enqueue(new JobRequest { Kind = JobKind.Compress, Inputs = [.. b.Paths], Output = output, Origin = "shell" });
                 break;
             }
             case "extract-here":
-                foreach (var a in b.Paths) Enqueue(new JobRequest { Kind = JobKind.Extract, Inputs = [a], Output = Path.GetDirectoryName(a)! });
+                foreach (var a in b.Paths)
+                    Enqueue(new JobRequest { Kind = JobKind.Extract, Inputs = [a], Output = Path.GetDirectoryName(a)!, SmartFolder = true });
                 break;
             case "extract-to":
                 foreach (var a in b.Paths)
-                    Enqueue(new JobRequest { Kind = JobKind.Extract, Inputs = [a], Output = Path.Combine(Path.GetDirectoryName(a)!, Path.GetFileNameWithoutExtension(a)) });
+                {
+                    string dir = Path.GetDirectoryName(a)!;
+                    Enqueue(new JobRequest { Kind = JobKind.Extract, Inputs = [a], Output = ExtractTarget.Unique(dir, Osmium.Core.Archives.ArchiveSources.StemOf(a), isFolder: true, ExtractTarget.Exists) });
+                }
                 break;
             case "test":
                 foreach (var a in b.Paths) Enqueue(new JobRequest { Kind = JobKind.Test, Inputs = [a] });
@@ -482,10 +650,33 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
     }
 
+    public const string ZipUnencryptedQuestion =
+        "Encrypt new archives by default is on, but ZIP files made by Osmium are not encrypted. Make an unencrypted ZIP file anyway?";
+
+    /// <summary>Where a quick compression writes: next to the items, in the configured output folder, or where the
+    /// save picker says (when the setting asks, or when the items lie in several folders). Null when the picker was
+    /// cancelled or the window process could not ask.</summary>
+    private async Task<string?> OutputFor(IReadOnlyList<string> paths, string extension, string fileType)
+    {
+        string? folder = Settings.General.Output == OutputLocation.Folder && Directory.Exists(Settings.General.OutputFolder) ? Settings.General.OutputFolder : null;
+        string output = InvocationCoalescer.ArchiveNameFor(paths, extension, folder);
+        bool ask = Settings.General.Output == OutputLocation.Ask || (folder is null && InvocationCoalescer.ParentsOf(paths).Count > 1);
+        if (!ask) return output;
+        return await Window.PickSaveFileAsync("Save the archive as", Path.GetFileName(output), [fileType]);
+    }
+
     /// <summary>Queues a job and tells the window at once.</summary>
     public Guid Enqueue(JobRequest request)
     {
-        var id = Jobs.Enqueue(request);
+        Guid id;
+        try { id = Jobs.Enqueue(request); }
+        catch (InvalidOperationException e)
+        {
+            // Osmium is exiting: nothing new starts.
+            request.Password = null;
+            AppLog.Warn(e.Message);
+            return Guid.Empty;
+        }
         PushJobs();
         return id;
     }
@@ -571,9 +762,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         var recent = new List<TrayMenuItem>();
         foreach (var j in jobs.Where(j => !j.IsActive).TakeLast(6).Reverse())
         {
-            var text = j.State == JobState.Completed && j.Kind == JobKind.Compress
-                ? $"{j.Name} — {TrayText.Bytes(j.BytesIn)} → {TrayText.Bytes(j.BytesOut)}"
-                : $"{j.Name} — {j.State}";
+            var text = j.State == JobState.Completed && j.Kind == JobKind.Compress && j.LeftOut == 0
+                ? $"{TrayText.Name(j)} — {TrayText.Bytes(j.BytesIn)} → {TrayText.Bytes(j.BytesOut)}"
+                : $"{TrayText.Name(j)} — {(j.State == JobState.Completed ? TrayText.FinishedStatus(j) : j.State.ToString())}";
             string? output = j.Output is { Length: > 0 } o ? o : null;
             recent.Add(new TrayMenuItem(TrayText.MenuText(TrayText.Truncate(text, 70)), output is null ? null : () => _platform.Reveal(output)));
         }
@@ -622,8 +813,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         AppLog.Info($"job {j.Name}: {j.State}{(j.Error is null ? "" : " — " + j.Error)}");
         PushJobs();
-        if (j.State == JobState.Failed && j.Error == new WrongPasswordException().Message) lock (_sessionPasswords) _sessionPasswords.Clear();
-        if (j.State == JobState.Completed && j.Kind == JobKind.Compress && Settings.General.OpenFolderWhenDone && j.Output is not null) _platform.Reveal(j.Output);
+        if (j.State == JobState.Completed && j.Kind is JobKind.Compress or JobKind.Extract && Settings.General.OpenFolderWhenDone && j.Output is { Length: > 0 }) _platform.Reveal(j.Output);
         var mode = Settings.General.Notifications;
         if (mode == NotificationMode.None || (mode == NotificationMode.FailuresOnly && j.State != JobState.Failed)) return;
         _recentFinished.Add(j);
@@ -634,8 +824,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             if (_recentFinished.Count == 1)
             {
                 var only = _recentFinished[0];
-                var (title, body, error) = TrayText.Completion(only);
-                Notify(error ? NotifyKind.Error : NotifyKind.Info, title, body, JobTagPrefix + only.Id.ToString("D"));
+                var (title, body, _) = TrayText.Completion(only);
+                Notify(TrayText.CompletionKind(only), title, body, JobTagPrefix + only.Id.ToString("D"));
             }
             else if (_recentFinished.Count > 1)
             {
@@ -663,6 +853,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         else if (tag.StartsWith(JobTagPrefix, StringComparison.Ordinal)) ShowMain("Jobs", tag[JobTagPrefix.Length..]);
         else if (tag == JobsTag) ShowMain("Jobs");
         else if (tag == ClusterTag) ShowMain("Cluster");
+        else if (tag.StartsWith(StagingTag, StringComparison.Ordinal)) _ = GuardAsync("staging", () => AskStagingAsync(tag[StagingTag.Length..]));
+        else if (tag == "settings") ShowMain("Settings");
         else ShowMain();
     }
 
@@ -750,13 +942,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
 
         // settled watch-folder files become jobs
-        foreach (var (cfg, path) in _watch.Tick(p =>
+        foreach (var (cfg, path) in _watch.Tick(Eligible))
         {
-            var fi = new FileInfo(p);
-            return fi.Exists ? (fi.Length, fi.LastWriteTimeUtc) : null;
-        }))
-        {
-            var outDir = Path.Combine(cfg.Path, cfg.OutputSubfolder);
+            var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
             Directory.CreateDirectory(outDir);
             Enqueue(new JobRequest
             {
