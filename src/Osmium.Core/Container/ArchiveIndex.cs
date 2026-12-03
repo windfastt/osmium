@@ -169,6 +169,10 @@ public sealed class ArchiveIndex
             long raw = (long)rawU;
             // A block that needs a newer Osmium gets a stand-in, so the archive still opens and its other blocks extract.
             var desc = BlockDescriptor.DeserializeOrStandIn(rr.Bytes(1 << 16), registry, $"block {i}");
+            // Each value is below 2^51, but millions of them could add up past 2^63 and wrap around: every block must end
+            // where a file can (below 2^51 bytes), so that no offset plus length overflows later.
+            if (gap > Sane - offset || frameLen > Sane - offset - gap)
+                throw new CorruptDataException("The file list places a block past the end of any file.");
             offset += gap;
             idx.Blocks.Add(new BlockInfo(i, offset, frameLen, raw, memKiB * 1024, desc));
             offset += frameLen;

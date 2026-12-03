@@ -84,6 +84,35 @@ public class IndexValidationTests
     }
 
     [Fact]
+    public void BlocksWhoseOffsetsAddUpPastAnyFileAreCorrupt()
+    {
+        // Each frame length is within the reader's bound, but 4,097 of them add up past 2^63 and would wrap around.
+        var idx = new ArchiveIndex();
+        for (int i = 0; i < 4097; i++)
+            idx.Blocks.Add(new BlockInfo(i, 0, (long.MaxValue >> 12) - 1, 100, 0, new BlockDescriptor(PipelineSpec.Parse("store", Reg), [100])));
+        var e = Read(idx);
+        Assert.IsType<CorruptDataException>(e);
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue, 10L)] // offset + length wraps around
+    [InlineData(-5L, 10L)]           // a negative offset
+    [InlineData(0L, -1L)]            // a negative length
+    public void TheWriterRefusesASegmentOutsideItsBlock(long offset, long length)
+    {
+        using var t = new TempDir();
+        using var w = new OsaWriter(t.Sub("a.osa"));
+        var data = new byte[100];
+        var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", Reg), data, CodecContext.None);
+        int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
+        var e = Assert.Throws<InvalidOperationException>(() => w.Finish([new ArchiveEntry
+        {
+            Path = "a.txt", Kind = EntryKind.File, Size = length, Segments = [new Segment(frame, offset, length)],
+        }]));
+        Assert.Contains("invalid block region", e.Message);
+    }
+
+    [Fact]
     public void BlockWithWrappedRawSizeIsCorrupt()
     {
         // A raw size of 2^64-1 reads back as -1; it must not make every segment look in range.

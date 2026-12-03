@@ -306,7 +306,9 @@ public sealed class OsaWriter : IDisposable
         index.Entries.AddRange(entries);
         foreach (var e in index.Entries)
             foreach (var s in e.Segments)
-                if (s.Frame < 0 || s.Frame >= _blocks.Count || s.Offset + s.Length > _blocks[s.Frame].RawSize)
+                // As the reader checks it: unsigned, so that a negative or huge offset or length cannot wrap around.
+                if (s.Frame < 0 || s.Frame >= _blocks.Count || s.Offset < 0 || s.Length < 0
+                    || (ulong)s.Offset > (ulong)_blocks[s.Frame].RawSize || (ulong)s.Length > (ulong)(_blocks[s.Frame].RawSize - s.Offset))
                     throw new InvalidOperationException($"Entry '{e.Path}' references an invalid block region.");
         if (metadata is not null) foreach (var kv in metadata) index.Metadata[kv.Key] = kv.Value;
         // The writer owns the creator, as it owns the spares key: one source, in every archive.
