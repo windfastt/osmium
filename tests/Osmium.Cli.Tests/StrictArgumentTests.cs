@@ -197,8 +197,13 @@ public sealed class StrictArgumentTests : IDisposable
     public async Task QuietClusterSetupPrintsNothing()
     {
         var key = (await CliRunner.RunAsync(["keygen"])).Output.Trim();
-        var r = await CliRunner.RunAsync(["a", P("out.osa"), P("in"), "--profile", "store", "-q", "--workers", "auto", "--cluster-key", key]);
+        // With the details of any internal error in the output, so that a failure shows its cause.
+        Environment.SetEnvironmentVariable("OSMIUM_DEBUG", "1");
+        CliResult r;
+        try { r = await CliRunner.RunAsync(["a", P("out.osa"), P("in"), "--profile", "store", "-q", "--workers", "auto", "--cluster-key", key]); }
+        finally { Environment.SetEnvironmentVariable("OSMIUM_DEBUG", null); }
         Assert.True(r.ExitCode == 0, r.Error);
+        Assert.DoesNotContain("internal error", r.Error);
         Assert.Equal("", r.Output);
     }
 

@@ -40,7 +40,14 @@ internal sealed class ClusterSetup : IAsyncDisposable
         {
             if (part.Equals("auto", StringComparison.OrdinalIgnoreCase))
             {
-                var found = await Discovery.ProbeAsync(key, TimeSpan.FromSeconds(1.5), ct);
+                List<DiscoveredWorker> found;
+                try { found = await Discovery.ProbeAsync(key, TimeSpan.FromSeconds(1.5), ct); }
+                catch (System.Net.Sockets.SocketException e)
+                {
+                    // No network to search on (or one that refuses broadcasts): no workers, and the run goes on locally.
+                    Console.Error.WriteLine("warning: workers could not be searched for: " + e.Message);
+                    found = [];
+                }
                 say($"discovery: {found.Count} worker(s) found" + (found.Count > 0 ? ": " + string.Join(", ", found.Select(f => $"{f.Name}@{f.Endpoint}")) : ""));
                 endpoints.AddRange(found.Select(f => f.Endpoint));
             }
