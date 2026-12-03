@@ -27,6 +27,7 @@ public sealed class HostLink
     internal List<JobSnapshot> HistoryList { get; } = [];
     internal OsmiumSettings SettingsValue { get; set; } = new();
     internal bool KeySet { get; set; }
+    internal IReadOnlyList<string> SettingsWarnings { get; set; } = [];
     internal List<StagingItem> StagingList { get; } = [];
     internal List<WatchFolderState> WatchList { get; } = [];
     internal ClusterState ClusterValue { get; set; } = ClusterState.Off;
@@ -307,7 +308,7 @@ public sealed class HostLink
                         BytesTotal = g.BytesTotal, Elapsed = g.Elapsed, Eta = g.Eta, Detail = g.Detail };
                 RaiseJobs();
                 break;
-            case SettingsState s: SettingsValue = s.Settings; KeySet = s.ClusterKeySet; ((SettingsView)Settings).Raise(); break;
+            case SettingsState s: SettingsValue = s.Settings; KeySet = s.ClusterKeySet; SettingsWarnings = s.Warnings; ((SettingsView)Settings).Raise(); break;
             case StagingPage p: if (p.Page == 0) StagingList.Clear(); StagingList.AddRange(p.Items); ((StagingView)Staging).Raise(); break;
             case WatchFoldersPage p: if (p.Page == 0) WatchList.Clear(); WatchList.AddRange(p.Folders); ((WatchView)WatchFolders).Raise(); break;
             case ClusterStateMessage c: ClusterValue = c.State; ((ClusterView)Cluster).Raise(); break;
@@ -355,6 +356,7 @@ public sealed class HostLink
     {
         public OsmiumSettings Current => h.SettingsValue.Clone();
         public bool ClusterKeySet => h.KeySet;
+        public IReadOnlyList<string> Warnings => h.SettingsWarnings;
         public event Action? Changed;
         internal void Raise() => Changed?.Invoke();
         public async Task<ApplySettingsReply> ApplyAsync(SettingsChange change) =>

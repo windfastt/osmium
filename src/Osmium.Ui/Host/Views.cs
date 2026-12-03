@@ -36,6 +36,9 @@ public interface ISettingsView
     OsmiumSettings Current { get; }
     /// <summary>Whether a cluster key is set.</summary>
     bool ClusterKeySet { get; }
+    /// <summary>What the last load of settings.json repaired or could not take (a value from a newer version, a damaged
+    /// or unreadable file), for the Settings page to show; empty when nothing.</summary>
+    IReadOnlyList<string> Warnings => [];
     event Action? Changed;
     /// <summary>Applies edits in the tray process, which takes only the edited keys and validates them as today;
     /// completes with the outcome.</summary>

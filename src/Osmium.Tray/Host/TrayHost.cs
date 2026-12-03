@@ -149,6 +149,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (Command.Kind == "invoke") HandleMessage(new IpcMessage { Verb = Command.Verb, Profile = Command.Profile, Args = Command.Paths ?? [] });
         else if (Command.Kind is not ("tray" or "selftest")) ShowMain();
         AppLog.Info($"Osmium started ({(AppPaths.Portable ? "portable" : "installed")})");
+        foreach (var w in _store.Warnings) AppLog.Warn("settings: " + w);
     }
 
     public void LoadRules()
@@ -299,7 +300,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         var copy = Settings.Clone();
         bool set = !string.IsNullOrWhiteSpace(copy.Cluster.ClusterKey);
         copy.Cluster.ClusterKey = "";
-        return new SettingsState(copy, set);
+        var warnings = (_store.LastError is { } e ? [e] : Array.Empty<string>()).Concat(_store.Warnings).Select(LinkLimits.Name).ToList();
+        return new SettingsState(copy, set) { Warnings = warnings };
     }
 
     private void PushSettings()

@@ -128,7 +128,12 @@ public sealed record JobsPage(IReadOnlyList<JobSnapshot> Jobs) : PagedPart;
 public sealed record HistoryPage(IReadOnlyList<JobSnapshot> Jobs) : PagedPart;
 /// <summary>The settings as the tray holds them, with the cluster key withheld (<see cref="ClusterKeySet"/> says
 /// whether one is set; the key itself comes only through <see cref="RevealClusterKey"/>).</summary>
-public sealed record SettingsState(OsmiumSettings Settings, bool ClusterKeySet) : LinkMessage;
+public sealed record SettingsState(OsmiumSettings Settings, bool ClusterKeySet) : LinkMessage
+{
+    /// <summary>What the last load of settings.json repaired or could not take (a value from a newer version, a damaged
+    /// or unreadable file); the window shows it.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 public sealed record StagingPage(IReadOnlyList<StagingItem> Items) : PagedPart;
 public sealed record WatchFoldersPage(IReadOnlyList<WatchFolderState> Folders) : PagedPart;
 public sealed record ClusterStateMessage(ClusterState State) : LinkMessage;

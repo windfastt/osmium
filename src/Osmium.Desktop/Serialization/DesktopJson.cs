@@ -14,15 +14,19 @@ namespace Osmium.Desktop.Serialization;
 internal sealed partial class DesktopJson : JsonSerializerContext;
 
 /// <summary>
-/// settings.json: indented, camelCase, enums by name (any case, or a number, on reading), comments and trailing commas
-/// accepted.
+/// settings.json: indented, camelCase, enums by name (any case, or a number, on reading; an unknown name reads as
+/// unknown), comments and trailing commas accepted.
 /// </summary>
 [JsonSourceGenerationOptions(
     WriteIndented = true,
     PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
     ReadCommentHandling = JsonCommentHandling.Skip,
     AllowTrailingCommas = true,
-    UseStringEnumConverter = true)]
+    // Enums by name; a name this version does not know reads as unknown (the setting keeps its default and the app says so).
+    Converters = [typeof(LenientEnumConverter<ThemeMode>), typeof(LenientEnumConverter<NotificationMode>),
+        typeof(LenientEnumConverter<OutputLocation>), typeof(LenientEnumConverter<DecodeSpeed>), typeof(LenientEnumConverter<DedupSetting>),
+        typeof(LenientEnumConverter<PriorityLevel>), typeof(LenientEnumConverter<CloseAction>), typeof(LenientEnumConverter<ProfileName>),
+        typeof(LenientEnumConverter<PasswordProtection>)])]
 [JsonSerializable(typeof(OsmiumSettings))]
 internal sealed partial class DesktopSettingsJson : JsonSerializerContext;
 

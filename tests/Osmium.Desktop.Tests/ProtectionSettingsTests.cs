@@ -63,7 +63,7 @@ public class ProtectionSettingsTests
     {
         using var asOsmium = TestProtection.AsOsmiumDoes();
         var s = Load("""{ "security": { "protection": 7 } }""");
-        Assert.Equal((PasswordProtection)7, s.Security.Protection);
+        Assert.Equal(PasswordProtection.Standard, s.Security.Protection); // repaired on load, and reported
         Assert.Equal(KdfPresets.Standard, s.Security.Kdf());
     }
 
@@ -72,6 +72,8 @@ public class ProtectionSettingsTests
     {
         using var asOsmium = TestProtection.AsOsmiumDoes();
         var s = Load("""{ "security": { "protection": "Compatible", "kdfIterations": 50000 } }""");
+        Assert.Equal(100_000, s.Security.KdfIterations); // a hand-edited value is clamped into the range on load
+        s.Security.KdfIterations = 50_000; // and a value set below it anyway is refused
         var e = Assert.Throws<ArgumentException>(() => s.Security.Kdf());
         Assert.Equal("The PBKDF2 iterations in the settings must be between 100,000 and 20,000,000.", e.Message);
         // with an Argon2id choice the iterations are not used, so they are not checked either

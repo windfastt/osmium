@@ -125,7 +125,7 @@ public class SettingsEditsTests
         // A category property that is neither a [Setting] nor a special edit key could be changed on the page
         // (e.g. by "Restore defaults") but would never be saved by Apply.
         foreach (var cat in typeof(OsmiumSettings).GetProperties().Where(p => p.PropertyType.GetCustomAttribute<SettingsCategoryAttribute>() is not null))
-            foreach (var p in cat.PropertyType.GetProperties())
+            foreach (var p in cat.PropertyType.GetProperties().Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonExtensionDataAttribute>() is null))
             {
                 string key = $"{cat.Name}.{p.Name}";
                 Assert.True(p.GetCustomAttribute<SettingAttribute>() is not null || key == SettingsEdits.WatchFolders, key);
