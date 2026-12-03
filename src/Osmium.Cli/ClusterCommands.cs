@@ -32,7 +32,7 @@ internal sealed class ClusterSetup : IAsyncDisposable
             Console.Error.WriteLine("note: remote workers are disabled for encrypted archives (they would see plaintext). Use --allow-remote-encrypted to override.");
             return null;
         }
-        var key = ClusterKey.Parse(keyText);
+        using var key = ClusterKey.Parse(keyText);
         var endpoints = new List<string>();
         foreach (var part in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
@@ -72,10 +72,14 @@ internal static class WorkerCommand
                 "osmium worker needs the cluster key that your other PCs use. Create one with 'osmium keygen' " +
                 "(or copy it from the Cluster page of the Osmium app), then run: osmium worker --key OSM1-… " +
                 "(or set OSMIUM_CLUSTER_KEY).");
+        using var key = ClusterKey.Parse(keyText);
         var server = new WorkerServer(new WorkerOptions
         {
-            Key = ClusterKey.Parse(keyText),
+            Key = key,
             Port = a.Int("port", Protocol.DefaultPort),
+            Bind = a.Get("bind") is { } bind
+                ? System.Net.IPAddress.TryParse(bind, out var address) ? address : throw new ArgumentException($"--bind needs an IP address of this PC, not '{bind}'.")
+                : System.Net.IPAddress.Any,
             Slots = a.Int("slots", Environment.ProcessorCount),
             Memory = a.Size("mem", MemoryBudgets.Default()),
             Name = a.Get("name", Environment.MachineName),

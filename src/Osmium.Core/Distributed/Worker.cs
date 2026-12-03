@@ -13,12 +13,16 @@ public sealed record WorkerOptions
 {
     public required ClusterKey Key { get; init; }
     public int Port { get; init; } = Protocol.DefaultPort;
+    /// <summary>The address the worker listens on, for TCP and for discovery; Any for all.</summary>
     public IPAddress Bind { get; init; } = IPAddress.Any;
+    public int DiscoveryPort { get; init; } = Protocol.DiscoveryPort;
     public int Slots { get; init; } = Environment.ProcessorCount;
     public long Memory { get; init; } = MemoryBudgets.Default();
     public string Name { get; init; } = Environment.MachineName;
     public bool Discovery { get; init; } = true;
     public Action<string>? Log { get; init; }
+    /// <summary>A coordinator that sends nothing for this long (it sends a heartbeat every 2 s) is disconnected.</summary>
+    public TimeSpan IdleTimeout { get; init; } = TimeSpan.FromSeconds(30);
 }
 
 public sealed record WorkerStats(int Connections, int Running, long TasksDone, long BytesIn, long BytesOut);
@@ -30,6 +34,11 @@ public sealed record WorkerStats(int Connections, int Running, long TasksDone, l
 /// </summary>
 public sealed class WorkerServer(WorkerOptions o)
 {
+    /// <summary>Tasks one coordinator connection may have open at a time.</summary>
+    public const int MaxTasksPerConnection = 64;
+    /// <summary>Authenticated connections from one address, and in total.</summary>
+    public const int MaxConnectionsPerAddress = 4, MaxConnections = 16;
+
     private readonly SemaphoreSlim _slots = new(Math.Max(1, o.Slots));
     private readonly SemaphoreSlim _handshakes = new(8);
     private readonly MemoryGate _mem = new(o.Memory);
@@ -45,7 +54,8 @@ public sealed class WorkerServer(WorkerOptions o)
         var listener = new TcpListener(o.Bind, o.Port);
         listener.Start();
         Log($"worker '{o.Name}' listening on {o.Bind}:{o.Port} with {o.Slots} slot(s), {o.Memory >> 20} MiB budget");
-        Task? disc = o.Discovery ? Discovery.RespondAsync(o.Key, o.Port, o.Name, o.Slots, Log, ct) : null;
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task? disc = o.Discovery ? Discovery.RespondAsync(o.Key, port, o.Name, o.Slots, Log, ct, o.Bind, o.DiscoveryPort) : null;
         try
         {
             while (!ct.IsCancellationRequested)
@@ -62,7 +72,7 @@ public sealed class WorkerServer(WorkerOptions o)
         }
     }
 
-    private sealed class Incoming(ulong id, byte kind, string[] specs, byte[] buffer)
+    private sealed class Incoming(ulong id, byte kind, string[] specs, byte[] buffer, MemoryGate.Lease upload)
     {
         public ulong Id = id;
         public byte Kind = kind;
@@ -70,21 +80,78 @@ public sealed class WorkerServer(WorkerOptions o)
         public byte[] Buffer = buffer;
         public int Filled;
         public CancellationTokenSource Cts = new();
+        private int _released;
+
+        /// <summary>Gives the input buffer's memory back to the budget (once, whoever calls first).</summary>
+        public void ReleaseUpload()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0) upload.Dispose();
+        }
     }
 
+    private readonly Dictionary<IPAddress, int> _byAddress = [];
+    private int _total;
+
+    /// <summary>Counts a connection from <paramref name="address"/>; null when it is one too many.</summary>
+    private string? Admit(IPAddress address)
+    {
+        lock (_byAddress)
+        {
+            int n = _byAddress.GetValueOrDefault(address);
+            if (n >= MaxConnectionsPerAddress) return "too many connections from this PC";
+            if (_total >= MaxConnections) return "too many connections";
+            _byAddress[address] = n + 1;
+            _total++;
+            return null;
+        }
+    }
+
+    private void Leave(IPAddress address)
+    {
+        lock (_byAddress)
+        {
+            if (--_byAddress[address] == 0) _byAddress.Remove(address);
+            _total--;
+        }
+    }
+
+    /// <summary>Serves one accepted connection and owns it for its whole life: whatever happens, it is closed here.</summary>
     private async Task HandleAsync(TcpClient client, CancellationToken ct)
     {
-        var remote = client.Client.RemoteEndPoint?.ToString() ?? "?";
+        using (client)
+        {
+            try { await ServeAsync(client, ct); }
+            catch (OperationCanceledException) { }
+            catch (Exception e) when (e is IOException or SocketException or ObjectDisposedException or InvalidDataException)
+            {
+                Log($"connection ended: {e.Message}");
+            }
+        }
+    }
+
+    private async Task ServeAsync(TcpClient client, CancellationToken ct)
+    {
+        var endpoint = client.Client.RemoteEndPoint as IPEndPoint;
+        var address = endpoint?.Address is { IsIPv4MappedToIPv6: true } a ? a.MapToIPv4() : endpoint?.Address ?? IPAddress.None;
+        string remote = endpoint?.ToString() ?? "?";
+        string? refuse = Admit(address);
+        try { await ServeAdmittedAsync(client, remote, refuse, ct); }
+        finally { if (refuse is null) Leave(address); }
+    }
+
+    private async Task ServeAdmittedAsync(TcpClient client, string remote, string? refuse, CancellationToken ct)
+    {
         client.NoDelay = true;
         SecureChannel ch;
-        if (!await _handshakes.WaitAsync(0, ct)) { client.Dispose(); return; }
+        if (!await _handshakes.WaitAsync(0, ct)) return;
         try
         {
             using var hsTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             hsTimeout.CancelAfter(TimeSpan.FromSeconds(5));
-            ch = await SecureChannel.AcceptAsync(client.GetStream(), o.Key, o.Name, o.Slots, o.Memory, hsTimeout.Token);
+            ch = await SecureChannel.AcceptAsync(client.GetStream(), o.Key, o.Name, o.Slots, o.Memory, hsTimeout.Token, refuse);
         }
-        catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException or SocketException or System.Security.Cryptography.CryptographicException)
+        catch (Exception e) when (e is IOException or InvalidDataException or OperationCanceledException or SocketException
+                                       or System.Security.Cryptography.CryptographicException or ArgumentException)
         {
             Log($"rejected {remote}: {e.Message}");
             client.Dispose();
@@ -92,6 +159,7 @@ public sealed class WorkerServer(WorkerOptions o)
             return;
         }
         finally { _handshakes.Release(); }
+        ch.IdleTimeout = o.IdleTimeout;
 
         Interlocked.Increment(ref _connections);
         Log($"coordinator '{ch.PeerName}' connected from {remote}");
@@ -123,12 +191,20 @@ public sealed class WorkerServer(WorkerOptions o)
                         var r = new BlobReader(body);
                         ulong id = r.U64();
                         byte kind = r.B();
-                        long len = (long)r.U();
+                        ulong len = r.U();
                         int n = r.Int(1024);
                         var specs = new string[n];
                         for (int i = 0; i < n; i++) specs[i] = r.Str(8192);
-                        if (len > BlockLimits.MaxRawSize) { await SendFailure(ch, id, "input too large", connCts.Token); break; }
-                        tasks[id] = new Incoming(id, kind, specs, new byte[len]);
+                        // Every size and count is checked, and the input charged to the memory budget, before allocating.
+                        string? refused =
+                            len > (ulong)Math.Min(BlockLimits.MaxRawSize, o.Memory) ? "input too large" :
+                            tasks.ContainsKey(id) ? "duplicate task id" :
+                            tasks.Count >= MaxTasksPerConnection ? "too many open tasks" : null;
+                        MemoryGate.Lease upload = default;
+                        if (refused is null && !_mem.TryAcquire((long)len, out upload))
+                            refused = $"not enough memory free for a {len >> 20} MiB input; try again later";
+                        if (refused is not null) { await SendFailure(ch, id, refused, connCts.Token); break; }
+                        tasks[id] = new Incoming(id, kind, specs, new byte[len], upload);
                         break;
                     }
                     case Protocol.TaskData:
@@ -150,7 +226,7 @@ public sealed class WorkerServer(WorkerOptions o)
                     case Protocol.TaskCancel:
                     {
                         ulong id = BinaryPrimitives.ReadUInt64LittleEndian(body);
-                        if (tasks.TryRemove(id, out var t)) t.Cts.Cancel();
+                        if (tasks.TryRemove(id, out var t)) { t.Cts.Cancel(); t.ReleaseUpload(); }
                         break;
                     }
                     default: throw new InvalidDataException($"Unknown message 0x{type:X2}.");
@@ -164,10 +240,11 @@ public sealed class WorkerServer(WorkerOptions o)
         finally
         {
             connCts.Cancel();
-            foreach (var t in tasks.Values) t.Cts.Cancel();
+            foreach (var t in tasks.Values) { t.Cts.Cancel(); t.ReleaseUpload(); }
             Interlocked.Decrement(ref _connections);
+            client.Dispose(); // also ends a send stuck in the socket
+            try { await heartbeat; } catch (Exception) { }
             await ch.DisposeAsync();
-            client.Dispose();
         }
     }
 
@@ -184,6 +261,8 @@ public sealed class WorkerServer(WorkerOptions o)
         var ct = linked.Token;
         try
         {
+            // The input's memory is counted again inside the encode estimates below.
+            t.ReleaseUpload();
             if (t.Filled != t.Buffer.Length) { await SendFailure(ch, t.Id, "incomplete input", connCt); return; }
             var reg = MethodRegistry.Default;
             var specs = t.Specs.Select(s => PipelineSpec.Parse(s, reg)).ToList();
@@ -212,30 +291,37 @@ public sealed class WorkerServer(WorkerOptions o)
             }
             else
             {
+                BlockDescriptor desc;
+                byte[] payload;
+                bool verified;
                 await _slots.WaitAsync(ct);
                 Interlocked.Increment(ref _running);
                 try
                 {
                     using var lease = _mem.Acquire(mem, ct);
-                    var (desc, payload) = PipelineExecutor.Encode(specs[0], t.Buffer, new CodecContext { Token = ct });
+                    (desc, payload) = PipelineExecutor.Encode(specs[0], t.Buffer, new CodecContext { Token = ct });
                     // Workers verify their own output before returning it; the coordinator verifies again.
                     var back = PipelineExecutor.Decode(desc, payload, new CodecContext { Token = ct });
-                    if (!back.AsSpan().SequenceEqual(t.Buffer)) { await SendFailure(ch, t.Id, "self-verification failed", connCt); return; }
-                    var header = new BlobWriter().U64(t.Id).B(0).Str("").Bytes(desc.Serialize()).U((ulong)payload.Length).ToArray();
-                    await ch.SendLargeAsync(Protocol.ResultBegin, header, Protocol.ResultData, Protocol.ResultEnd, t.Id, payload, connCt);
-                    Interlocked.Add(ref _out, payload.Length);
+                    verified = back.AsSpan().SequenceEqual(t.Buffer);
                 }
                 finally { Interlocked.Decrement(ref _running); _slots.Release(); }
+                // The slot is free while the result travels: a slow link does not hold back other tasks.
+                if (!verified) { await SendFailure(ch, t.Id, "self-verification failed", connCt); return; }
+                var header = new BlobWriter().U64(t.Id).B(0).Str("").Bytes(desc.Serialize()).U((ulong)payload.Length).ToArray();
+                await ch.SendLargeAsync(Protocol.ResultBegin, header, Protocol.ResultData, Protocol.ResultEnd, t.Id, payload, connCt);
+                Interlocked.Add(ref _out, payload.Length);
             }
             Interlocked.Increment(ref _done);
         }
         catch (OperationCanceledException) { }
+        catch (Exception) when (connCt.IsCancellationRequested) { } // the connection is gone
         catch (Exception e) when (e is IOException or InvalidDataException or FormatException or ArgumentException)
         {
             try { await SendFailure(ch, t.Id, e.Message, connCt); } catch (Exception) { }
         }
         finally
         {
+            t.ReleaseUpload();
             tasks.TryRemove(t.Id, out _);
             t.Buffer = [];
         }

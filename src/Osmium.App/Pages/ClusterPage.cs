@@ -138,6 +138,7 @@ internal sealed class ClusterPage : UserControl, IPage
         catch (FormatException e) { Ui.Error(e.Message, "Cluster key"); return; }
         Ui.RunSafe(this, async () =>
         {
+            using var owned = key;
             _list.Items.Clear();
             _found.Text = "Looking for workers…";
             var found = await Discovery.ProbeAsync(key, TimeSpan.FromSeconds(2), CancellationToken.None);
@@ -154,7 +155,8 @@ internal sealed class ClusterPage : UserControl, IPage
                     item.SubItems[3].Text = $"OK — authenticated, {Ui.Bytes(n.Memory)} memory";
                     authenticated++;
                 }
-                catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or InvalidDataException or OperationCanceledException)
+                catch (Exception e) when (e is IOException or System.Net.Sockets.SocketException or InvalidDataException or OperationCanceledException
+                                               or FormatException or ArgumentException or System.Security.Cryptography.CryptographicException)
                 {
                     item.SubItems[3].Text = "error: " + e.Message;
                 }

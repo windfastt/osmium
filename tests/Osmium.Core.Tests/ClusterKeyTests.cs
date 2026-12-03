@@ -24,7 +24,7 @@ public class ClusterKeyTests
     private static void AssertIsVector(string text)
     {
         var key = ClusterKey.Parse(text);
-        Assert.Equal(VectorMaster, key.Master);
+        Assert.Equal(VectorMaster, key.Master.ToArray());
         Assert.Equal(Vector, key.ToString());
     }
 
@@ -47,8 +47,8 @@ public class ClusterKeyTests
             Assert.Equal(70, text.Length);
             Assert.StartsWith("OSM1-", text, StringComparison.Ordinal);
             var back = ClusterKey.Parse(text);
-            Assert.Equal(key.Master, back.Master);
-            Assert.Equal(key.Tag, back.Tag);
+            Assert.Equal(key.Master.ToArray(), back.Master.ToArray());
+            Assert.Equal(key.Tag.ToArray(), back.Tag.ToArray());
             Assert.Equal(text, back.ToString());
         }
     }
