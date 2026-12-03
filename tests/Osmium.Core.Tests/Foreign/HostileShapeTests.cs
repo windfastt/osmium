@@ -276,6 +276,29 @@ public class HostileShapeTests
         Assert.Contains(r.Errors, e => e.Contains("two large-size extra fields", StringComparison.Ordinal));
     }
 
+    /// <summary>Old writers keep only the low 16 bits of the entry count and write no large-archive end record.</summary>
+    [Theory]
+    [InlineData(65_537, true)]
+    [InlineData(65_538, false)]
+    public void AZipWhoseEntryCountWrappedOpensWhenTheDirectoryAgrees(int entries, bool opens)
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        for (int i = 0; i < entries; i++) z.Add(i.ToString(System.Globalization.CultureInfo.InvariantCulture), [(byte)i], deflate: false);
+        z.DeclaredCount = 1;
+        string path = ForeignData.Write(t, "many.zip", z.Build());
+        if (!opens)
+        {
+            Assert.IsType<CorruptDataException>(Record.Exception(() => ArchiveSources.Open(path, null, Ct).Dispose()));
+            return;
+        }
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Equal(entries, s.Items.Count);
+        Assert.Equal("65536", s.Items[^1].Path);
+        var few = ImportLimits.Default with { MaxEntries = 65_536 };
+        Assert.IsType<EntryLimitException>(Record.Exception(() => ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = few }, Ct).Dispose()));
+    }
+
     [Fact]
     public void AZipWithMoreCentralRecordsThanItsCountIsDamage()
     {

@@ -104,8 +104,22 @@ internal static class ZipDirectory
         using var cd = new FileSlice(file.Handle, cdStart, cdSize);
         var fixedPart = new byte[46];
         long nameChars = 0;
-        for (long i = 0; i < total; i++)
+        var sig = new byte[4];
+        bool wrapped = false;
+        for (long i = 0; ; i++)
         {
+            if (i >= total)
+            {
+                // More records than the count says. Old writers keep only the low 16 bits of the count and write no
+                // large-archive end record; like other tools, the directory is then read to its end (checked below).
+                if (cd.Remaining < 4) break;
+                cd.ReadExactly(sig);
+                cd.Position -= 4;
+                if (Le.U32(sig, 0) != CentralSig) break;
+                if (zip64) throw Corrupt("the central directory holds more entries than its count says");
+                LimitGuard.CheckEntryCount(i + 1, limits);
+                wrapped = true;
+            }
             if (cd.Remaining < 46) throw Corrupt("the central directory is shorter than its entry count says");
             cd.ReadExactly(fixedPart);
             if (Le.U32(fixedPart, 0) != CentralSig) throw Corrupt("damaged central directory");
@@ -182,13 +196,10 @@ internal static class ZipDirectory
             records.Add(rec);
         }
 
-        // More records than the count says: a second central directory, which other tools may read instead.
-        if (cd.Remaining >= 4)
-        {
-            var sig = new byte[4];
-            cd.ReadExactly(sig);
-            if (Le.U32(sig, 0) == CentralSig) throw Corrupt("the central directory holds more entries than its count says");
-        }
+        // Read past the count, the directory must end exactly where its size says and hold a number of records whose
+        // low 16 bits are the count; anything else may be a second central directory, which other tools read instead.
+        if (wrapped && (cd.Remaining != 0 || (records.Count & 0xFFFF) != total))
+            throw Corrupt("the central directory holds more entries than its count says");
 
         ReadLocalHeaders(file, records, cdStart);
         MarkOverlaps(records);
