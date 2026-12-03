@@ -17,12 +17,22 @@ public class TrayWindowTests
         using var rig = new TrayRig(window: new RecordingWindow());
         rig.Icon.AddSucceeds = false;
         Assert.Equal(0, TrayMessages.Dispatch(rig.Events, TaskbarCreated, 0, 0, TaskbarCreated));
-        Assert.False(rig.Icon.Visible); // retried at the next TaskbarCreated
+        Assert.False(rig.Icon.Visible); // the taskbar is not ready yet: tried again every second
+        rig.Loop.Advance(TrayHost.IconRetry * 3);
+        Assert.False(rig.Icon.Visible);
         rig.Icon.AddSucceeds = true;
-        TrayMessages.Dispatch(rig.Events, TaskbarCreated, 0, 0, TaskbarCreated);
+        rig.Loop.Advance(TrayHost.IconRetry);
         Assert.True(rig.Icon.Visible);
-        Assert.Equal(3, rig.Icon.Calls.Count(c => c == "add"));
+        Assert.Equal(1 + 5, rig.Icon.Calls.Count(c => c == "add"));
         Assert.Contains(AppLog.Snapshot(), e => e.Message == "Notification-area icon added again after Explorer restarted");
+        rig.Loop.Advance(TrayHost.IconRetry * 5);
+        Assert.Equal(1 + 5, rig.Icon.Calls.Count(c => c == "add")); // no more tries once it is there
+
+        // Windows keeps refusing: the tries stop, and the next restart tries again.
+        rig.Icon.AddSucceeds = false;
+        TrayMessages.Dispatch(rig.Events, TaskbarCreated, 0, 0, TaskbarCreated);
+        rig.Loop.Advance(TrayHost.IconRetry * (TrayHost.IconAttempts + 5));
+        Assert.Equal(1 + 5 + TrayHost.IconAttempts, rig.Icon.Calls.Count(c => c == "add"));
     }
 
     [Fact]

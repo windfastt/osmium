@@ -119,8 +119,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         if (_started) return;
         _started = true;
-        _iconAdded = _icon.Add();
-        if (!_iconAdded) AppLog.Warn("The notification-area icon could not be added; it is added when Explorer is ready.");
+        AddIcon(afterRestart: false, attempt: 1);
         _icon.SetTooltip("Osmium");
         _timers.Add(_loop.Every(TimeSpan.FromMilliseconds(100), () => Guard("shell", Tick100)));
         _timers.Add(_loop.Every(TimeSpan.FromMilliseconds(500), () => Guard("refresh", Refresh)));
@@ -800,6 +799,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         foreach (var t in _timers) t.Dispose();
         _timers.Clear();
         _aggregate?.Dispose();
+        _iconRetry?.Dispose();
         _balloons.Clear();
         Jobs.Dispose();
         HideIcon();
@@ -814,17 +814,36 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     // ------------------------------------------------------------------ the hidden window's events
 
+    /// <summary>How often and how many times an icon Windows refused is added again (the taskbar may not be ready yet
+    /// when Explorer has just started or restarted).</summary>
+    public static readonly TimeSpan IconRetry = TimeSpan.FromSeconds(1);
+    public const int IconAttempts = 30;
+
     void ITrayEvents.OnTaskbarCreated()
     {
+        AppLog.Info("Explorer restarted (TaskbarCreated)");
+        _iconRetry?.Dispose();
+        AddIcon(afterRestart: true, attempt: 1);
+    }
+
+    private IDisposable? _iconRetry;
+
+    private void AddIcon(bool afterRestart, int attempt)
+    {
+        _iconRetry = null;
         _iconAdded = _icon.Add();
         if (_iconAdded)
         {
+            if (!afterRestart && attempt == 1) return;
             _lastTooltip = null;
             _lastProgress = null;
             Refresh();
-            AppLog.Info("Notification-area icon added again after Explorer restarted");
+            AppLog.Info(afterRestart ? "Notification-area icon added again after Explorer restarted" : "Notification-area icon added");
+            return;
         }
-        else AppLog.Warn("The notification-area icon could not be added after Explorer restarted; it is tried again at the next restart.");
+        if (attempt == 1) AppLog.Warn("The notification-area icon could not be added yet; it is tried again every second.");
+        if (attempt < IconAttempts) _iconRetry = _loop.After(IconRetry, () => AddIcon(afterRestart, attempt + 1));
+        else AppLog.Warn("The notification-area icon could not be added; it is tried again when Explorer restarts.");
     }
 
     void ITrayEvents.OnThemeChanged()

@@ -57,9 +57,14 @@ internal static class Program
         _ => new IpcMessage { Type = "show" },
     };
 
+    /// <summary>Logs a start step before it runs, so the log shows where a start stops.</summary>
+    private static void Step(string what) => AppLog.Info("start: " + what);
+
     [SupportedOSPlatform("windows")]
     private static int Run(AppCommand cmd)
     {
+        Step($"{cmd.Kind}, Windows {Environment.OSVersion.Version}, {System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture}; delay-loaded libraries from System32: {string.Join(", ", Desktop.NativeLoading.DelayLoaded)}");
+        Step("taskbar identity");
         try { Native.SetCurrentProcessExplicitAppUserModelID(AppUserModelId); } catch (Exception e) when (e is EntryPointNotFoundException or DllNotFoundException) { }
 
         switch (cmd.Kind)
@@ -87,6 +92,7 @@ internal static class Program
         {
             pipe = IpcProtocol.PipeName(user, session);
             link = LinkProtocol.PipeName(user, session);
+            Step("single-instance mutex");
             single = new Mutex(true, $@"Local\Osmium.App.{user}", out bool primary);
             if (!primary)
             {
@@ -104,34 +110,44 @@ internal static class Program
                 single.Dispose();
                 return 0;
             }
+            Step("the installer's sentinel");
             running = new Mutex(false, Sentinel);
         }
 
+        LogFile.Install(); // also writes the steps so far
+        Step("settings");
         var store = new SettingsStore(AppPaths.SettingsFile);
         var settings = store.Load();
-        LogFile.Install();
         if (store.LastError is { } err) AppLog.Warn($"settings were unreadable and have been reset ({err}); a backup was kept.");
 
+        Step("COM");
         _ = Native.CoInitializeEx(0, 0x2); // apartment-threaded: the shell's calls (Explorer, the Recycle Bin)
+        Step("the hidden tray window");
         using var window = new TrayWindow();
+        Step("the notification-area icon and the platform");
         using var icon = new NotifyIcon(window);
         var platform = new WindowsPlatform(window);
         var mode = selfTest ? LinkMode.SelfTest : LinkMode.Normal;
+        Step("the link's server");
         var launcher = new WindowLauncher(window, new WindowStarter(), new PipeLinkListener(link, mode), mode);
         TrayHost? host = null;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
             AppLog.Error("fatal: " + e.ExceptionObject);
             host?.HideIcon();
-            Native.MessageBox(0, (e.ExceptionObject as Exception)?.Message ?? "An unexpected error occurred.", "Osmium — unexpected error", Native.MbOk | Native.MbIconError);
+            if (Environment.UserInteractive && Environment.GetEnvironmentVariable("CI") is null)
+                Native.MessageBox(0, (e.ExceptionObject as Exception)?.Message ?? "An unexpected error occurred.", "Osmium — unexpected error", Native.MbOk | Native.MbIconError);
         };
         TaskScheduler.UnobservedTaskException += (_, e) => { AppLog.Warn("background task: " + e.Exception.Message); e.SetObserved(); };
 
+        Step("the tray host");
         using (host = new TrayHost(store, settings, cmd, pipe, new TrayParts(window, icon, platform), _ => launcher, AppPaths.HistoryFile))
         {
             window.Attach(host);
             launcher.Attach(host);
+            Step("the menu's theme");
             DarkMenus.Apply();
+            Step("the message loop");
             window.Post(host.Start);
             window.Run();
         }

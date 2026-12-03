@@ -15,8 +15,12 @@ public static class LogFile
     /// <summary>The file of <paramref name="day"/>.</summary>
     public static string PathOf(DateTime day) => Path.Combine(AppPaths.LogDir, $"osmium-{day:yyyyMMdd}.log");
 
-    /// <summary>Makes every log entry go to the file of its day.</summary>
-    public static void Install() => AppLog.Sink = Write;
+    /// <summary>Writes the entries logged so far and makes every later entry go to the file of its day.</summary>
+    public static void Install()
+    {
+        foreach (var e in AppLog.Snapshot()) Write(e);
+        AppLog.Sink = Write;
+    }
 
     /// <summary>Appends one entry (thread-safe).</summary>
     public static void Write(LogEntry entry)
