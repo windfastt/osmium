@@ -77,6 +77,7 @@ public class ThemedDialog : Window
         var closed = new TaskCompletionSource();
         Closed += (_, _) => closed.TrySetResult();
         Show();
+        Host.Foreground.Bring(this);
         return closed.Task;
     }
 

@@ -83,6 +83,7 @@ internal static partial class Program
                 return 0;
         }
 
+        ModuleCheck.CheckThisProcess(trayProcess: false); // its lines reach the tray's log once the window runs
         var host = HostLink.Connect(connection.Transport!, connection.Mode);
         MainWindow.StartOsmium = () => ProgramStarter.Start(ProgramFiles.Tray, "--tray")?.Handle.Dispose();
         App.Startup = desktop =>

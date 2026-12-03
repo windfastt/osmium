@@ -115,6 +115,8 @@ internal static class Program
         }
 
         LogFile.Install(); // also writes the steps so far
+        Step("module check");
+        ModuleCheck.CheckThisProcess(trayProcess: true);
         Step("settings");
         var store = new SettingsStore(AppPaths.SettingsFile);
         var settings = store.Load();

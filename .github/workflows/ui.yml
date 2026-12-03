@@ -227,6 +227,27 @@ jobs:
             Write-Host 'ok    the theme switch reached the menu'
           } else { Read-Log | Select-String 'tray menu stays light' | Select-Object -First 1 }
           Set-ItemProperty $personalize -Name AppsUseLightTheme -Value ([int]$light) -Type DWord
+          # The window: opened cold through the tray (a second Osmium.App.exe forwards "show"), closed (it lingers in
+          # the same process), and opened again inside the linger time. Times come from the window's log lines.
+          function MiB($name) { $p = Get-Process -Name $name -ErrorAction SilentlyContinue; if ($p) { '{0:N1} MiB' -f ($p.PrivateMemorySize64 / 1MB) } else { 'not running' } }
+          Write-Host "note  tray process alone: $(MiB 'Osmium.App') private"
+          $show = Start-Process -FilePath "$dir/Osmium.App.exe" -Wait -PassThru
+          if ($show.ExitCode -ne 0) { Fail "the forwarding Osmium.App.exe ended with $($show.ExitCode)" }
+          if (-not (Wait-Log 'Main window: first frame' 1 30)) { Fail 'the window did not open from the tray' }
+          $window = Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $window) { Fail 'no window process runs after show' }
+          Read-Log | Select-String -SimpleMatch 'Main window: first frame' | Select-Object -Last 1 | ForEach-Object { Write-Host "ok    cold: $($_.Line)" }
+          Read-Log | Select-String 'Module check: \d+ error' | ForEach-Object { Write-Host "note  $($_.Line)" }
+          if (@(Read-Log | Select-String -SimpleMatch '[error] Module check').Count -gt 0) { Fail 'the module check found a library loaded from outside the program folder' }
+          Write-Host "note  open: tray $(MiB 'Osmium.App'), window $(MiB 'Osmium.Window') private"
+          $null = $window.CloseMainWindow()
+          Start-Sleep -Seconds 3
+          if (-not (Get-Process -Id $window.Id -ErrorAction SilentlyContinue)) { Fail 'the window process did not linger after its window closed' }
+          Write-Host "note  lingering: tray $(MiB 'Osmium.App'), window $(MiB 'Osmium.Window') private"
+          $show = Start-Process -FilePath "$dir/Osmium.App.exe" -Wait -PassThru
+          if (-not (Wait-Log 'Main window: first frame' 2 30)) { Fail 'the window did not open again inside the linger time' }
+          if (-not (Get-Process -Id $window.Id -ErrorAction SilentlyContinue)) { Fail 'the reopen started a new window process' }
+          Read-Log | Select-String -SimpleMatch 'Main window: first frame' | Select-Object -Last 1 | ForEach-Object { Write-Host "ok    reopen: $($_.Line)" }
           $q = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList '--quit' -Wait -PassThru
           if ($q.ExitCode -ne 0) { Fail "Osmium.App.exe --quit ended with $($q.ExitCode)" }
           if (-not $tray.WaitForExit(15000)) { Fail 'the tray process did not exit on --quit' }

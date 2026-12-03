@@ -12,7 +12,7 @@ namespace Osmium.Ui.Host;
 /// reconnect after the tray process stopped, and the exit itself (operations cancelled, the clipboard flushed, the last
 /// log lines sent).
 /// </summary>
-public sealed class WindowHost
+public sealed partial class WindowHost
 {
     /// <summary>How often the linger is checked and the log lines are sent.</summary>
     public static readonly TimeSpan Tick = TimeSpan.FromSeconds(1);
@@ -53,6 +53,7 @@ public sealed class WindowHost
     /// <summary>Starts forwarding the log and checking the linger; call on the UI thread once Avalonia runs.</summary>
     public void Start()
     {
+        foreach (var e in AppLog.Snapshot()) Keep(e); // what this process logged before (its start, the module check)
         AppLog.Sink = Keep;
         _timer = new DispatcherTimer(Tick, DispatcherPriority.Background, (_, _) => _ = OnTickAsync());
         _timer.Start();
@@ -77,6 +78,7 @@ public sealed class WindowHost
         FlushLog();
         if (_exiting) return;
         if (_host.Disconnected) { await TryReconnectAsync(); return; }
+        if (LowMemory() && !Linger.Held) Linger.EndNow(); // Windows is low on memory: a lingering window goes now
         if (!_host.Connected || _asking || !Linger.Due) return;
         _asking = true;
         try
@@ -88,6 +90,23 @@ public sealed class WindowHost
         catch (HostUnavailableException) { }
         finally { _asking = false; }
     }
+
+    private nint _lowMemory = -1;
+
+    /// <summary>Windows' low-memory notification (<c>CreateMemoryResourceNotification</c>).</summary>
+    private bool LowMemory()
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        if (_lowMemory == -1) _lowMemory = CreateMemoryResourceNotification(0 /* LowMemoryResourceNotification */);
+        return _lowMemory != 0 && QueryMemoryResourceNotification(_lowMemory, out int low) && low != 0;
+    }
+
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")]
+    private static partial nint CreateMemoryResourceNotification(int type);
+
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool QueryMemoryResourceNotification(nint handle, out int low);
 
     /// <summary>Sends the log lines kept so far (in batches), when linked.</summary>
     public void FlushLog()

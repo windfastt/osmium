@@ -137,11 +137,27 @@ public sealed class HostLink
     /// <summary>Shows the main window on <paramref name="page"/> and brings it to the front.</summary>
     public void ShowMain(string page)
     {
+        bool fresh = _main is not { IsVisible: true };
+        var asked = System.Diagnostics.Stopwatch.StartNew();
         var main = EnsureMain();
         main.Navigate(page);
+        if (fresh)
+        {
+            // The time to the first frame: from the process's start for its first window (a cold open), from the request
+            // for a window built again inside the linger time (a reopen).
+            bool first = _windowsShown++ == 0;
+            main.Opened += (_, _) => main.RequestAnimationFrame(_ =>
+            {
+                long ms = first ? (long)(DateTime.Now - System.Diagnostics.Process.GetCurrentProcess().StartTime).TotalMilliseconds : asked.ElapsedMilliseconds;
+                AppLog.Info(first ? $"Main window: first frame {ms} ms after the window process started"
+                    : $"Main window: first frame {ms} ms after the request (reopened in the same process)");
+            });
+        }
         main.Show();
-        main.Activate();
+        Foreground.Bring(main);
     }
+
+    private int _windowsShown;
 
     /// <summary>The application icon (the same file as the executables').</summary>
     public WindowIcon AppIcon { get; } = LoadIcon();
