@@ -190,7 +190,17 @@ internal sealed class NewerVersionStandIn(NewerVersionException reason) : IMetho
 public static class BlockLimits
 {
     public const long MaxRawSize = 1L << 30;
+
+    /// <summary>The largest stage input a writer may produce: <see cref="MaxRawSize"/>, or a smaller limit a test sets
+    /// for its own flow.</summary>
+    internal static long WriteLimit => TestWriteLimit.Value ?? MaxRawSize;
+
+    internal static readonly AsyncLocal<long?> TestWriteLimit = new();
 }
+
+/// <summary>A filter stage made the block larger than any reader accepts: that pipeline cannot be used for this block.</summary>
+public sealed class StageTooLargeException(string stage, long size)
+    : InvalidOperationException($"{stage} grew the block to {size:N0} bytes, past the {BlockLimits.MaxRawSize:N0}-byte block limit");
 
 /// <summary>Runs pipelines over whole in-memory blocks.</summary>
 public static class PipelineExecutor
@@ -206,6 +216,8 @@ public static class PipelineExecutor
             sizes[i] = cur.Length;
             bool isCodec = i == spec.Stages.Count - 1;
             cur = s.Method.Encode(cur, s.Params, isCodec ? ScaleProgress(ctx, cur.Length, raw.Length) : Silent(ctx));
+            // Every stage's input is recorded, and readers refuse one above the limit: a filter must not pass it on.
+            if (!isCodec && cur.Length > BlockLimits.WriteLimit) throw new StageTooLargeException(s.Method.Name, cur.Length);
         }
         return (new BlockDescriptor(spec, sizes), AsArray(cur));
     }

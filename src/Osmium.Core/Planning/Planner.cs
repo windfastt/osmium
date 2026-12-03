@@ -205,23 +205,36 @@ public sealed class Planner(PlanOptions o)
         var files = plan.Files;
         if (mode == DedupMode.Chunks)
         {
+            // A file that cannot be chunked is left out, with a warning, as analysis leaves out a file it cannot read:
+            // it would have no stored bytes and no hash.
+            var chunked = new List<(PlanFile File, List<ChunkInfo> Chunks)>();
+            for (int i = 0; i < files.Count; i++)
+            {
+                var f = files[i];
+                List<ChunkInfo> fileChunks = [];
+                if (f.Src.Size > 0)
+                {
+                    try
+                    {
+                        (fileChunks, var h) = DedupScanner.Chunk(f.Src, ct);
+                        f.Hash = h;
+                    }
+                    catch (Exception e) when (e is (IOException or UnauthorizedAccessException) and not SourceChangedException)
+                    {
+                        plan.Warnings.Add($"{f.Src.RelPath}: cannot read ({e.Message}), left out");
+                        continue;
+                    }
+                }
+                chunked.Add((f, fileChunks));
+                o.Progress?.Invoke("Deduplicating", (double)(i + 1) / files.Count);
+            }
+            files.Clear();
+            files.AddRange(chunked.Select(c => c.File));
             var seen = new Dictionary<(string, int, string), int>();
             for (int i = 0; i < files.Count; i++)
             {
                 var f = files[i];
-                if (f.Src.Size == 0) continue;
-                List<ChunkInfo> chunks;
-                try
-                {
-                    (chunks, var h) = DedupScanner.Chunk(f.Src, ct);
-                    f.Hash = h;
-                }
-                catch (Exception e) when (e is (IOException or UnauthorizedAccessException) and not SourceChangedException)
-                {
-                    plan.Warnings.Add($"{f.Src.RelPath}: cannot read ({e.Message})");
-                    continue;
-                }
-                foreach (var c in chunks)
+                foreach (var c in chunked[i].Chunks)
                 {
                     var key = (Convert.ToHexString(c.Sha), c.Length, RuleDomain(f, i));
                     if (!seen.TryGetValue(key, out int unit))
@@ -232,7 +245,6 @@ public sealed class Planner(PlanOptions o)
                     }
                     f.Units.Add(unit);
                 }
-                o.Progress?.Invoke("Deduplicating", (double)(i + 1) / files.Count);
             }
             long saved = plan.TotalInput - plan.StoredInput;
             if (saved > 0) Log($"chunk dedup removed {saved:N0} duplicate bytes");
