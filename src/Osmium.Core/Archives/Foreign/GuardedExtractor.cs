@@ -162,6 +162,8 @@ internal sealed class GuardedExtractor : IEntrySink
             return;
         }
         if (e.Unsafe is { } overlap) { Refuse(ref _unsafe, e, overlap); return; }
+        // A folder named ".", "./" or "/" is the destination itself, which exists already.
+        if (e.Type == EntryType.Directory && EntryNames.IsRoot(relativePath)) return;
         if (EntryNames.Normalize(relativePath, _limits.MaxPathDepth, out var normalized) is { } why) { Refuse(ref _unsafe, e, why); return; }
         bool renamed = EntryNames.MapForWindows(normalized!, out var mapped);
         if (PathSafety.Validate(mapped) is { } invalid) { Refuse(ref _unsafe, e, invalid); return; }
