@@ -81,29 +81,41 @@ internal static partial class FileStat
         string longPath = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path
             : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..]
             : @"\\?\" + path;
-        var handle = FindFirstFileW(longPath, out var data);
-        if (handle == new IntPtr(-1)) return true;
-        FindClose(handle);
+        Win32FindData data;
+        using (var handle = FindFirstFileW(longPath, out data))
+            if (handle.IsInvalid) return true;
         return (data.dwFileAttributes & (uint)FileAttributes.ReparsePoint) != 0 && (data.dwReserved0 & NameSurrogateBit) != 0;
     }
 
-    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-    private struct Win32FindData
+    /// <summary>WIN32_FIND_DATAW as Windows lays it out: blittable, the names as fixed buffers (never read here).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe struct Win32FindData
     {
         public uint dwFileAttributes;
         public uint ftCreationLow, ftCreationHigh, ftLastAccessLow, ftLastAccessHigh, ftLastWriteLow, ftLastWriteHigh;
         public uint nFileSizeHigh, nFileSizeLow;
         public uint dwReserved0; // the reparse tag when FILE_ATTRIBUTE_REPARSE_POINT is set
         public uint dwReserved1;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string cFileName;
-        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 14)] public string cAlternateFileName;
+        public fixed char cFileName[260];
+        public fixed char cAlternateFileName[14];
     }
 
-    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
-    private static extern IntPtr FindFirstFileW(string fileName, out Win32FindData data);
+    /// <summary>A search handle from FindFirstFileW, closed with FindClose however the caller leaves.</summary>
+    internal sealed class FindHandle : SafeHandleZeroOrMinusOneIsInvalid
+    {
+        public FindHandle() : base(ownsHandle: true) { }
 
-    [DllImport("kernel32.dll")]
-    private static extern bool FindClose(IntPtr handle);
+        protected override bool ReleaseHandle() => FindClose(handle);
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    private static partial FindHandle FindFirstFileW(string fileName, out Win32FindData data);
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool FindClose(nint handle);
 
     /// <summary>Whether <paramref name="mode"/> is a symbolic link's.</summary>
     public static bool IsLink(uint mode) => (mode & TypeMask) == 0xA000;
