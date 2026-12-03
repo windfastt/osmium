@@ -621,7 +621,7 @@ public class ExtractSafetyTests
 
     /// <summary>Sets (or removes) a reparse point with a tag of its own on a folder (FSCTL_SET_REPARSE_POINT with a
     /// REPARSE_GUID_DATA_BUFFER, as tags outside Microsoft's need).</summary>
-    private static bool ReparseTag(string folder, uint tag, bool set)
+    internal static bool ReparseTag(string folder, uint tag, bool set)
     {
         const uint GenericRead = 0x80000000, GenericWrite = 0x40000000, OpenExisting = 3, BackupSemantics = 0x02000000, OpenReparsePoint = 0x00200000;
         const uint SetReparsePoint = 0x000900A4, DeleteReparsePoint = 0x000900AC;
