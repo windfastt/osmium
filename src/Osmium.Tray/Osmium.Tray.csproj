@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The tray process, Osmium.App.exe: the notification-area icon and its menu, the pipe and both mutexes, the
+       Explorer verbs and the jobs. It loads no UI framework (no package of its own); the window process
+       (Osmium.Window.exe, src/Osmium.Ui) shows the pages and dialogs. Published as native code. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Osmium.App</AssemblyName>
+    <RootNamespace>Osmium.Tray</RootNamespace>
+    <Product>Osmium</Product>
+    <AssemblyTitle>Osmium</AssemblyTitle>
+    <ApplicationIcon>..\..\assets\osmium.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <UseWindowsForms>false</UseWindowsForms>
+    <UseWPF>false</UseWPF>
+    <!-- Published as native code: the publish passes -p:PublishAot=true and the runtime, so a plain build and its
+         locked restore need no native compiler packages and depend on no SDK patch. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Osmium.Core\Osmium.Core.csproj" />
+    <ProjectReference Include="..\Osmium.Desktop\Osmium.Desktop.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Osmium.Tray.Tests" />
+    <InternalsVisibleTo Include="Osmium.Ui.Tests" />
+  </ItemGroup>
+  <!-- System libraries that are neither KnownDLLs nor API sets are delay-loaded (one list for both executables). -->
+  <PropertyGroup>
+    <OsmiumDelayLoadLink>true</OsmiumDelayLoadLink>
+  </PropertyGroup>
+  <Import Project="..\NativeImports.props" />
+</Project>

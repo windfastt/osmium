@@ -1,0 +1,22 @@
+<Project>
+  <!-- The system libraries both executables delay-load. Windows resolves a native executable's static imports before Main
+       restricts the search order, so each import that is neither a KnownDLL nor an API set is delay-loaded instead and
+       loaded from System32 by full path first thing in Main (NativeLoading, which reads this list from Osmium.Desktop's
+       assembly metadata). They come from the runtime's crypto, networking and security code. A new import is added here
+       only; ui.yml's import check stays strict. -->
+  <PropertyGroup>
+    <OsmiumDelayLoad>bcrypt.dll;crypt32.dll;iphlpapi.dll;ncrypt.dll;secur32.dll</OsmiumDelayLoad>
+  </PropertyGroup>
+  <ItemGroup>
+    <OsmiumDelayLoadName Include="$(OsmiumDelayLoad)" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OsmiumDelayLoadLink)' == 'true' and '$(PublishAot)' == 'true' and $(RuntimeIdentifier.StartsWith('win'))">
+    <LinkerArg Include="@(OsmiumDelayLoadName->'/DELAYLOAD:%(Identity)')" />
+    <LinkerArg Include="delayimp.lib" />
+    <!-- A listed library one executable does not import is not an error (LNK4199). -->
+    <LinkerArg Include="/IGNORE:4199" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(OsmiumDelayLoadMetadata)' == 'true'">
+    <AssemblyMetadata Include="OsmiumDelayLoad" Value="$(OsmiumDelayLoad)" />
+  </ItemGroup>
+</Project>

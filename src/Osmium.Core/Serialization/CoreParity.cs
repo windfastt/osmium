@@ -92,7 +92,7 @@ internal static class CoreParity
             var m = Reg.Get(method);
             var pv = p ?? ParamValues.Empty;
             var ctx = new CodecContext { Token = ct };
-            Entry(w, name, input, data => m.Encode(data, pv, ctx), (enc, n) => m.Decode(enc, n, pv, ctx));
+            Entry(w, name, input, data => m.Encode(data, pv, ctx), (enc, n) => m.Decode(enc, n, pv, ctx), m.Deterministic);
         }
 
         // The context-mixing parameter sets the golden vectors pin.
@@ -147,7 +147,11 @@ internal static class CoreParity
         w.WriteEndArray();
     }
 
-    private static void Entry(Utf8JsonWriter w, string name, byte[] input, Func<byte[], byte[]> encode, Func<byte[], int, byte[]> decode)
+    /// <param name="deterministic">False for a method whose bytes depend on the platform's native library (deflate,
+    /// brotli; <see cref="IMethod.Deterministic"/>): only its round trip is written. The native build links its own copy
+    /// of that library, so its bytes may differ from the JIT build's while both decode.</param>
+    private static void Entry(Utf8JsonWriter w, string name, byte[] input, Func<byte[], byte[]> encode, Func<byte[], int, byte[]> decode,
+        bool deterministic = true)
     {
         w.WriteStartObject();
         w.WriteString("name", name);
@@ -156,8 +160,12 @@ internal static class CoreParity
         try
         {
             var encoded = encode(input);
-            w.WriteNumber("encoded", encoded.Length);
-            w.WriteString("hash", Hash(encoded));
+            if (deterministic)
+            {
+                w.WriteNumber("encoded", encoded.Length);
+                w.WriteString("hash", Hash(encoded));
+            }
+            else w.WriteBoolean("deterministic", false);
             w.WriteBoolean("roundTrip", decode(encoded, input.Length).AsSpan().SequenceEqual(input));
         }
         catch (Exception e) when (e is not OperationCanceledException)

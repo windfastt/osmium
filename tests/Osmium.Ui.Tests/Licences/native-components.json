@@ -1,0 +1,307 @@
+{
+  "command": "strings -n 6 <binary> | grep -i -- '<evidence>'",
+  "rids": [
+    "win-x64",
+    "win-arm64",
+    "linux-x64"
+  ],
+  "note": "Every native binary of the checked runtimes, with the third-party components its strings show. Shipped binaries go into the Windows folders; the Linux ones only run the headless tests.",
+  "binaries": [
+    {
+      "package": "SkiaSharp.NativeAssets.Win32",
+      "version": "3.119.4",
+      "path": "runtimes/win-x64/native/libSkiaSharp.dll",
+      "shipped": true,
+      "sha256": "7dec3ba900ab353491e6446f0083739924c6f8dd668832e2f09d38ebffdbbe1c",
+      "components": [
+        {
+          "name": "Skia",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "sk_ (exported sk_* entry points)",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt in the SkiaSharp 3.119.4 source (Skia's LICENSE)"
+        },
+        {
+          "name": "Adobe DNG SDK",
+          "present": true,
+          "licence": "Adobe DNG SDK licence",
+          "evidence": "dng_read_tiles_task",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (dng_sdk section); shipped whole with the sentence \"includes DNG technology under license by Adobe\""
+        },
+        {
+          "name": "piex",
+          "present": true,
+          "licence": "Apache-2.0",
+          "evidence": "piex@@ (type names from piex's binary_parse)",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (piex section) and the Apache-2.0 text"
+        },
+        {
+          "name": "libpng",
+          "present": true,
+          "licence": "libpng-2.0",
+          "evidence": "libpng does not support gamma+background+rgb_to_gray",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (libpng section)"
+        },
+        {
+          "name": "libjpeg-turbo",
+          "present": true,
+          "licence": "IJG AND BSD-3-Clause AND Zlib",
+          "evidence": "libjpeg-turbo",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (libjpeg-turbo section: the IJG terms, the modified BSD licence and the zlib licence)"
+        },
+        {
+          "name": "zlib",
+          "present": true,
+          "licence": "Zlib",
+          "evidence": "inflate 1.3.0.1 Copyright 1995-2023 Mark Adler",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (zlib section)"
+        },
+        {
+          "name": "Expat",
+          "present": true,
+          "licence": "MIT",
+          "evidence": "requested feature requires XML_DTD support in Expat",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (expat section)"
+        },
+        {
+          "name": "libwebp",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "VP8L",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (libwebp section)"
+        },
+        {
+          "name": "Wuffs",
+          "present": true,
+          "licence": "Apache-2.0",
+          "evidence": "bad wuffs version",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (wuffs section) and the Apache-2.0 text"
+        },
+        {
+          "name": "libmicrohttpd",
+          "present": false,
+          "licence": "LGPL-2.1-or-later",
+          "evidence": "MHD_ (no match: not in the binary)",
+          "fullText": "not needed: absent from the binary although SkiaSharp's notices carry its text"
+        }
+      ]
+    },
+    {
+      "package": "HarfBuzzSharp.NativeAssets.Win32",
+      "version": "8.3.1.3",
+      "path": "runtimes/win-x64/native/libHarfBuzzSharp.dll",
+      "shipped": true,
+      "sha256": "145ade963eba427027d5e1381db5d51a0ef9e98e9fef9efbfa6074ca20da246f",
+      "components": [
+        {
+          "name": "HarfBuzz",
+          "present": true,
+          "licence": "MIT-Modern-Variant",
+          "evidence": "hb_version",
+          "fullText": "HarfBuzz's COPYING (the \"Old MIT\" licence) in the HarfBuzz release HarfBuzzSharp 8.3.1.3 was built from"
+        }
+      ]
+    },
+    {
+      "package": "Avalonia.Angle.Windows.Natives",
+      "version": "2.1.27548.20260419",
+      "path": "runtimes/win-x64/native/av_libglesv2.dll",
+      "shipped": true,
+      "sha256": "53191a77fe783cd757ca7767077c2a64a662e7043777a5b4ab74980d4a0b73e3",
+      "components": [
+        {
+          "name": "ANGLE",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "ANGLE libGLESv2 Dynamic Link Library; 2.1.1 git hash: 1c89805903c1",
+          "fullText": "the package's LICENSE, identical to LICENSE at ANGLE revision 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        },
+        {
+          "name": "abseil-cpp",
+          "present": true,
+          "licence": "Apache-2.0",
+          "evidence": "third_party\\abseil-cpp\\absl\\container\\internal\\raw_hash_set.h",
+          "fullText": "abseil-cpp's LICENSE at revision 677093525ed5a2f357482681a222274866088a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        },
+        {
+          "name": "LLVM libc++",
+          "present": true,
+          "licence": "Apache-2.0 WITH LLVM-exception",
+          "evidence": "third_party\\libc++\\src\\include (libc++ Hardening assertion)",
+          "fullText": "libcxx's LICENSE.TXT at revision cb9c06560a6821f4d8272805df1bb4eb39ba9a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        }
+      ]
+    },
+    {
+      "package": "SkiaSharp.NativeAssets.Win32",
+      "version": "3.119.4",
+      "path": "runtimes/win-arm64/native/libSkiaSharp.dll",
+      "shipped": true,
+      "sha256": "f7409fcfc3557e272d3e8df2dcd6f737ee5a68b09fdbc6d6ff8c9a3c24b2e36a",
+      "components": [
+        {
+          "name": "Skia",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "sk_ (exported sk_* entry points)",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt in the SkiaSharp 3.119.4 source (Skia's LICENSE)"
+        },
+        {
+          "name": "Adobe DNG SDK",
+          "present": true,
+          "licence": "Adobe DNG SDK licence",
+          "evidence": "dng_read_tiles_task",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (dng_sdk section); shipped whole with the sentence \"includes DNG technology under license by Adobe\""
+        },
+        {
+          "name": "piex",
+          "present": true,
+          "licence": "Apache-2.0",
+          "evidence": "piex@@ (type names from piex's binary_parse)",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (piex section) and the Apache-2.0 text"
+        },
+        {
+          "name": "libpng",
+          "present": true,
+          "licence": "libpng-2.0",
+          "evidence": "libpng does not support gamma+background+rgb_to_gray",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (libpng section)"
+        },
+        {
+          "name": "libjpeg-turbo",
+          "present": true,
+          "licence": "IJG AND BSD-3-Clause AND Zlib",
+          "evidence": "libjpeg-turbo",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (libjpeg-turbo section: the IJG terms, the modified BSD licence and the zlib licence)"
+        },
+        {
+          "name": "zlib",
+          "present": true,
+          "licence": "Zlib",
+          "evidence": "inflate 1.3.0.1 Copyright 1995-2023 Mark Adler",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (zlib section)"
+        },
+        {
+          "name": "Expat",
+          "present": true,
+          "licence": "MIT",
+          "evidence": "requested feature requires XML_DTD support in Expat",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (expat section)"
+        },
+        {
+          "name": "libwebp",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "VP8L",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (libwebp section)"
+        },
+        {
+          "name": "Wuffs",
+          "present": true,
+          "licence": "Apache-2.0",
+          "evidence": "bad wuffs version",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (wuffs section) and the Apache-2.0 text"
+        },
+        {
+          "name": "libmicrohttpd",
+          "present": false,
+          "licence": "LGPL-2.1-or-later",
+          "evidence": "MHD_ (no match: not in the binary)",
+          "fullText": "not needed: absent from the binary although SkiaSharp's notices carry its text"
+        }
+      ]
+    },
+    {
+      "package": "HarfBuzzSharp.NativeAssets.Win32",
+      "version": "8.3.1.3",
+      "path": "runtimes/win-arm64/native/libHarfBuzzSharp.dll",
+      "shipped": true,
+      "sha256": "be8e25fcfaf44eb89a9bd62a0595eee006d832069c636a384b7b6b70e3c398ab",
+      "components": [
+        {
+          "name": "HarfBuzz",
+          "present": true,
+          "licence": "MIT-Modern-Variant",
+          "evidence": "hb_version",
+          "fullText": "HarfBuzz's COPYING (the \"Old MIT\" licence) in the HarfBuzz release HarfBuzzSharp 8.3.1.3 was built from"
+        }
+      ]
+    },
+    {
+      "package": "Avalonia.Angle.Windows.Natives",
+      "version": "2.1.27548.20260419",
+      "path": "runtimes/win-arm64/native/av_libglesv2.dll",
+      "shipped": true,
+      "sha256": "85e3b1103246320a4243d327d678e749a2831675ff24793ce0c0f6697150a6e7",
+      "components": [
+        {
+          "name": "ANGLE",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "ANGLE libGLESv2 Dynamic Link Library; 2.1.1 git hash: 1c89805903c1",
+          "fullText": "the package's LICENSE, identical to LICENSE at ANGLE revision 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        },
+        {
+          "name": "abseil-cpp",
+          "present": true,
+          "licence": "Apache-2.0",
+          "evidence": "third_party\\abseil-cpp\\absl\\container\\internal\\raw_hash_set.h",
+          "fullText": "abseil-cpp's LICENSE at revision 677093525ed5a2f357482681a222274866088a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        },
+        {
+          "name": "LLVM libc++",
+          "present": true,
+          "licence": "Apache-2.0 WITH LLVM-exception",
+          "evidence": "third_party\\libc++\\src\\include (libc++ Hardening assertion)",
+          "fullText": "libcxx's LICENSE.TXT at revision cb9c06560a6821f4d8272805df1bb4eb39ba9a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        }
+      ]
+    },
+    {
+      "package": "SkiaSharp.NativeAssets.Linux",
+      "version": "3.119.4",
+      "path": "runtimes/linux-x64/native/libSkiaSharp.so",
+      "shipped": false,
+      "sha256": "66c856eaf1a47a00b23204c30c6ee407987bf5086ecc0a1a6b4fd67526b0cd02",
+      "components": [
+        {
+          "name": "Skia",
+          "present": true,
+          "licence": "BSD-3-Clause",
+          "evidence": "sk_",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt"
+        },
+        {
+          "name": "Adobe DNG SDK",
+          "present": true,
+          "licence": "Adobe DNG SDK licence",
+          "evidence": "dng_read_tiles_task",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt (dng_sdk section)"
+        },
+        {
+          "name": "libjpeg-turbo",
+          "present": true,
+          "licence": "IJG AND BSD-3-Clause AND Zlib",
+          "evidence": "libjpeg-turbo version 2.1.5.1",
+          "fullText": "SkiaSharp's THIRD-PARTY-NOTICES.txt"
+        }
+      ]
+    },
+    {
+      "package": "HarfBuzzSharp.NativeAssets.Linux",
+      "version": "8.3.1.3",
+      "path": "runtimes/linux-x64/native/libHarfBuzzSharp.so",
+      "shipped": false,
+      "sha256": "1d5c3afef13545bf34bf8f068b14e25ee619c3b6dee235c44e260fe61cb24018",
+      "components": [
+        {
+          "name": "HarfBuzz",
+          "present": true,
+          "licence": "MIT-Modern-Variant",
+          "evidence": "hb_version",
+          "fullText": "HarfBuzz's COPYING (the \"Old MIT\" licence) in the HarfBuzz release HarfBuzzSharp 8.3.1.3 was built from"
+        }
+      ]
+    }
+  ]
+}

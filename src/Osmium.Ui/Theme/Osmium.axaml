@@ -1,0 +1,374 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Osmium's look over the Fluent base, rule by rule from the product page's CSS (docs/index.html). Colours are the
+       tokens (Theme/Tokens.cs, DynamicResource so a theme or contrast change reaches every element); Fluent's palette
+       is set from the same tokens, so the stock templates draw in them too. Style classes are the kit's public names:
+       on Button "primary" (the default is the ghost button) and "large" (the page's primary action, 36 high); on
+       TextBlock "spec", "title", "lede", "heading", "body", "strong", "caption", "prose", "user" (names, paths and other
+       user data), "mono" and "num" (tabular figures). -->
+
+  <!-- body { background: var(page); color: var(ink); font: 400 14px var(font-body) } -->
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{DynamicResource Page}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeBody}" />
+  </Style>
+
+  <!-- ================================================================ text roles -->
+  <!-- .spec { font: 500 11.5px var(font-mono); font-stretch: 87.5%; letter-spacing: .04em; uppercase; color: var(muted) } -->
+  <Style Selector="TextBlock.spec">
+    <Setter Property="FontFamily" Value="{StaticResource FontSpec}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeSpec}" />
+    <Setter Property="LetterSpacing" Value="0.46" />
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+  <!-- h2: Anybody 740 (instance), 40 px, line-height 1 -->
+  <Style Selector="TextBlock.title">
+    <Setter Property="FontFamily" Value="{StaticResource FontTitle}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeTitle}" />
+    <Setter Property="LineHeight" Value="{StaticResource LineTitle}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+  </Style>
+  <!-- .lede { color: var(ink-2); font-size: 16px; line-height: 1.6; max-width: 40em } -->
+  <Style Selector="TextBlock.lede">
+    <Setter Property="FontFamily" Value="{StaticResource FontLede}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeLede}" />
+    <Setter Property="LineHeight" Value="{StaticResource LineLede}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxWidth" Value="{StaticResource LedeMaxWidth}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+  </Style>
+  <!-- h3: Anybody 680, 86 %, 19 px -->
+  <Style Selector="TextBlock.heading">
+    <Setter Property="FontFamily" Value="{StaticResource FontCardHeading}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeCardHeading}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+  <!-- .brand: Anybody 19 px -->
+  <Style Selector="TextBlock.brand">
+    <Setter Property="FontFamily" Value="{StaticResource FontBrand}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeBrand}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+  <Style Selector="TextBlock.body">
+    <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeBody}" />
+  </Style>
+  <Style Selector="TextBlock.strong">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <!-- .muted { color: var(muted); font-size: 13px } -->
+  <Style Selector="TextBlock.caption">
+    <Setter Property="FontFamily" Value="{StaticResource FontCaption}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+  <Style Selector="TextBlock.prose">
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxWidth" Value="{StaticResource ProseMaxWidth}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+  </Style>
+  <Style Selector="TextBlock.user">
+    <Setter Property="FontFamily" Value="{StaticResource FontUserText}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeUserText}" />
+  </Style>
+  <Style Selector="TextBlock.mono">
+    <Setter Property="FontFamily" Value="{StaticResource FontMono}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeMono}" />
+  </Style>
+  <Style Selector="TextBlock.num">
+    <Setter Property="FontFeatures" Value="+tnum" />
+  </Style>
+  <!-- .st .v { font: 650 28px var(font-body) } -->
+  <Style Selector="TextBlock.number">
+    <Setter Property="FontFamily" Value="{StaticResource FontNumber}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeNumber}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+
+  <!-- ================================================================ buttons -->
+  <!-- .btn: radius 6, 32 high; ghost = card fill, line border, hover line-strong, pressed sunk; :focus-visible
+       { outline: 2px solid var(accent); outline-offset: 2px } drawn outside the face; the default button carries a 1-px
+       inner accent line. -->
+  <Style Selector="Button">
+    <Setter Property="MinHeight" Value="{StaticResource ControlHeight}" />
+    <Setter Property="MinWidth" Value="{StaticResource MinHitTarget}" />
+    <Setter Property="Padding" Value="14,0" />
+    <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+    <Setter Property="HorizontalContentAlignment" Value="Center" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Panel>
+          <Border Name="ring" Margin="-4" BorderThickness="2" CornerRadius="10" IsVisible="False"
+                  BorderBrush="{DynamicResource Focus}" />
+          <Border Name="face" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                  BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="{TemplateBinding CornerRadius}">
+            <Panel>
+              <Border Name="defaultMark" Margin="1" BorderThickness="1" CornerRadius="5" IsVisible="False"
+                      BorderBrush="{DynamicResource Accent}" />
+              <!-- Not named PART_ContentPresenter: Fluent's state styles for that part would recolour the words. -->
+              <ContentPresenter Name="content" Content="{TemplateBinding Content}"
+                                ContentTemplate="{TemplateBinding ContentTemplate}" Padding="{TemplateBinding Padding}"
+                                Foreground="{TemplateBinding Foreground}"
+                                HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                RecognizesAccessKey="True" />
+            </Panel>
+          </Border>
+        </Panel>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="Button:focus-visible /template/ Border#ring">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="Button[IsDefault=True] /template/ Border#defaultMark">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="Button:pointerover">
+    <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}" />
+  </Style>
+  <Style Selector="Button:pressed">
+    <Setter Property="Background" Value="{DynamicResource Sunk}" />
+  </Style>
+  <Style Selector="Button.primary">
+    <Setter Property="Background" Value="{DynamicResource Accent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentText}" />
+  </Style>
+  <Style Selector="Button.primary /template/ Border#defaultMark">
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentText}" />
+  </Style>
+  <Style Selector="Button.primary:pointerover">
+    <Setter Property="Background" Value="{DynamicResource AccentHover}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentHover}" />
+  </Style>
+  <Style Selector="Button.primary:pressed">
+    <Setter Property="Background" Value="{DynamicResource AccentPressed}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource AccentPressed}" />
+  </Style>
+  <Style Selector="Button.large">
+    <Setter Property="MinHeight" Value="{StaticResource PrimaryActionHeight}" />
+    <Setter Property="Padding" Value="18,0" />
+  </Style>
+  <Style Selector="Button:disabled">
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="Foreground" Value="{DynamicResource DisabledText}" />
+  </Style>
+  <!-- A button that is only text in a header or a rail: no face of its own. -->
+  <Style Selector="Button.flat">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+    <Setter Property="FontWeight" Value="Normal" />
+  </Style>
+  <Style Selector="Button.flat:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Subtle}" />
+    <Setter Property="BorderBrush" Value="Transparent" />
+  </Style>
+
+  <!-- ================================================================ inputs -->
+  <Style Selector="TextBox, ComboBox, NumericUpDown">
+    <Setter Property="MinHeight" Value="{StaticResource ControlHeight}" />
+    <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+  <Style Selector="TextBox">
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+    <Setter Property="SelectionBrush" Value="{DynamicResource SelectionFill}" />
+    <Setter Property="SelectionForegroundBrush" Value="{DynamicResource Text}" />
+    <Setter Property="CaretBrush" Value="{DynamicResource Text}" />
+  </Style>
+  <Style Selector="TextBox:pointerover /template/ Border#PART_BorderElement">
+    <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}" />
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+  </Style>
+  <Style Selector="TextBox:focus /template/ Border#PART_BorderElement">
+    <Setter Property="BorderBrush" Value="{DynamicResource Focus}" />
+    <Setter Property="BorderThickness" Value="2" />
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+  </Style>
+  <Style Selector="TextBox /template/ TextBlock#PART_Watermark, TextBox /template/ TextBlock#PART_FloatingWatermark">
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+
+  <!-- ================================================================ lists, trees, menus, tips -->
+  <!-- Rows 30 high, no grid lines; hover Subtle; selected Accent at about an eighth over Card, text colour unchanged;
+       keyboard focus a 1-px Focus outline inside the row. -->
+  <Style Selector="ListBox">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderThickness" Value="0" />
+  </Style>
+  <Style Selector="ListBoxItem">
+    <Setter Property="Padding" Value="0" />
+    <Setter Property="MinHeight" Value="{StaticResource RowHeight}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="row" Background="Transparent" CornerRadius="4" BorderThickness="1" BorderBrush="Transparent"
+                MinHeight="{TemplateBinding MinHeight}" Padding="{TemplateBinding Padding}">
+          <ContentPresenter Name="content" Content="{TemplateBinding Content}"
+                            ContentTemplate="{TemplateBinding ContentTemplate}" VerticalAlignment="Center"
+                            HorizontalContentAlignment="Stretch" Foreground="{TemplateBinding Foreground}" />
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBoxItem:pointerover /template/ Border#row">
+    <Setter Property="Background" Value="{DynamicResource Subtle}" />
+  </Style>
+  <Style Selector="ListBoxItem:selected /template/ Border#row">
+    <Setter Property="Background" Value="{DynamicResource SelectionFill}" />
+  </Style>
+  <Style Selector="ListBoxItem:focus-visible /template/ Border#row">
+    <Setter Property="BorderBrush" Value="{DynamicResource Focus}" />
+  </Style>
+
+  <Style Selector="TreeViewItem">
+    <Setter Property="MinHeight" Value="{StaticResource RowHeight}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+  <Style Selector="TreeViewItem:selected /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource SelectionFill}" />
+  </Style>
+  <Style Selector="TreeViewItem:pointerover /template/ Border#PART_LayoutRoot">
+    <Setter Property="Background" Value="{DynamicResource Subtle}" />
+  </Style>
+
+  <Style Selector="ToolTip">
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+    <Setter Property="Padding" Value="10,6" />
+  </Style>
+  <Style Selector="MenuFlyoutPresenter, ContextMenu">
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+  </Style>
+  <Style Selector="MenuItem">
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+  <Style Selector="Expander">
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="CornerRadius" Value="{StaticResource CardRadius}" />
+  </Style>
+  <Style Selector="GridSplitter">
+    <Setter Property="Background" Value="{DynamicResource LineSoft}" />
+  </Style>
+  <Style Selector="CheckBox, RadioButton">
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="MinHeight" Value="{StaticResource MinHitTarget}" />
+  </Style>
+  <Style Selector="Slider">
+    <Setter Property="Foreground" Value="{DynamicResource Mark}" />
+  </Style>
+
+  <!-- ================================================================ segmented choice (.seg) -->
+  <Style Selector="RadioButton.segment">
+    <Setter Property="MinHeight" Value="{StaticResource ControlHeight}" />
+    <Setter Property="Padding" Value="14,0" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="seg" Background="{TemplateBinding Background}" BorderBrush="{DynamicResource LineSoft}"
+                BorderThickness="0" MinHeight="{TemplateBinding MinHeight}" Padding="{TemplateBinding Padding}">
+          <Panel>
+            <Border Name="ring" Margin="-12,2" BorderThickness="2" CornerRadius="5" IsVisible="False"
+                    BorderBrush="{DynamicResource Focus}" />
+            <ContentPresenter Name="content" Content="{TemplateBinding Content}" VerticalAlignment="Center"
+                              HorizontalAlignment="Center" Foreground="{TemplateBinding Foreground}" RecognizesAccessKey="True" />
+          </Panel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="RadioButton.segment.divided /template/ Border#seg">
+    <Setter Property="BorderThickness" Value="1,0,0,0" />
+  </Style>
+  <Style Selector="RadioButton.segment:pointerover">
+    <Setter Property="Background" Value="{DynamicResource Subtle}" />
+  </Style>
+  <Style Selector="RadioButton.segment:checked">
+    <Setter Property="Background" Value="{DynamicResource Sunk}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="RadioButton.segment:focus-visible /template/ Border#ring">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+
+  <!-- ================================================================ navigation rail -->
+  <!-- Items 36 high, radius 6, inset 4: hover Subtle; selected = Card fill, 1-px Line border, SemiBold in Text and a
+       3 × 16 Mark pill on the left; others TextSecondary; the focus ring as for buttons. -->
+  <Style Selector="ListBox.rail">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem">
+    <Setter Property="Margin" Value="{StaticResource RailInset}" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="bg" CornerRadius="{StaticResource ControlRadius}" Height="{StaticResource RailItemHeight}"
+                Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}">
+          <Panel>
+            <Border Name="pill" Width="3" Height="16" CornerRadius="2" Margin="-12,0,0,0" HorizontalAlignment="Left"
+                    Background="{DynamicResource Mark}" IsVisible="False" />
+            <ContentPresenter Name="content" Content="{TemplateBinding Content}" VerticalAlignment="Center"
+                              Foreground="{TemplateBinding Foreground}" />
+          </Panel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:pointerover /template/ Border#bg">
+    <Setter Property="Background" Value="{DynamicResource Subtle}" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:selected /template/ Border#bg">
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:selected /template/ Border#pill">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:selected">
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:focus-visible /template/ Border#bg">
+    <Setter Property="BorderBrush" Value="{DynamicResource Focus}" />
+  </Style>
+  <Style Selector="ListBox.rail.compact ListBoxItem">
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="ListBox.rail.compact ListBoxItem /template/ Border#pill">
+    <Setter Property="Margin" Value="0" />
+  </Style>
+
+  <!-- ================================================================ tags (.tag) -->
+  <Style Selector="TextBlock.tag">
+    <Setter Property="FontFamily" Value="{StaticResource FontSpec}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeSpec}" />
+    <Setter Property="LetterSpacing" Value="0.46" />
+  </Style>
+</Styles>

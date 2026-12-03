@@ -1,0 +1,63 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Spacing, sizes and type roles in DIPs (Avalonia lays out in device-independent pixels), each with the site rule
+       it comes from. Pages and controls use these keys, never literal values. -->
+  <x:Double x:Key="SpecToTitle">4</x:Double>              <!-- site .spec margin -->
+  <x:Double x:Key="TitleToLede">6</x:Double>              <!-- site h2 margin -->
+  <x:Double x:Key="LedeToContent">16</x:Double>           <!-- site .lede margin -->
+  <x:Double x:Key="CardGap">16</x:Double>                 <!-- site grid gap -->
+  <x:Double x:Key="ControlHeight">32</x:Double>           <!-- site button height -->
+  <x:Double x:Key="PrimaryActionHeight">36</x:Double>     <!-- the page's primary action -->
+  <x:Double x:Key="RowHeight">30</x:Double>               <!-- list rows -->
+  <x:Double x:Key="RailWidth">216</x:Double>              <!-- navigation rail -->
+  <x:Double x:Key="RailCompactWidth">56</x:Double>        <!-- navigation rail below 1000 DIPs of client width -->
+  <x:Double x:Key="RailItemHeight">36</x:Double>          <!-- rail items -->
+  <x:Double x:Key="ProseMaxWidth">760</x:Double>          <!-- site prose cap -->
+  <x:Double x:Key="LedeMaxWidth">640</x:Double>           <!-- site .lede max-width -->
+  <x:Double x:Key="DialogTextWidth">480</x:Double>        <!-- message dialogs -->
+  <x:Double x:Key="MeterHeight">8</x:Double>              <!-- site .meter -->
+  <x:Double x:Key="MinHitTarget">24</x:Double>            <!-- WCAG 2.5.8 -->
+  <x:Double x:Key="FocusRingThickness">2</x:Double>       <!-- site :focus-visible outline -->
+  <x:Double x:Key="FocusRingGap">2</x:Double>             <!-- site :focus-visible outline-offset -->
+
+  <Thickness x:Key="PagePadding">24,20,24,16</Thickness>  <!-- site section padding -->
+  <Thickness x:Key="CardPadding">16</Thickness>           <!-- site .card padding -->
+  <Thickness x:Key="RailInset">4</Thickness>              <!-- rail item inset -->
+  <Thickness x:Key="TagPadding">8,2</Thickness>           <!-- site .tag padding -->
+
+  <CornerRadius x:Key="CardRadius">10</CornerRadius>      <!-- site .card radius -->
+  <CornerRadius x:Key="ControlRadius">6</CornerRadius>    <!-- site button radius -->
+  <CornerRadius x:Key="SegmentRadius">8</CornerRadius>    <!-- site .seg radius -->
+  <CornerRadius x:Key="MeterRadius">4</CornerRadius>      <!-- site .meter radius -->
+  <CornerRadius x:Key="PillRadius">999</CornerRadius>     <!-- site .tag radius -->
+
+  <!-- Type sizes (DIPs) and line heights. -->
+  <x:Double x:Key="SizeTitle">40</x:Double>               <!-- site h2 -->
+  <x:Double x:Key="LineTitle">40</x:Double>
+  <x:Double x:Key="SizeCardHeading">19</x:Double>         <!-- site h3 -->
+  <x:Double x:Key="SizeBrand">19</x:Double>               <!-- site .brand -->
+  <x:Double x:Key="SizeSpec">11.5</x:Double>              <!-- site .spec -->
+  <x:Double x:Key="SpecTracking">0.04</x:Double>          <!-- site .spec letter-spacing, in em -->
+  <x:Double x:Key="SizeNumber">28</x:Double>              <!-- site .st .v -->
+  <x:Double x:Key="SizeLede">16</x:Double>                <!-- site .lede -->
+  <x:Double x:Key="LineLede">25.6</x:Double>
+  <x:Double x:Key="SizeBody">14</x:Double>                <!-- site body -->
+  <x:Double x:Key="SizeCaption">13</x:Double>             <!-- site .muted -->
+  <x:Double x:Key="SizeUserText">14</x:Double>            <!-- names, paths and other user data -->
+  <x:Double x:Key="SizeMono">13</x:Double>                <!-- site code -->
+
+  <!-- Type roles (Osmium.Desktop.Theming.TypeScale): the bundled static faces for Osmium's own words, each followed by
+       its fallbacks; a face that fails to load falls back without an error. UserText is static Segoe UI and Mono is
+       Cascadia Mono (both system faces that cover every script), so a name never switches faces. Segoe UI Variable is
+       never used. -->
+  <FontFamily x:Key="FontTitle">avares://Osmium.Window/Assets/Fonts#Anybody Title, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontCardHeading">avares://Osmium.Window/Assets/Fonts#Anybody Heading, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontBrand">avares://Osmium.Window/Assets/Fonts#Anybody Title, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontSpec">avares://Osmium.Window/Assets/Fonts#Martian Mono Spec, Cascadia Mono, Consolas</FontFamily>
+  <FontFamily x:Key="FontNumber">avares://Osmium.Window/Assets/Fonts#Instrument Sans Number, Segoe UI Semibold, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontLede">avares://Osmium.Window/Assets/Fonts#Instrument Sans Body, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontBody">avares://Osmium.Window/Assets/Fonts#Instrument Sans Body, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontCaption">avares://Osmium.Window/Assets/Fonts#Instrument Sans Body, Segoe UI</FontFamily>
+  <FontFamily x:Key="FontUserText">Segoe UI, Yu Gothic UI, Microsoft YaHei UI</FontFamily>
+  <FontFamily x:Key="FontMono">Cascadia Mono, Consolas</FontFamily>
+</ResourceDictionary>

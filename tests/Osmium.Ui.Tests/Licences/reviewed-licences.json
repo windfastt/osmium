@@ -1,0 +1,10 @@
+[
+  {
+    "package": "Avalonia.Angle.Windows.Natives",
+    "version": "2.1.27548.20260419",
+    "file": "LICENSE",
+    "sha256": "54aff7276217df9f6b5181613999d208c9e40d2b1d51bf55217837e6871a4a63",
+    "licence": "BSD-3-Clause",
+    "note": "The ANGLE Project's three-clause BSD licence (copyright 2018 The ANGLE Project Authors), covering ANGLE itself. The third-party code inside av_libglesv2.dll has its own licences, listed in native-components.json."
+  }
+]

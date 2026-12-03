@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The window process, Osmium.Window.exe: the main window, its pages and the dialogs, started on demand by the tray
+       process (Osmium.App.exe, src/Osmium.Tray). Avalonia on the Win32 platform with Skia drawing and HarfBuzz shaping;
+       published as native code. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Osmium.Window</AssemblyName>
+    <RootNamespace>Osmium.Ui</RootNamespace>
+    <Product>Osmium</Product>
+    <AssemblyTitle>Osmium window</AssemblyTitle>
+    <ApplicationIcon>..\..\assets\osmium.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <!-- Published as native code: the publish passes -p:PublishAot=true and the runtime, so a plain build and its
+         locked restore need no native compiler packages and depend on no SDK patch. -->
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Osmium.Core\Osmium.Core.csproj" />
+    <ProjectReference Include="..\Osmium.Desktop\Osmium.Desktop.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Win32" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Skia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
+    <!-- Avalonia pulls in a build-time usage reporter; none of its assets are used, so a plain clone sends nothing. -->
+    <PackageReference Include="Avalonia.BuildServices" Version="12.0.0" ExcludeAssets="all" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="..\..\assets\osmium.ico" Link="Assets\osmium.ico" />
+    <!-- The bundled static faces (built by tools/fonts) and their licences. -->
+    <AvaloniaResource Include="Assets\Fonts\*.ttf" />
+    <None Include="Assets\Fonts\*-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Osmium.Ui.Tests" />
+  </ItemGroup>
+  <!-- SkiaSharp and HarfBuzzSharp put their native debug symbols beside the libraries; they are not shipped. -->
+  <Target Name="DropPackageDebugSymbols" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' and '%(ResolvedFileToPublish.NuGetPackageId)' != ''" />
+    </ItemGroup>
+  </Target>
+  <!-- System libraries that are neither KnownDLLs nor API sets are delay-loaded (one list for both executables). -->
+  <PropertyGroup>
+    <OsmiumDelayLoadLink>true</OsmiumDelayLoadLink>
+  </PropertyGroup>
+  <Import Project="..\NativeImports.props" />
+</Project>

@@ -1,0 +1,32 @@
+namespace Osmium.Ui.Host;
+
+/// <summary>
+/// The window process's command line. The tray process starts it with <c>--link &lt;name&gt;</c> (and
+/// <c>--selftest-window</c> in a self-test run, honoured only when the tray's handshake says self-test). Started any
+/// other way (a pinned taskbar button, a stray shortcut) it has no link name: it looks for the tray process on the
+/// user's link for at most 2 s, and otherwise starts <c>Osmium.App.exe</c> and exits. <c>--smoke-alone [log]</c> and
+/// <c>--selftest-aot-parity</c> open no link.
+/// </summary>
+public sealed record WindowArgs(string? Link, bool SelfTest, bool SmokeAlone, string? SmokeLog)
+{
+    public static WindowArgs Parse(IReadOnlyList<string> args)
+    {
+        string? link = null, smokeLog = null;
+        bool selfTest = false, smoke = false;
+        for (int i = 0; i < args.Count; i++)
+        {
+            switch (args[i])
+            {
+                case "--link" when i + 1 < args.Count: link = args[++i]; break;
+                case "--selftest-window": selfTest = true; break;
+                case "--smoke-alone":
+                    smoke = true;
+                    if (i + 1 < args.Count && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) smokeLog = args[++i];
+                    break;
+            }
+        }
+        // A link name is a pipe name: letters, digits, dots and dashes only (it never carries a path or a secret).
+        if (link is not null && (link.Length is 0 or > 200 || !link.All(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '-' or '_'))) link = null;
+        return new WindowArgs(link, selfTest, smoke, smokeLog);
+    }
+}

@@ -1,0 +1,10 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:k="using:Osmium.Ui.Controls"
+             x:Class="Osmium.Ui.Pages.RulesPage">
+  <DockPanel Margin="{StaticResource PagePadding}">
+    <k:PageHeader DockPanel.Dock="Top" Title="Rules &amp; patches"
+                  Lede="Rules apply per file: force or forbid pipelines, override parameters (&quot;lzma.dict&quot;: &quot;256M&quot;), store, exclude, or give a file its own block. Later and higher-priority rules win; forbids always apply." />
+    <Panel />
+  </DockPanel>
+</UserControl>

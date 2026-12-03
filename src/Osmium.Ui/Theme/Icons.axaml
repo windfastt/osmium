@@ -1,0 +1,31 @@
+<ResourceDictionary xmlns="https://github.com/avaloniaui"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Osmium's own icons: plain geometric outlines on a 16-DIP grid, drawn for Osmium (not traced from any icon set),
+       stroked at 1.5 DIPs by the Icon control. Keys are "Icon." plus the name the Icon control's Name takes. -->
+  <StreamGeometry x:Key="Icon.Archive">M2,3 H14 V6 H2 Z M3,6 V13 H13 V6 M6.5,8.5 H9.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Folder">M1.5,4 V13 H14.5 V5.5 H7.5 L6,4 Z</StreamGeometry>
+  <StreamGeometry x:Key="Icon.File">M3.5,1.5 H9.5 L12.5,4.5 V14.5 H3.5 Z M9.5,1.5 V4.5 H12.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Search">M6.5,2 A4.5,4.5 0 1 1 6.49,2 Z M9.8,9.8 L14,14</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Info">M8,1.5 A6.5,6.5 0 1 1 7.99,1.5 Z M8,7 V11.5 M8,4.5 V5.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Warning">M8,1.5 L15,14 H1 Z M8,6 V9.5 M8,11.5 V12.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Error">M8,1.5 A6.5,6.5 0 1 1 7.99,1.5 Z M5.5,5.5 L10.5,10.5 M10.5,5.5 L5.5,10.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Check">M2.5,8.5 L6,12 L13.5,4</StreamGeometry>
+  <StreamGeometry x:Key="Icon.ChevronRight">M6,3 L11,8 L6,13</StreamGeometry>
+  <StreamGeometry x:Key="Icon.ChevronDown">M3,6 L8,11 L13,6</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Up">M8,13.5 V2.5 M3.5,7 L8,2.5 L12.5,7</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Back">M13.5,8 H2.5 M7,3.5 L2.5,8 L7,12.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Forward">M2.5,8 H13.5 M9,3.5 L13.5,8 L9,12.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Copy">M5.5,5.5 H13.5 V14.5 H5.5 Z M2.5,11 V1.5 H10</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Open">M7,2.5 H2.5 V13.5 H13.5 V9 M9.5,2.5 H13.5 V6.5 M13.5,2.5 L7.5,8.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Pause">M5,3 V13 M11,3 V13</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Play">M4.5,2.5 L13,8 L4.5,13.5 Z</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Stop">M3.5,3.5 H12.5 V12.5 H3.5 Z</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Menu">M2,4 H14 M2,8 H14 M2,12 H14</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Settings">M8,5.5 A2.5,2.5 0 1 1 7.99,5.5 Z M8,1 V3 M8,13 V15 M1,8 H3 M13,8 H15 M3,3 L4.5,4.5 M11.5,11.5 L13,13 M13,3 L11.5,4.5 M4.5,11.5 L3,13</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Log">M3.5,1.5 H12.5 V14.5 H3.5 Z M5.5,5 H10.5 M5.5,8 H10.5 M5.5,11 H8.5</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Cluster">M2,2.5 H6.5 V7 H2 Z M9.5,2.5 H14 V7 H9.5 Z M5.75,10 H10.25 V14.5 H5.75 Z M4.25,7 L8,10 M11.75,7 L8,10</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Lab">M6,1.5 V6 L2.5,13.5 H13.5 L10,6 V1.5 M5,1.5 H11 M4,10.5 H12</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Rules">M2,3.5 H14 M2,8 H14 M2,12.5 H14 M5,2 V5 M10,6.5 V9.5 M7,11 V14</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Jobs">M2,3 H4 M6,3 H14 M2,8 H4 M6,8 H14 M2,13 H4 M6,13 H11</StreamGeometry>
+  <StreamGeometry x:Key="Icon.Compress">M8,1.5 V6.5 M5.5,4 L8,6.5 L10.5,4 M8,14.5 V9.5 M5.5,12 L8,9.5 L10.5,12 M2,8 H14</StreamGeometry>
+</ResourceDictionary>

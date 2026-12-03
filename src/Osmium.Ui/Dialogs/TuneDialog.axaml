@@ -1,0 +1,5 @@
+<d:ThemedDialog xmlns="https://github.com/avaloniaui"
+                xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                xmlns:d="using:Osmium.Ui.Dialogs"
+                x:Class="Osmium.Ui.Dialogs.TuneDialog"
+                Title="Tune" />
