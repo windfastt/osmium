@@ -12,19 +12,20 @@ internal sealed class EntryTester(ProgressReporter progress) : IEntrySink
     private readonly byte[] _buf = new byte[1 << 18];
 
     private static string Esc(string s) => DisplayText.Escape(s);
+    private static string Msg(string s) => DisplayText.Message(s);
 
     public void Accept(ForeignEntry e, string relativePath, Func<EntryContent>? open)
     {
         if (e.Unsafe is { } why && e.HasData)
         {
             _unsafe++;
-            _errors.Add($"{Esc(e.Path)}: not checked: {Esc(why)}");
+            _errors.Add($"{Esc(e.Path)}: not checked: {Msg(why)}");
             return;
         }
         if (e.Type == EntryType.Special || (e.HasData && e.Unsupported is not null))
         {
             _unsupported++;
-            _errors.Add($"{Esc(e.Path)}: not checked: {Esc(e.Unsupported ?? "not a regular file")}");
+            _errors.Add($"{Esc(e.Path)}: not checked: {Msg(e.Unsupported ?? "not a regular file")}");
             return;
         }
         if (!e.HasData || open is null) return;
@@ -40,7 +41,7 @@ internal sealed class EntryTester(ProgressReporter progress) : IEntrySink
         catch (Exception ex) when (ForeignErrors.IsDecoderFailure(ex))
         {
             _failed++;
-            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Esc(ForeignErrors.Reason(ex))})");
+            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Msg(ForeignErrors.Reason(ex))})");
             throw new EntryDataException(ex);
         }
         try
@@ -55,7 +56,7 @@ internal sealed class EntryTester(ProgressReporter progress) : IEntrySink
         catch (Exception ex) when (ForeignErrors.IsDecoderFailure(ex))
         {
             _failed++;
-            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Esc(ForeignErrors.Reason(ex))})");
+            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Msg(ForeignErrors.Reason(ex))})");
             throw new EntryDataException(ex);
         }
         _ok++;

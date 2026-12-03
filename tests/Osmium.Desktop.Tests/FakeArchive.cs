@@ -137,7 +137,7 @@ internal sealed class FakeBin : IRecycler
 {
     public List<string> Taken { get; } = [];
     public bool Refuse { get; set; }
-    public string Folder { get; init; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "osm-fake-bin-" + Guid.NewGuid().ToString("N")[..6]);
+    public string Folder { get; init; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "osm-fake-bin-" + Guid.NewGuid().ToString("N"));
 
     public DriveType DriveTypeOf(string path) => DriveType.Fixed;
 

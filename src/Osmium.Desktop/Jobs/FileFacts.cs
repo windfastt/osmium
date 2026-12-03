@@ -26,6 +26,9 @@ internal sealed record FileSystemQueries
     /// that differ only in case cannot both come back as they are.
     /// </summary>
     public bool NamesIgnoreCase { get; init; } = OperatingSystem.IsWindows() || OperatingSystem.IsMacOS();
+
+    /// <summary>How many names (hard links) a file has; throws when the system cannot tell.</summary>
+    public Func<string, uint> Links { get; init; } = FileFacts.LinkCount;
 }
 
 /// <summary>What the file system knows about a file or folder beyond its listing, for deciding whether it may move.</summary>
@@ -81,6 +84,35 @@ internal static partial class FileFacts
             return new FileStamp(device, BitConverter.ToUInt64(stat, 32), changed);
         }
         throw new IOException("this system does not say when a file last changed");
+    }
+
+    /// <summary>
+    /// How many names (hard links) the file at <paramref name="path"/> has, never following a link. Throws when the
+    /// system cannot tell.
+    /// </summary>
+    public static uint LinkCount(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var handle = File.OpenHandle(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            if (!GetFileInformationByHandle(handle, out var info)) throw LastError("how many names it has could not be told");
+            return info.NumberOfLinks;
+        }
+        if (OperatingSystem.IsLinux())
+        {
+            var stat = new byte[256]; // struct statx
+            try
+            {
+                if (statx(AtFdCwd, path, AtSymlinkNoFollow, StatxNlink, stat) != 0) throw LastError("how many names it has could not be told");
+            }
+            catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException)
+            {
+                throw new IOException("this system does not say how many names a file has", e);
+            }
+            if ((BitConverter.ToUInt32(stat, 0) & StatxNlink) == 0) throw new IOException("its file system does not say how many names it has");
+            return BitConverter.ToUInt32(stat, 16);
+        }
+        throw new IOException("this system does not say how many names a file has");
     }
 
     private static IOException LastError(string what) => new($"{what}: {new Win32Exception(Marshal.GetLastPInvokeError()).Message}");
@@ -146,8 +178,8 @@ internal static partial class FileFacts
         : @"\\?\" + path;
 
     private const int FileBasicInfo = 0, FileIdInfo = 18;
-    private const int AtEmptyPath = 0x1000;
-    private const uint StatxCtime = 0x80, StatxIno = 0x100;
+    private const int AtEmptyPath = 0x1000, AtSymlinkNoFollow = 0x100, AtFdCwd = -100;
+    private const uint StatxNlink = 0x4, StatxCtime = 0x80, StatxIno = 0x100;
 
     /// <summary>FILETIME: two 32-bit halves, so the structures that hold it stay blittable for the generated calls.</summary>
     [StructLayout(LayoutKind.Sequential)]

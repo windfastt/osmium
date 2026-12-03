@@ -35,8 +35,8 @@ jobs:
     name: Library builds to compare
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
@@ -48,7 +48,7 @@ jobs:
           ./native/build.ps1 -Arch arm64 -Tests
           ./native/build.ps1 -Arch arm64 -NoSpectre
           ./native/build.ps1 -Arch arm64 -Compiler clang-cl
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: bench-libraries
           path: |
@@ -70,17 +70,17 @@ jobs:
           - { target: win-x64, arch: x64, os: windows-2025 }
           - { target: win-arm64, arch: arm64, os: windows-11-arm }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: dotnet
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         continue-on-error: true
         with:
           global-json-file: global.json
       - if: steps.dotnet.outcome == 'failure'
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: bench-libraries
           path: artifacts
@@ -123,11 +123,16 @@ jobs:
           Copy-Item bench/winapp.MANIFEST.sha256 bench-results/
       - name: Encoder generations against 7-Zip
         shell: pwsh
+        # The inputs reach the script as environment variables, never as script text.
+        env:
+          ROUNDS: ${{ inputs.rounds }}
+          THREADS: ${{ inputs.threads }}
+          GROUPS: ${{ inputs.groups }}
         run: |
-          $threads = [int[]]('${{ inputs.threads }}' -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-          $groups = [string[]]('${{ inputs.groups }}' -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          $threads = [int[]]($env:THREADS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+          $groups = [string[]]($env:GROUPS -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
           ./native/bench/s8.ps1 -Osmium artifacts/publish/${{ matrix.target }}/osmium.exe -Corpus bench/winapp `
-            -Out bench-results/s8-${{ matrix.target }}.tsv -Rounds ${{ inputs.rounds }} -Threads $threads -Groups $groups
+            -Out bench-results/s8-${{ matrix.target }}.tsv -Rounds ([int]$env:ROUNDS) -Threads $threads -Groups $groups
           Get-Content bench-results/s8-${{ matrix.target }}.tsv
       - name: Library builds by per-thread CPU cycles (/Qspectre against none; ARM64 also clang-cl)
         shell: pwsh
@@ -143,7 +148,7 @@ jobs:
             if ($LASTEXITCODE) { throw "osn_bench $codec failed" }
           }
           Get-Content $out
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: bench-results-${{ matrix.target }}

@@ -15,7 +15,7 @@ public sealed class JobArchiveTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-jobarchive-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-jobarchive-");
     private readonly string _out;
     private readonly FakeBin _bin = new();
 
@@ -27,8 +27,8 @@ public sealed class JobArchiveTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
-        try { if (Directory.Exists(_bin.Folder)) Directory.Delete(_bin.Folder, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
+        TestFolder.Delete(_bin.Folder);
     }
 
     private JobManager Manager(FakeArchive? fake = null, OsmiumSettings? s = null, string? history = null)

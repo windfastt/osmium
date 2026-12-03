@@ -78,11 +78,11 @@ internal static class NativeTestSupport
     /// <summary>A new empty folder under the system temporary folder, deleted by <see cref="IDisposable.Dispose"/>.</summary>
     public sealed class TempFolder : IDisposable
     {
-        public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "osmium-native-test-" + Guid.NewGuid().ToString("N"));
+        public string Path { get; } = TestFolder.Create("osmium-native-test-");
         public TempFolder() => Directory.CreateDirectory(Path);
         public void Dispose()
         {
-            try { Directory.Delete(Path, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            TestFolder.Delete(Path);
         }
     }
 }

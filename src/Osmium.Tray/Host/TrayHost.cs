@@ -558,7 +558,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private static string StagingText(StagingPending p) =>
         $"Osmium stopped before it finished extracting {Osmium.Core.Text.DisplayText.Escape(Path.GetFileName(p.Record.Archive))}. "
-        + $"{p.Files:N0} file{(p.Files == 1 ? " is" : "s are")} in {Osmium.Core.Text.DisplayText.Escape(p.Record.Staging)}.";
+        + $"{p.Files:N0} file{(p.Files == 1 ? " is" : "s are")} in {Osmium.Core.Text.DisplayText.Message(p.Record.Staging)}.";
 
     /// <summary>The pending records as the window shows them.</summary>
     public StagingPage StagingPageNow() =>

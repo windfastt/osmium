@@ -56,7 +56,7 @@ internal sealed class ArchivesPage : UserControl, IPage
             _password = pw;
             _path.Text = path;
             var sb = new StringBuilder();
-            sb.AppendLine($"Created by {r.Header.Creator}, profile {r.Index.MetaString("profile") ?? "?"}{(r.Header.Encrypted ? ", encrypted" : "")}{(r.Header.Experimental ? ", EXPERIMENTAL features" : "")}");
+            sb.AppendLine($"Created by {Osmium.Core.Text.DisplayText.Escape(r.Header.Creator ?? "?", Osmium.Core.Text.DisplayText.MetadataMax)}, profile {Osmium.Core.Text.DisplayText.Escape(r.Index.MetaString("profile") ?? "?", Osmium.Core.Text.DisplayText.MetadataMax)}{(r.Header.Encrypted ? ", encrypted" : "")}{(r.Header.Experimental ? ", EXPERIMENTAL features" : "")}");
             sb.AppendLine($"{r.Entries.Count(e => !e.IsDirectory):N0} files, {Ui.Bytes(r.TotalUnpacked)} → {Ui.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             sb.AppendLine($"Extraction: ~{Osmium.Desktop.Tray.TrayText.Duration(TimeSpan.FromSeconds(r.EstimatedDecodeSeconds))} single-core, up to {Ui.Bytes(r.MaxBlockDecodeMemory)} RAM per block");
             foreach (var b in r.Blocks.Take(30)) sb.AppendLine($"  block {b.Frame}: {Ui.Bytes(b.RawSize)} → {Ui.Bytes(b.PackedSize)}  {b.Descriptor.Spec}");

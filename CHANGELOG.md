@@ -102,6 +102,13 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Reading the files to compress:** every source is read only while it is the file the scan saw (checked by its file
   id), duplicates are read from that same file, and pipes and devices are left out of the scan instead of being
   read. A malformed PE or BMP header can no longer stop planning.
+- **Password protection:** checking the password of an archive protected with PBKDF2 (Compatible) no longer waits
+  for another job's Argon2id key derivation; an archive is never made with more key-derivation work than the Maximum
+  preset; and ZIP and 7z archives wipe the ZipCrypto password and the 7z keys they keep once they are closed.
+- **Names shown in the app and the CLI:** invisible, bidirectional, joining and look-alike characters in names are
+  shown as `<U+202E>`-style markers in every view, while emoji sequences and joined scripts stay readable; a backslash
+  in a name is no longer shown twice escaped in error lines. Long archive comments, creators and profiles are capped
+  where they are shown, and tray names are never cut inside a character or a marker.
 
 ### Added
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
@@ -173,7 +180,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   archive stores once, keeps the input where it is, as does canceling the job during this check. An input that holds
   data in an alternate data stream, which archives do not keep, stays too (only the mark of the web may be left
   behind), as does a folder holding names that differ only in case, since extraction on Windows could not give both
-  back. Nothing more moves once the archive itself has changed after it was checked, a paused job moves nothing until
+  back. A folder holding an empty folder that the archive does not hold (hidden, system or excluded) stays, since
+  extraction would not bring it back, and so does a file with other names (hard links), whose move would free no
+  space. Nothing more moves once the archive itself has changed after it was checked, a paused job moves nothing until
   it is resumed, and an item Windows moves without being given it stops the operation. Windows is never
   allowed to delete anything permanently or to take along items it was not given (such as a web page's `_files`
   folder). The job log names what moved and why the rest stayed; the job summary, history and notification count
@@ -234,6 +243,15 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   copies do not check out; such an archive is never kept.
 - **CI:** a compatibility check builds Osmium 0.1.1 from its tag and has it test and extract archives made by this
   version.
+- **Releases:** a release tag must be a SemVer `v` tag whose version matches the build's; every executable carries
+  that version and CI checks it, along with the .NET runtime versions the third-party notices name. A published
+  release is never changed: files are uploaded to a draft, files left over from an earlier run are removed, and the
+  release is published last. CI actions are pinned to commits, warnings fail CI builds and every package, transitive
+  ones included, is audited.
+- **Product page:** fits every width from 320 px (the sections fold into a menu), has a skip link, visible focus
+  and Escape to close the menu and tips, says which platforms each release was tested on, explains how to check the
+  SHA-256 sums and the build attestation, and shows failed benchmark runs. Its generator escapes what it inserts, the
+  screenshot import checks image sizes before decoding, and `tools/crosscheck.py` runs its tools without a shell.
 - **Encrypted archives:** Osmium refuses archives that claim to be encrypted but are not, that hold unprotected data
   beside the encrypted parts, or that are protected more weakly than any Osmium preset. Encrypted archives no longer
   show the Osmium version in the clear. A change to an encrypted archive is reported as damage or a change, never as

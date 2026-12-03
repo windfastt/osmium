@@ -11,7 +11,7 @@ namespace Osmium.Desktop.Tests;
 /// </summary>
 public sealed class RecycleCandidatesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-recycle-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-recycle-");
     private static readonly Func<string, DriveType> Fixed = _ => DriveType.Fixed;
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -19,8 +19,7 @@ public sealed class RecycleCandidatesTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private string Write(string rel, string text = "some text")
@@ -160,6 +159,75 @@ public sealed class RecycleCandidatesTests : IDisposable
         // With hidden files included (the default) and no exclude pattern, the same folders move.
         Assert.Equal([excluded, hidden], RecycleCandidates.Decide(Facts([excluded, hidden]), Fixed, Ct).Move);
     }
+
+    [Fact]
+    public void AFolderHoldingAnEmptyFolderTheArchiveDoesNotHoldStays()
+    {
+        string excluded = Folder("excluded");
+        Write("excluded/a.txt");
+        string cache = Folder("excluded/cache");
+        string hidden = Folder("hidden");
+        Write("hidden/a.txt");
+        string dot = Folder("hidden/.empty"); // hidden on Unix by its name
+        if (OperatingSystem.IsWindows()) File.SetAttributes(dot, FileAttributes.Directory | FileAttributes.Hidden);
+        var facts = Facts([excluded, hidden], new ScanOptions { Excludes = ["cache"], IncludeHidden = false });
+        Assert.DoesNotContain(facts.ArchivedDirs, d => d.FullPath == cache || d.FullPath == dot);
+        var d = RecycleCandidates.Decide(facts, Fixed, Ct);
+        Assert.Empty(d.Move);
+        Assert.Equal("it holds a folder that is not in the archive: cache", Reason(d, excluded));
+        Assert.Equal("it holds a folder that is not in the archive: .empty (a hidden folder)", Reason(d, hidden));
+        Assert.Equal("it holds a folder that is not in the archive: cache", RecycleCandidates.Recheck(facts, Fixed, Ct)(excluded));
+        // With nothing left out, the archive holds the empty folders too, and both inputs move.
+        Assert.Equal([excluded, hidden], RecycleCandidates.Decide(Facts([excluded, hidden]), Fixed, Ct).Move);
+    }
+
+    [Fact]
+    public void AFolderThatHoldsOnlyArchivedFilesNeedNotBeListedItself()
+    {
+        string folder = Folder("in");
+        Write("in/sub/deeper/a.txt");
+        var facts = Facts([folder]);
+        // An archive that lists only the files: extraction makes their folders.
+        var filesOnly = facts with { ArchivedDirs = [.. facts.ArchivedDirs.Where(x => x.FullPath == folder)] };
+        Assert.Equal([folder], RecycleCandidates.Decide(filesOnly, Fixed, Ct).Move);
+    }
+
+    [Fact]
+    public void AFileWithOtherHardLinksStays()
+    {
+        string file = Write("a.txt");
+        string folder = Folder("in");
+        string inner = Write("in/b.txt");
+        string fileLink = Path.Combine(_root, "a-link.txt"), innerLink = Path.Combine(_root, "b-link.txt");
+        if (!TryHardLink(fileLink, file) || !TryHardLink(innerLink, inner)) Assert.Skip("hard links cannot be made here");
+        var facts = Facts([file, folder]);
+        var d = RecycleCandidates.Decide(facts, Fixed, Ct);
+        Assert.Empty(d.Move);
+        Assert.Equal("it has other names (hard links), so moving it would free no space", Reason(d, file));
+        Assert.Equal("it holds a file with other names (hard links): b.txt", Reason(d, folder));
+        Assert.Equal("it holds a file with other names (hard links): b.txt", RecycleCandidates.Recheck(facts, Fixed, Ct)(folder));
+        // Once the other names are gone, both move.
+        File.Delete(fileLink);
+        File.Delete(innerLink);
+        Assert.Equal([file, folder], RecycleCandidates.Decide(Facts([file, folder]), Fixed, Ct).Move);
+    }
+
+    private static bool TryHardLink(string link, string target)
+    {
+        try
+        {
+            return OperatingSystem.IsWindows() ? CreateHardLinkW(link, target, 0)
+                : OperatingSystem.IsLinux() && LinuxLink(target, link) == 0;
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    private static extern bool CreateHardLinkW(string newFile, string existingFile, nint security);
+
+    [System.Runtime.InteropServices.DllImport("libc.so.6", EntryPoint = "link", SetLastError = true)]
+    private static extern int LinuxLink([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string target,
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPUTF8Str)] string link);
 
     [Fact]
     public void AFolderHoldingASystemFileStaysOnWindows()

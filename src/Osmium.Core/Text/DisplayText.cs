@@ -6,39 +6,156 @@ namespace Osmium.Core.Text;
 /// <summary>Text from an archive (names, comments, messages) made safe to show in a terminal, a list or a dialog.</summary>
 public static class DisplayText
 {
+    /// <summary>How many characters of an archive's stored properties (comment, creator, profile) are shown.</summary>
+    public const int MetadataMax = 500;
+
     /// <summary>
-    /// Makes the characters that change how text looks or where it goes visible: C0 and C1 control characters
-    /// (including ESC and DEL) become <c>\u001b</c>-style escapes, bidirectional controls (U+061C, U+200E, U+200F,
-    /// U+202A–U+202E, U+2066–U+2069) become <c>&lt;U+202E&gt;</c>-style markers, and lone surrogates become U+FFFD.
-    /// Everything else, including letters of every script and emoji, is unchanged.
+    /// Makes the characters that change how text looks or where it goes visible, so that two different names never
+    /// look the same:
+    /// <list type="bullet">
+    /// <item>C0 and C1 control characters (including ESC and DEL) become <c>\u001b</c>-style escapes;</item>
+    /// <item>format characters (bidirectional controls, zero-width characters, tag characters and the like, read whole
+    /// when outside the BMP), line and paragraph separators, default-ignorable code points (assigned or not) and lone
+    /// surrogates become <c>&lt;U+202E&gt;</c>-style markers;</item>
+    /// <item>a variation selector becomes a marker unless it follows a symbol or emoji (or makes a keycap); a zero-width
+    /// joiner is kept only between two emoji or two letters of a script that joins (Arabic, Indic and the like), and a
+    /// zero-width non-joiner only between two such letters;</item>
+    /// <item>a combining mark becomes a marker when no visible character comes before it (at the start, after a space
+    /// or after something escaped);</item>
+    /// <item>a backslash before 'u' becomes <c>\</c> and a '&lt;' before "U+" becomes <c>&lt;U+003C&gt;</c>, so
+    /// a name that spells an escape never looks like one.</item>
+    /// </list>
+    /// Everything else, including letters of every script, accents on letters and emoji, is unchanged. Use it once, on
+    /// text as the archive or the file system has it; text that may already hold escaped parts goes through
+    /// <see cref="Message"/>.
     /// </summary>
-    public static string Escape(string s)
+    public static string Escape(string s) => Escape(s, int.MaxValue, spelled: true);
+
+    /// <summary>
+    /// A message that may already hold escaped names (an error, a warning, a log line), made safe to show: the same
+    /// characters as in <see cref="Escape(string)"/> are made visible, but a backslash or a '&lt;' is left as it is, so
+    /// an escaped name in it stays as it was. Applying it again changes nothing.
+    /// </summary>
+    public static string Message(string s) => Escape(s, int.MaxValue, spelled: false);
+
+    /// <summary>
+    /// <see cref="Escape(string)"/> shown in at most <paramref name="max"/> characters: longer text ends in "…" and is
+    /// cut between characters, escapes and markers, never inside one. Only as much of <paramref name="s"/> is read as
+    /// is shown, so a huge string costs no more than a short one.
+    /// </summary>
+    public static string Escape(string s, int max) => Escape(s, max, spelled: true);
+
+    /// <param name="spelled">Whether a backslash or '&lt;' that spells an escape or a marker is escaped too.</param>
+    private static string Escape(string s, int max, bool spelled)
     {
+        ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
         StringBuilder? sb = null;
-        for (int i = 0; i < s.Length; i++)
+        int written = 0, cutWritten = 0, cutRead = 0;
+        int lastBase = -1; // the last visible character a mark or a variation selector can sit on; -1 for none
+        int i = 0;
+        while (i < s.Length)
         {
-            char c = s[i];
-            if (char.IsHighSurrogate(c) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
+            int cp, n;
+            if (char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]))
             {
-                sb?.Append(c).Append(s[i + 1]);
-                i++;
-                continue;
+                cp = char.ConvertToUtf32(s[i], s[i + 1]);
+                n = 2;
             }
-            string? replacement = char.IsSurrogate(c) ? "�"
-                : c < 0x20 || c is >= '\u007F' and <= '\u009F' ? "\\u" + ((int)c).ToString("x4", CultureInfo.InvariantCulture)
-                : IsDirectionControl(c) ? "<U+" + ((int)c).ToString("X4", CultureInfo.InvariantCulture) + ">"
-                : null;
-            if (replacement is null)
+            else
             {
-                sb?.Append(c);
-                continue;
+                cp = s[i];
+                n = 1;
             }
-            sb ??= new StringBuilder(s.Length + 16).Append(s, 0, i);
-            sb.Append(replacement);
+            string? replacement = Replacement(s, i + n, cp, spelled, ref lastBase);
+            if (replacement is null) sb?.Append(s, i, n);
+            else (sb ??= new StringBuilder(Math.Min(s.Length, max) + 16).Append(s, 0, i)).Append(replacement);
+            written += replacement?.Length ?? n;
+            i += n;
+            if (written > max) break;
+            if (written < max)
+            {
+                cutWritten = written;
+                cutRead = i;
+            }
         }
-        return sb?.ToString() ?? s;
+        if (written <= max) return sb?.ToString() ?? s;
+        return (sb is null ? s[..cutRead] : sb.ToString(0, cutWritten)) + "…";
     }
 
-    private static bool IsDirectionControl(char c) =>
-        c is '؜' or '‎' or '‏' or (>= '‪' and <= '‮') or (>= '⁦' and <= '⁩');
+    /// <summary>What <paramref name="cp"/> is shown as, or null to show it as it is.</summary>
+    /// <param name="next">Where the text after <paramref name="cp"/> starts in <paramref name="s"/>.</param>
+    private static string? Replacement(string s, int next, int cp, bool spelled, ref int lastBase)
+    {
+        if (cp < 0x20 || cp is >= 0x7F and <= 0x9F)
+        {
+            lastBase = -1;
+            return "\\u" + cp.ToString("x4", CultureInfo.InvariantCulture);
+        }
+        if (spelled && cp == '\\' && next < s.Length && s[next] == 'u')
+        {
+            lastBase = cp;
+            return "\\u005c";
+        }
+        if (spelled && cp == '<' && s.AsSpan(next).StartsWith("U+", StringComparison.Ordinal))
+        {
+            lastBase = cp;
+            return "<U+003C>";
+        }
+        if (cp is >= 0xD800 and <= 0xDFFF) return Marker(cp, ref lastBase);
+        if (IsVariationSelector(cp))
+        {
+            bool keycap = lastBase is >= '0' and <= '9' or '#' or '*' && RuneAt(s, next) == 0x20E3;
+            return IsSymbol(lastBase) || keycap ? null : Marker(cp, ref lastBase);
+        }
+        if (cp is 0x200C or 0x200D)
+        {
+            int after = RuneAt(s, next);
+            bool kept = (IsJoining(lastBase) && IsJoining(after)) || (cp == 0x200D && IsEmoji(lastBase) && IsEmoji(after));
+            if (!kept) return Marker(cp, ref lastBase);
+            lastBase = -1;
+            return null;
+        }
+        var category = CharUnicodeInfo.GetUnicodeCategory(cp);
+        if (category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
+            || IsDefaultIgnorable(cp))
+            return Marker(cp, ref lastBase);
+        if (category is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark)
+            return lastBase < 0 ? Marker(cp, ref lastBase) : null;
+        lastBase = category is UnicodeCategory.SpaceSeparator ? -1 : cp;
+        return null;
+    }
+
+    private static string Marker(int cp, ref int lastBase)
+    {
+        lastBase = -1;
+        return "<U+" + cp.ToString("X4", CultureInfo.InvariantCulture) + ">";
+    }
+
+    private static int RuneAt(string s, int i) =>
+        i >= s.Length ? -1
+        : char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? char.ConvertToUtf32(s[i], s[i + 1])
+        : s[i];
+
+    private static bool IsVariationSelector(int cp) => cp is (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0100 and <= 0xE01EF);
+
+    /// <summary>An emoji (or an emoji modifier) on either side of a zero-width joiner in an emoji sequence.</summary>
+    private static bool IsEmoji(int cp) => cp >= 0 && CharUnicodeInfo.GetUnicodeCategory(cp)
+        is UnicodeCategory.OtherSymbol or UnicodeCategory.ModifierSymbol;
+
+    /// <summary>A symbol or emoji that a variation selector may follow.</summary>
+    private static bool IsSymbol(int cp) => cp >= 0 && CharUnicodeInfo.GetUnicodeCategory(cp)
+        is UnicodeCategory.OtherSymbol or UnicodeCategory.MathSymbol or UnicodeCategory.CurrencySymbol or UnicodeCategory.ModifierSymbol;
+
+    /// <summary>A letter or mark of a script whose letters join or form conjuncts, where ZWJ and ZWNJ change the
+    /// spelling: Arabic, Syriac, Thaana, N'Ko, the Indic scripts, Myanmar, Khmer, Mongolian and Arabic presentation forms.</summary>
+    private static bool IsJoining(int cp) =>
+        cp is (>= 0x0600 and <= 0x07FF) or (>= 0x0860 and <= 0x08FF) or (>= 0x0900 and <= 0x0DFF) or (>= 0x1000 and <= 0x109F)
+            or (>= 0x1780 and <= 0x18AF) or (>= 0xA8E0 and <= 0xA8FF) or (>= 0xFB50 and <= 0xFDFF) or (>= 0xFE70 and <= 0xFEFE)
+        && CharUnicodeInfo.GetUnicodeCategory(cp) <= UnicodeCategory.OtherLetter;
+
+    /// <summary>Default_Ignorable_Code_Point (Unicode's DerivedCoreProperties) outside the format characters, plus the
+    /// unassigned code points reserved as default-ignorable.</summary>
+    private static bool IsDefaultIgnorable(int cp) =>
+        cp is 0x034F or 0x115F or 0x1160 or 0x17B4 or 0x17B5 or (>= 0x180B and <= 0x180F) or (>= 0x2060 and <= 0x206F)
+            or 0x3164 or 0xFFA0 or (>= 0xFFF0 and <= 0xFFF8) or (>= 0xE0000 and <= 0xE0FFF);
 }
