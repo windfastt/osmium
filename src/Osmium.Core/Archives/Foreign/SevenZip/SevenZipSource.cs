@@ -105,7 +105,12 @@ internal sealed class SevenZipSource : ForeignSource
             for (int i = 0; i < _db.Folders.Count; i++) if (drop(i)) _db.Folders[i].UnpackCrc = null;
         }
         var entries = new List<ForeignEntry>(_db.Files.Count);
-        for (int i = 0; i < _db.Files.Count; i++) entries.Add(Make(_db.Files[i], i));
+        for (int i = 0; i < _db.Files.Count; i++)
+        {
+            entries.Add(Make(_db.Files[i], i));
+            if (_db.Files[i].NameNotUtf16)
+                OpenWarnings.Add($"{DisplayText.Escape(entries[i].Path)}: its name is not valid UTF-16; what is not was replaced with U+FFFD");
+        }
         SetEntries(entries, complete: true);
 
         byte[] DecodeHeader(SzDatabase packed, SzFolder folder, long size)

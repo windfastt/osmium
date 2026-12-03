@@ -47,7 +47,7 @@ internal sealed class SzFolder
 internal sealed class SzFile
 {
     public string Name = "";
-    public bool HasStream = true, IsDir, IsAnti;
+    public bool HasStream = true, IsDir, IsAnti, NameNotUtf16;
     public DateTime? ModifiedUtc;
     public uint? Attributes;
     public long Size;
@@ -463,7 +463,7 @@ internal static class SevenZipHeader
                     if (q.Byte() != 0) throw new NotSupportedException("This 7z archive keeps its file names elsewhere, which Osmium cannot read.");
                     for (int i = 0; i < n; i++)
                     {
-                        files[i].Name = q.Utf16z();
+                        files[i].Name = q.Utf16z(out files[i].NameNotUtf16);
                         nameChars += files[i].Name.Length;
                         if (nameChars * 2 > limits.MemoryBudgetBytes / 4) throw TooLarge();
                         // Each name is a string of its own, charged with the file list.
@@ -645,7 +645,9 @@ internal static class SevenZipHeader
             return Bits(n);
         }
 
-        public string Utf16z()
+        /// <summary>A file name: a lone surrogate (Windows allows one in a name) becomes U+FFFD and
+        /// <paramref name="replaced"/> is set; it never makes the header damaged.</summary>
+        public string Utf16z(out bool replaced)
         {
             int s = _p;
             while (true)
@@ -655,8 +657,13 @@ internal static class SevenZipHeader
                 _p += 2;
             }
             string name;
+            replaced = false;
             try { name = StrictUtf16.GetString(data, s, _p - s); }
-            catch (DecoderFallbackException) { throw Corrupt("damaged header (a file name is not valid UTF-16)"); }
+            catch (DecoderFallbackException)
+            {
+                name = Encoding.Unicode.GetString(data, s, _p - s);
+                replaced = true;
+            }
             _p += 2;
             return name;
         }

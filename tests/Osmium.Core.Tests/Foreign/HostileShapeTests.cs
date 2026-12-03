@@ -84,11 +84,17 @@ public class HostileShapeTests
     }
 
     [Fact]
-    public void A7zNameThatIsNotValidUtf16IsDamage()
+    public void A7zNameThatIsNotValidUtf16OpensWithAReplacementCharacterAndAWarning()
     {
         using var t = new TempDir();
-        // A lone high surrogate.
-        Assert.IsType<CorruptDataException>(Open7z(t, names: [0, 0x00, 0xD8, 0x41, 0x00, 0x00, 0x00]));
+        // A lone high surrogate, as Windows allows in file names; the archive's other parts are sound.
+        string path = ForeignData.Write(t, "h.7z", SevenZipCraft.Build([SevenZipCraft.Plain("abc"u8.ToArray())], names: [0, 0x00, 0xD8, 0x41, 0x00, 0x00, 0x00]));
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Equal("\uFFFDA", s.Items.Single().Path);
+        Assert.Contains(s.Warnings, w => w.Contains("not valid UTF-16", StringComparison.Ordinal));
+        var r = s.Extract(t.Sub("out"), new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal(1, r.FilesOk);
+        Assert.Equal("abc", File.ReadAllText(Path.Combine(t.Sub("out"), "\uFFFDA")));
     }
 
     [Fact]
