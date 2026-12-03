@@ -67,21 +67,47 @@ internal static partial class SelfTest
     }
 
     /// <summary>
-    /// The accessibility probe's run: the main window on <paramref name="page"/>, or for <c>shell</c> the main window and
-    /// the kit's two specimen windows ("Osmium kit a" and "b"). The process then waits (it never lingers out) until the
-    /// probe ends it.
+    /// The accessibility probe's run. <c>shell</c>: the main window and the kit's two specimen windows ("Osmium kit a"
+    /// and "b"). <c>compress</c> and <c>archives</c>: that page's self-test steps run, and the window stays as they leave
+    /// it (the Compress page with the sample files; the nested archive open in docs on the Archives page). Any other
+    /// name: the main window on that page. When it is ready, the file <c>probe-ready</c> appears in
+    /// <paramref name="outDir"/>; the process then waits (it never lingers out) until the probe ends it.
     /// </summary>
-    internal static void ShowForProbe(HostLink host, string page)
+    internal static void ShowForProbe(HostLink host, string outDir, string page)
     {
+        Live = OperatingSystem.IsWindows();
         _ = host.BeginOperation("Accessibility probe");
-        host.ShowMain(PageNames.All.Contains(page) ? page : PageNames.Compress);
-        if (page != "shell") return;
-        foreach (var part in new[] { 1, 2 })
-            new Window
-            {
-                Width = 1040, Height = 740, Title = "Osmium kit " + (part == 1 ? "a" : "b"),
-                Content = new ScrollViewer { Content = new Kit.Specimen(part) },
-            }.Show();
+        Directory.CreateDirectory(outDir);
+        var until = DateTime.UtcNow.AddSeconds(30);
+        var ctx = new SelfTestContext(host, false, Path.Combine(Path.GetFullPath(outDir), "work"), outDir);
+        Directory.CreateDirectory(ctx.TempDir);
+        while (FirstFrames().Count == 0 && DateTime.UtcNow < until) ctx.Pump();
+        Ui.Unattended = m => AppLog.Info("Accessibility probe: a message was answered No: " + m);
+        switch (page)
+        {
+            case "shell":
+                ctx.HostMain();
+                foreach (var part in new[] { 1, 2 })
+                    new Window
+                    {
+                        Width = 1040, Height = 740, Title = "Osmium kit " + (part == 1 ? "a" : "b"),
+                        Content = new ScrollViewer { Content = new Kit.Specimen(part) },
+                    }.Show();
+                break;
+            case "compress":
+                CompressSteps(ctx);
+                break;
+            case "archives":
+                ArchiveSteps(ctx);
+                ctx.Main.Navigate(PageNames.Archives);
+                break;
+            default:
+                ctx.HostMain().Navigate(PageNames.All.FirstOrDefault(p => string.Equals(p, page, StringComparison.OrdinalIgnoreCase)) ?? PageNames.Compress);
+                break;
+        }
+        ctx.Pump();
+        File.WriteAllLines(Path.Combine(outDir, "probe-steps.log"), ctx.Lines);
+        File.WriteAllText(Path.Combine(outDir, "probe-ready"), page + "\n");
     }
 
     /// <summary>
@@ -287,6 +313,9 @@ internal sealed class SelfTestContext
         DispatcherTimer.RunOnce(() => frame.Continue = false, TimeSpan.FromMilliseconds(15));
         Dispatcher.UIThread.PushFrame(frame);
     }
+
+    /// <summary>The log's lines so far.</summary>
+    internal IReadOnlyList<string> Lines => _log;
 
     /// <summary>Writes the log and the manifest.</summary>
     internal void Finish()

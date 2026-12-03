@@ -43,7 +43,7 @@ public sealed class ProbeContext(ProbeElement root, TextWriter output)
     }
 }
 
-/// <summary>The probe's run: the shell and kit checks, then each page's scenario.</summary>
+/// <summary>The probe's run: the shell and kit checks, and each page's scenario on the window that page's run leaves.</summary>
 public static partial class Probe
 {
     /// <summary>The Archives page's scenario.</summary>
@@ -52,12 +52,4 @@ public static partial class Probe
     static partial void CompressScenario(ProbeContext ctx);
     /// <summary>The other pages' scenarios.</summary>
     static partial void PagesScenario(ProbeContext ctx);
-
-    /// <summary>Runs the page scenarios on <paramref name="ctx"/>.</summary>
-    internal static void RunScenarios(ProbeContext ctx)
-    {
-        ArchivesScenario(ctx);
-        CompressScenario(ctx);
-        PagesScenario(ctx);
-    }
 }

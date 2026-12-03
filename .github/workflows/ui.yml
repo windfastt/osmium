@@ -368,8 +368,8 @@ jobs:
           Get-ChildItem artifacts/selftest, artifacts/selftest/review -File -ErrorAction SilentlyContinue | Format-Table Name, Length
           if ($failed.Count -gt 0) { foreach ($f in $failed) { Write-Host "FAIL  $f" }; Fail ($failed -join '; ') }
           Write-Host 'ok    both runs passed, and the running Osmium was left alone'
-      - name: "Accessibility probe — the automation tree of the shell, the kit and the tray menu, and a keyboard pass"
-        timeout-minutes: 10
+      - name: "Accessibility probe — the automation tree of the shell, the kit, the tray menu and the pages, and a keyboard pass"
+        timeout-minutes: 30
         run: |
           dotnet build tests/Osmium.Ui.UiaProbe -c Release
           if ($LASTEXITCODE) { throw 'the probe did not build' }

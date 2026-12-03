@@ -103,7 +103,7 @@ internal static partial class Program
             if (connection.Mode == LinkMode.SelfTest && parsed.SelfTest && parsed.SelfTestOut is { } outDir)
                 Avalonia.Threading.Dispatcher.UIThread.Post(() =>
                 {
-                    if (parsed.SelfTestProbe is { } page) SelfTest.SelfTest.ShowForProbe(host, page);
+                    if (parsed.SelfTestProbe is { } page) SelfTest.SelfTest.ShowForProbe(host, outDir, page);
                     else SelfTest.SelfTest.RunLinked(host, life, outDir, parsed.SelfTestDark);
                 }, Avalonia.Threading.DispatcherPriority.Background);
         };
