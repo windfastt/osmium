@@ -194,12 +194,13 @@ public class PasswordKdfTests
         {
             Assert.True(entered.Wait(TimeSpan.FromSeconds(30), Ct), "the Argon2id derivation did not start");
             var pbkdf2 = Task.Run(() => Master(Secret, KdfParameters.Pbkdf2(1000)), Ct);
-            Assert.True(pbkdf2.Wait(TimeSpan.FromSeconds(30), Ct), "PBKDF2 waited for the Argon2id derivation");
+            Assert.True(await Task.WhenAny(pbkdf2, Task.Delay(TimeSpan.FromSeconds(30), Ct)) == pbkdf2, "PBKDF2 waited for the Argon2id derivation");
+            await pbkdf2;
 
             // A second Argon2id derivation waits for the first, and a cancel ends its wait.
             using var cts = new CancellationTokenSource();
             var waiting = Task.Run(() => PasswordKdf.DeriveMaster(Secret, Salt, Small, Run() with { Cancellation = cts.Token }, creating: false), Ct);
-            Assert.False(waiting.Wait(300, Ct));
+            Assert.True(await Task.WhenAny(waiting, Task.Delay(300, Ct)) != waiting, "the second Argon2id derivation did not wait");
             cts.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
         }
