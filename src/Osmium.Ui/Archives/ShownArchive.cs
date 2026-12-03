@@ -53,7 +53,7 @@ internal sealed class ShownArchive : IDisposable
                 $"#{b.Frame,5}  {b.RawSize,14:N0} → {b.PackedSize,14:N0}  {b.Descriptor.Spec}").ToList();
             PlanLog = osa.Reader.Index.MetaString("plan");
             Creator = osa.Reader.Creator;
-            Profile = osa.Reader.Index.MetaString("profile");
+            Profile = osa.Reader.Index.MetaString("profile") is { } profile ? Core.Text.DisplayText.Escape(profile, 64) : null;
             NeedsNewerVersion = osa.Reader.Blocks.Any(b => b.Descriptor.NewerVersion is not null);
             Experimental = osa.Reader.Header.Experimental;
             _codecs = osa.Reader.Blocks.Where(b => b.Descriptor.NewerVersion is null)
@@ -83,6 +83,7 @@ internal sealed class ShownArchive : IDisposable
     public IReadOnlyList<string>? BlockLines { get; }
     public string? PlanLog { get; }
     public string? Creator { get; }
+    /// <summary>The .osa profile as stored by the archive, escaped and shortened to be shown.</summary>
     public string? Profile { get; }
     public bool NeedsNewerVersion { get; }
     public bool Experimental { get; }

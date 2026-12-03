@@ -15,6 +15,8 @@ internal sealed class ZipRecord
     public uint Crc, ExternalAttributes;
     public long CompressedSize, UncompressedSize, LocalOffset;
     public DateTime? ModifiedUtc;
+    /// <summary>The time came from an NTFS or Unix extra field (not the DOS fields).</summary>
+    public bool ExactTime;
     public int AesStrength, AesVersion;
     public ushort AesMethod;
     // From the local header.
@@ -132,12 +134,16 @@ internal static class ZipDirectory
             if ((rec.Flags & 0x2000) != 0) throw new NotSupportedException("This archive encrypts its list of files with a strong-encryption method Osmium cannot read.");
             string? unicodeName = null;
             DateTime? ntfsTime = null, unixTime = null;
+            bool zip64Seen = false;
             foreach (var (id, data) in Extras(extra))
             {
                 switch (id)
                 {
                     case 0x0001:
                     {
+                        // Two ZIP64 fields could each give other sizes and offsets: other tools would read either.
+                        if (zip64Seen) rec.Damaged = "it has two large-size extra fields";
+                        zip64Seen = true;
                         int p = 0;
                         if (rec.UncompressedSize == 0xFFFFFFFF && p + 8 <= data.Length) { rec.UncompressedSize = (long)Math.Min(Le.U64(data, p), long.MaxValue); p += 8; }
                         if (rec.CompressedSize == 0xFFFFFFFF && p + 8 <= data.Length) { rec.CompressedSize = (long)Math.Min(Le.U64(data, p), long.MaxValue); p += 8; }
@@ -153,16 +159,11 @@ internal static class ZipDirectory
                     case 0x7075 when data.Length >= 5 && data[0] == 1:
                         if (Crc32.HashToUInt32(rec.NameBytes) == Le.U32(data, 1)) unicodeName = Strict(data.AsSpan(5));
                         break;
-                    case 0x000A when data.Length >= 32:
-                        for (int p = 4; p + 4 <= data.Length;)
-                        {
-                            int tag = Le.U16(data, p), size = Le.U16(data, p + 2);
-                            if (tag == 1 && size >= 24 && p + 12 <= data.Length) ntfsTime = FileTime((long)Le.U64(data, p + 4));
-                            p += 4 + size;
-                        }
+                    case 0x000A:
+                        ntfsTime ??= NtfsTime(data);
                         break;
-                    case 0x5455 when data.Length >= 5 && (data[0] & 1) != 0:
-                        unixTime = DateTime.UnixEpoch.AddSeconds((int)Le.U32(data, 1));
+                    case 0x5455:
+                        unixTime ??= UnixTime(data);
                         break;
                 }
             }
@@ -174,10 +175,19 @@ internal static class ZipDirectory
             rec.Name = rec.Name.Replace('\\', '/');
             nameChars += rec.Name.Length;
             if (nameChars * 2 > limits.MemoryBudgetBytes / 4) throw new EntryLimitException("The file list of this archive is larger than Osmium accepts.");
+            rec.ExactTime = (ntfsTime ?? unixTime) is not null;
             rec.ModifiedUtc = ntfsTime ?? unixTime ?? DosTime(rec.DosDate, rec.DosTime);
             if (rec.LocalOffset > long.MaxValue - shift) throw Corrupt("damaged central directory");
             rec.LocalOffset += shift;
             records.Add(rec);
+        }
+
+        // More records than the count says: a second central directory, which other tools may read instead.
+        if (cd.Remaining >= 4)
+        {
+            var sig = new byte[4];
+            cd.ReadExactly(sig);
+            if (Le.U32(sig, 0) == CentralSig) throw Corrupt("the central directory holds more entries than its count says");
         }
 
         ReadLocalHeaders(file, records, cdStart);
@@ -191,6 +201,7 @@ internal static class ZipDirectory
         var h = new byte[30];
         foreach (var r in records)
         {
+            if (r.Damaged is not null) continue;
             // The AES method without the encryption flag would be read as plain bytes that no CRC or code covers.
             if (r.IsAes && !r.Encrypted) { r.Damaged = "it names AES encryption but is not marked as encrypted"; continue; }
             if (r.LocalOffset + 30 > cdStart) { r.Damaged = "its local header lies outside the entries"; continue; }
@@ -204,6 +215,24 @@ internal static class ZipDirectory
             long dataEnd = dataStart + r.CompressedSize;
             if (r.CompressedSize < 0 || dataEnd > cdStart || dataEnd < dataStart) { r.Damaged = "its data runs past the end of the entries"; continue; }
             if (method != r.Method) { r.Damaged = "its local header disagrees with the central directory"; continue; }
+            // Tools that read the local headers would name the file otherwise.
+            var localName = new byte[nameLength];
+            local.ReadAt(r.LocalOffset + 30, localName);
+            if (!localName.AsSpan().SequenceEqual(r.NameBytes)) { r.Damaged = "its local header names another file"; continue; }
+            if (!r.ExactTime && extraLength > 0)
+            {
+                // The time is often only in the local header's extra field.
+                var extra = new byte[extraLength];
+                local.ReadAt(r.LocalOffset + 30 + nameLength, extra);
+                foreach (var (id, data) in Extras(extra))
+                {
+                    var t = id switch { 0x000A => NtfsTime(data), 0x5455 => UnixTime(data), _ => null };
+                    if (t is null) continue;
+                    r.ModifiedUtc = t;
+                    r.ExactTime = true;
+                    break;
+                }
+            }
             bool descriptor = (flags & 8) != 0;
             if (!descriptor && (crc != r.Crc && !(r.IsAes && crc == 0)
                 || csize != 0xFFFFFFFF && csize != r.CompressedSize
@@ -214,21 +243,46 @@ internal static class ZipDirectory
             }
             r.DataStart = dataStart;
             long end = dataEnd;
-            if (descriptor)
-            {
-                bool zip64 = r.CompressedSize >= 0xFFFFFFFF || r.UncompressedSize >= 0xFFFFFFFF || csize == 0xFFFFFFFF;
-                long len = zip64 ? 20 : 12;
-                if (dataEnd + 4 <= cdStart)
-                {
-                    var sig = new byte[4];
-                    local.ReadAt(dataEnd, sig);
-                    if (Le.U32(sig, 0) == DescriptorSig) len += 4;
-                }
-                end = Math.Min(cdStart, dataEnd + len);
-            }
+            if (descriptor) end = Math.Min(cdStart, dataEnd + DescriptorLength(local, r, dataEnd, cdStart, csize == 0xFFFFFFFF));
             r.RangeEnd = end;
         }
     }
+
+    /// <summary>
+    /// The length of the data descriptor after an entry's data: optional signature, CRC, then the sizes in 4 or 8 bytes
+    /// each. Writers differ on when they use 8, so the form whose values match the central record is taken; when
+    /// neither matches, the shorter one, so a streamed entry is never made to overlap the next one.
+    /// </summary>
+    private static long DescriptorLength(FileSlice local, ZipRecord r, long dataEnd, long cdStart, bool zip64Marked)
+    {
+        var d = new byte[(int)Math.Clamp(cdStart - dataEnd, 0, 24)];
+        if (d.Length > 0) local.ReadAt(dataEnd, d);
+        int sig = d.Length >= 4 && Le.U32(d, 0) == DescriptorSig ? 4 : 0;
+        bool crcMatches = d.Length >= sig + 4 && Le.U32(d, sig) == r.Crc;
+        if (crcMatches && d.Length >= sig + 12 && Le.U32(d, sig + 4) == r.CompressedSize && Le.U32(d, sig + 8) == r.UncompressedSize)
+            return sig + 12;
+        if (crcMatches && d.Length >= sig + 20 && (long)Le.U64(d, sig + 4) == r.CompressedSize && (long)Le.U64(d, sig + 12) == r.UncompressedSize)
+            return sig + 20;
+        bool zip64 = r.CompressedSize >= 0xFFFFFFFF || r.UncompressedSize >= 0xFFFFFFFF;
+        return sig + (zip64 ? 20 : 12);
+    }
+
+    private static DateTime? NtfsTime(byte[] data)
+    {
+        if (data.Length < 32) return null;
+        for (int p = 4; p + 4 <= data.Length;)
+        {
+            int tag = Le.U16(data, p), size = Le.U16(data, p + 2);
+            if (tag == 1 && size >= 24 && p + 12 <= data.Length) return FileTime((long)Le.U64(data, p + 4));
+            p += 4 + size;
+        }
+        return null;
+    }
+
+    /// <summary>The extended timestamp's modification time: seconds since 1970 as an unsigned 32-bit number, as
+    /// 7-Zip reads it, so times after January 2038 are right.</summary>
+    private static DateTime? UnixTime(byte[] data) =>
+        data.Length >= 5 && (data[0] & 1) != 0 ? DateTime.UnixEpoch.AddSeconds(Le.U32(data, 1)) : null;
 
     /// <summary>Entries whose byte ranges overlap another entry's are marked (both of each pair).</summary>
     private static void MarkOverlaps(List<ZipRecord> records)

@@ -29,12 +29,15 @@ jobs:
       # Not a secret: the password of the test archives. It goes in on standard input, never on a command line.
       COMPAT_PASSWORD: compat-test-archives-only
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/checkout@v5
-        with:
-          ref: v0.1.1
-          path: old
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      # 0.1.1's source goes outside the workspace: nothing of this version's tree (build properties, SDK pin, NuGet
+      # settings) reaches its build, and its files never mix with this version's.
+      - name: Check out 0.1.1 outside the workspace
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth 1 origin +refs/tags/v0.1.1:refs/tags/v0.1.1
+          git worktree add --detach "$RUNNER_TEMP/old-src" v0.1.1
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
 
@@ -42,7 +45,7 @@ jobs:
         run: |
           set -euo pipefail
           dotnet publish src/Osmium.Cli -c Release -o "$RUNNER_TEMP/new"
-          (cd old && dotnet publish src/Osmium.Cli -c Release -o "$RUNNER_TEMP/old")
+          (cd "$RUNNER_TEMP/old-src" && dotnet publish src/Osmium.Cli -c Release -o "$RUNNER_TEMP/old")
           "$RUNNER_TEMP/new/osmium" version
           "$RUNNER_TEMP/old/osmium" version | grep -q '^osmium 0\.1\.1$' || { echo "::error::the old command line is not Osmium 0.1.1"; exit 1; }
 

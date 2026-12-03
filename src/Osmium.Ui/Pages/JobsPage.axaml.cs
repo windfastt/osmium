@@ -306,7 +306,7 @@ public partial class JobsPage : UserControl, IPage
         if (j.LeftOut > 0)
         {
             foreach (var line in j.LeftOutDetails.Take(10))
-                panel.Children.Add(new TextBlock { Text = DisplayText.Escape(line), TextWrapping = TextWrapping.Wrap, Classes = { "caption", "user" } });
+                panel.Children.Add(new TextBlock { Text = DisplayText.Message(line), TextWrapping = TextWrapping.Wrap, Classes = { "caption", "user" } });
             if (j.LeftOutDetails.Count > 10 || j.LeftOut > j.LeftOutDetails.Count)
                 panel.Children.Add(new TextBlock { Text = "Show all in the job log", Classes = { "caption" } });
         }
@@ -320,8 +320,8 @@ public partial class JobsPage : UserControl, IPage
         try { lines = await _jobs.LogAsync(id); }
         catch (HostUnavailableException) { lines = []; }
         if (_selected != id) return;
-        _fullLog = string.Join(Environment.NewLine, lines.Select(DisplayText.Escape));
-        _log.Text = string.Join(Environment.NewLine, lines.TakeLast(400).Select(DisplayText.Escape));
+        _fullLog = string.Join(Environment.NewLine, lines.Select(DisplayText.Message));
+        _log.Text = string.Join(Environment.NewLine, lines.TakeLast(400).Select(DisplayText.Message));
     }
 
     private void RefreshBanners()

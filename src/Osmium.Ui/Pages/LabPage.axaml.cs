@@ -279,7 +279,7 @@ public partial class LabPage : UserControl, IPage
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
-            if (run == _runId) await Ui.ErrorAsync(DisplayText.Escape(e.Message), "Lab");
+            if (run == _runId) await Ui.ErrorAsync(DisplayText.Message(e.Message), "Lab");
         }
         finally
         {

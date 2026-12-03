@@ -233,7 +233,7 @@ public class ExtractLimitsTests
             {
                 Path = "f.bin", Kind = EntryKind.File, Size = one.Length + two.Length, Hash = XxHash128.HashToUInt128([.. one, .. two]),
                 Segments = [new Segment(f1, 0, one.Length), new Segment(f2, 0, two.Length)],
-            }]);
+            }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         using var s = ArchiveSources.Open(path, ct: Ct);

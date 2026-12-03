@@ -737,7 +737,7 @@ public class ExtractSafetyTests
         using (var w = new OsaWriter(path, new OsaWriterOptions { SpareThreshold = long.MaxValue }))
         {
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, decodeMemory: 0);
-            w.Finish([new ArchiveEntry { Path = "x.bin", Kind = EntryKind.File, Size = 100, Segments = [new Segment(frame, 0, 100)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "x.bin", Kind = EntryKind.File, Size = 100, Segments = [new Segment(frame, 0, 100)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         var reserved = new ConcurrentDictionary<int, long>();
@@ -767,7 +767,7 @@ public class ExtractSafetyTests
         {
             // The index declares what a writer would for a 16-byte block: a few megabytes.
             int frame = w.WriteBlock(claim, BlockBody.Hash128(data), new byte[16], decodeMemory: claim.Spec.DecodeMemory(16));
-            w.Finish([new ArchiveEntry { Path = "x.txt", Kind = EntryKind.File, Size = 16, Segments = [new Segment(frame, 0, 16)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "x.txt", Kind = EntryKind.File, Size = 16, Segments = [new Segment(frame, 0, 16)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         using (var r = OsaReader.Open(path)) Assert.True(r.Blocks[0].DecodeMemory + 2 * r.Blocks[0].RawSize < 64L << 20);

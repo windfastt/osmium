@@ -144,8 +144,9 @@ public static class ShellPaths
 {
     /// <summary>
     /// The full path for <paramref name="raw"/>, or null for a path Osmium refuses: a device or volume path ("\\?\",
-    /// "\\.\"), a ':' after the drive (an alternate data stream on Windows), or anything that is not a path. Explorer's
-    /// "%V." on a drive root ("C:\." or the quoting accident "C:\"") gives the drive root.
+    /// "\\.\", in any mix of separators that Windows makes into one), a ':' after the drive (an alternate data stream
+    /// on Windows), or anything that is not a path. Explorer's "%V." on a drive root ("C:\." or the quoting accident
+    /// "C:\"") gives the drive root.
     /// </summary>
     public static string? Accept(string raw)
     {
@@ -158,6 +159,7 @@ public static class ShellPaths
         try
         {
             string full = Path.GetFullPath(a);
+            if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) return null;
             return full.EndsWith(Path.DirectorySeparatorChar + ".", StringComparison.Ordinal) ? full[..^1] : full;
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
@@ -174,7 +176,7 @@ public sealed record AppCommand(string Kind, string? Verb = null, string? Profil
         {
             case "--tray": return new("tray");
             case "--quit": return new("quit");
-            case "--selftest-ui": return new("selftest", Arg: args.Length > 1 ? args[1] : "selftest");
+            case "--selftest-ui": return new("selftest", Arg: args.Length > 1 ? args[1] : "selftest", Paths: args.Length > 2 ? args[2..] : null);
             case "--register":
             case "--unregister":
             {

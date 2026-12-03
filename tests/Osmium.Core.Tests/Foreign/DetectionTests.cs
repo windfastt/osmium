@@ -124,7 +124,7 @@ public class DetectionTests
         {
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "a.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "a.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         var bytes = File.ReadAllBytes(path);
@@ -134,6 +134,19 @@ public class DetectionTests
         // With the footer gone too, nothing says it is one.
         File.WriteAllBytes(path, bytes[..^32]);
         Assert.Null(ArchiveSources.Detect(path));
+    }
+
+    public static TheoryData<string> OtherHeads() => ["zip", "tar", "tar.gz", "gz", "7z"];
+
+    [Theory]
+    [MemberData(nameof(OtherHeads))]
+    public void AnotherFormatFollowedByAnOsaIsTheOtherFormat(string kind)
+    {
+        using var t = new TempDir();
+        string osa = SpareArchives.Write(t.Sub("a.osa"), SpareArchives.Files(2, 500));
+        byte[] head = kind == "7z" ? File.ReadAllBytes(ForeignData.Fixture("7z", "copy.7z")) : Make(kind);
+        string path = ForeignData.Write(t, "joined.bin", [.. head, .. File.ReadAllBytes(osa)]);
+        Assert.NotEqual(ArchiveKind.Osa, ArchiveSources.Detect(path));
     }
 
     [Theory]

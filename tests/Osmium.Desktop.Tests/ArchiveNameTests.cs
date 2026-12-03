@@ -9,13 +9,13 @@ namespace Osmium.Desktop.Tests;
 /// <summary>New archives' names, and the Compress page's preview computed as the job computes it.</summary>
 public sealed class ArchiveNameTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-names-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-names-");
 
     public ArchiveNameTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private string File(params string[] segments)
@@ -24,6 +24,24 @@ public sealed class ArchiveNameTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(p)!);
         System.IO.File.WriteAllText(p, "x");
         return p;
+    }
+
+    [Fact]
+    public void TheDatedNameUsesTheGregorianCalendarUnderEveryRegionalSetting()
+    {
+        string a = File("one", "a.txt"), b = File("two", "b.txt");
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-SA");
+            int year = DateTime.Now.Year;
+            Assert.StartsWith($"Archive {year}-", Path.GetFileName(InvocationCoalescer.ArchiveNameFor([a, b], ".osa")));
+            string settings = Path.Combine(_root, "settings.json");
+            System.IO.File.WriteAllText(settings, "{ not json");
+            new SettingsStore(settings).Load();
+            Assert.StartsWith($"settings.json.bad-{year}", Path.GetFileName(Assert.Single(Directory.GetFiles(_root, "settings.json.bad-*"))));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
     }
 
     [Fact]
@@ -76,7 +94,7 @@ public sealed class ArchiveNameTests : IDisposable
 
     private static FileAnalysis Analyse(string text)
     {
-        string p = Path.Combine(Path.GetTempPath(), "osm-preview-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+        string p = Path.Combine(Path.GetTempPath(), "osm-preview-" + Guid.NewGuid().ToString("N") + ".txt");
         System.IO.File.WriteAllText(p, text);
         try { return Sniffer.Analyze(p, 16); }
         finally { System.IO.File.Delete(p); }

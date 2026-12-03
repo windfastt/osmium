@@ -131,4 +131,12 @@ public class AppCommandArchiveTests
             Assert.Equal(@"C:\", ShellPaths.Accept(@"C:\."));
         }
     }
+
+    [Fact]
+    public void DevicePathsWithMixedSeparatorsAreRefused()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Only Windows reads these spellings as device paths.");
+        foreach (var raw in new[] { @"\/.\PhysicalDrive0", @"\/?\GLOBALROOT\Device\Harddisk0", @"/\.\pipe\x", @"/\?/C:\x", @"\\.//PhysicalDrive0" })
+            Assert.Null(ShellPaths.Accept(raw));
+    }
 }

@@ -60,6 +60,9 @@ internal sealed class ZipSource : ForeignSource
         _records = dir.Records;
         _comment = dir.Comment;
         SetEntries(_records.ConvertAll(Make), complete: true);
+        foreach (var e in Entries)
+            if (e.Type == EntryType.Directory && _records[e.Index].CompressedSize > 0)
+                OpenWarnings.Add($"'{DisplayText.Escape(e.Path)}' is a folder entry that holds data; the data is ignored");
     }
 
     internal static string MethodName(int method) => method switch
@@ -84,7 +87,8 @@ internal sealed class ZipSource : ForeignSource
     {
         int host = r.Host;
         bool dosAttributes = host is 0 or 10 or 14 or 11;
-        uint mode = r.ExternalAttributes >> 16;
+        // The high half holds a Unix mode only when the archive was made on Unix or macOS.
+        uint mode = host is 3 or 19 ? r.ExternalAttributes >> 16 : 0;
         bool dir = r.Name.EndsWith('/') || (dosAttributes && (r.ExternalAttributes & 0x10) != 0 && r.UncompressedSize == 0 && r.CompressedSize == 0)
             || (mode & 0xF000) == 0x4000;
         var type = (mode & 0xF000) == 0xA000 || (dosAttributes && (r.ExternalAttributes & 0x400) != 0) ? EntryType.SymbolicLink
@@ -109,7 +113,7 @@ internal sealed class ZipSource : ForeignSource
             Size = type == EntryType.File ? r.UncompressedSize : null,
             PackedSize = type == EntryType.File ? r.CompressedSize : null,
             ModifiedUtc = r.ModifiedUtc,
-            Encrypted = r.Encrypted && type == EntryType.File,
+            Encrypted = r.Encrypted,
             Method = type == EntryType.File ? MethodName(r.RealMethod) : null,
             ReadOnly = type == EntryType.File && readOnly,
             Hidden = dosAttributes && (r.ExternalAttributes & 2) != 0,
@@ -122,7 +126,7 @@ internal sealed class ZipSource : ForeignSource
     {
         foreach (var e in Entries)
         {
-            op.Token.ThrowIfCancellationRequested();
+            op.Guard.Checkpoint();
             if (op.Selected(e) is not { } rel) continue;
             var r = _records[e.Index];
             if (e.HasData && r.Damaged is { } damaged && e.Unsafe is null && e.Unsupported is null)
@@ -152,7 +156,7 @@ internal sealed class ZipSource : ForeignSource
                     ?? throw new CorruptDataException("damaged data (wrong password or damaged file: the password verifier does not match)");
                 long cipher = r.CompressedSize - WinZipAes.Overhead(r.AesStrength);
                 if (cipher < 0) throw new CorruptDataException("damaged data (the entry is too short)");
-                s = aes = new WinZipAesStream(raw, keys.Key, keys.MacKey, cipher);
+                s = aes = new WinZipAesStream(raw, keys.Key, keys.MacKey, cipher, op.Token);
             }
             else
             {
@@ -161,7 +165,7 @@ internal sealed class ZipSource : ForeignSource
                 s = zc;
             }
         }
-        s = Decoder(r, s, e.Path, r.Encrypted ? null : raw);
+        s = Decoder(r, s, e.Path, r.Encrypted ? null : raw, op.Token);
         uint? crc = r.IsAes && r.AesVersion == 2 ? null : r.Crc; // AE-2 stores no CRC: its authentication code stands for it
         s = new VerifyingStream(new CountingStream(s, op.Guard), r.UncompressedSize, crc, "the file");
         if (aes is not null) s = WinZipAesStream.CheckAtEnd(s, aes.Finish);
@@ -172,14 +176,14 @@ internal sealed class ZipSource : ForeignSource
     /// <summary>The decoder for the entry's method, after the memory pre-checks (decoders allocate what they declare).</summary>
     /// <param name="plain">The entry's bytes in the file when they are not encrypted: seekable, so Zstandard frames can
     /// be walked (and their windows checked) and xz read from its index before decoding. Null inside encryption.</param>
-    private Stream Decoder(ZipRecord r, Stream s, string name, FileSlice? plain)
+    private Stream Decoder(ZipRecord r, Stream s, string name, FileSlice? plain, CancellationToken ct)
     {
         var limits = Options.Limits;
         switch (r.RealMethod)
         {
             case 93 when plain is not null:
             {
-                var layout = ZstdFrames.Walk(plain, limits, name);
+                var layout = ZstdFrames.Walk(plain, limits, name, ct);
                 plain.Position = 0;
                 return ZstdFrames.Open(new EndGuardStream(plain), layout, limits);
             }
@@ -218,7 +222,8 @@ internal sealed class ZipSource : ForeignSource
                 int v = BinaryPrimitives.ReadUInt16LittleEndian(p);
                 int order = (v & 0x0F) + 1, restore = v >> 12;
                 long memory = (long)(((v >> 4) & 0xFF) + 1) << 20;
-                if (order < 2 || restore > 1) throw new CorruptDataException("damaged data (PPMd properties)");
+                if (order < 2 || restore > 2) throw new CorruptDataException("damaged data (PPMd properties)");
+                if (restore == 2) throw new NotSupportedException($"{DisplayText.Escape(name)} uses PPMd with the model frozen when full, which Osmium cannot read.");
                 LimitGuard.CheckMemory(name, memory + (1 << 20), limits);
                 try { return new PpmdStream(new PpmdProperties(p), s, false); }
                 catch (OutOfMemoryException) { throw LimitGuard.MemoryRefusal(name, memory); }
@@ -304,7 +309,7 @@ internal sealed class ZipSource : ForeignSource
             matched = true;
             try
             {
-                using var check = new VerifyingStream(new CountingStream(Decoder(r, zc, entry.Path, plain: null), op.Guard), r.UncompressedSize, r.Crc, "the file");
+                using var check = new VerifyingStream(new CountingStream(Decoder(r, zc, entry.Path, plain: null, op.Token), op.Guard), r.UncompressedSize, r.Crc, "the file");
                 var sink = new DiscardSink();
                 int n;
                 while ((n = check.Read(buf, 0, buf.Length)) > 0)
@@ -344,8 +349,7 @@ internal sealed class ZipSource : ForeignSource
         {
             string comment = ZipDirectory.Oem(_comment, OemCodePageOverride ?? ZipDirectory.SystemOemCodePage());
             if (_comment.AsSpan().IndexOfAnyExceptInRange((byte)0, (byte)0x7F) >= 0 && TryUtf8(_comment) is { } utf8) comment = utf8;
-            if (comment.Length > 500) comment = comment[..500] + "…";
-            d.Add(new("Comment", DisplayText.Escape(comment)));
+            d.Add(new("Comment", comment));
         }
         return d;
     }
@@ -356,5 +360,10 @@ internal sealed class ZipSource : ForeignSource
         catch (DecoderFallbackException) { return null; }
     }
 
-    public override void Dispose() => _handle.Dispose();
+    /// <summary>Closes the archive and wipes the ZipCrypto password bytes it kept.</summary>
+    public override void Dispose()
+    {
+        if (_zipCryptoPassword is { } password) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password);
+        _handle.Dispose();
+    }
 }
