@@ -33,19 +33,21 @@ internal sealed class ClusterSetup : IAsyncDisposable
             return null;
         }
         using var key = ClusterKey.Parse(keyText);
+        bool quiet = a.Has("quiet") || a.Has("q");
+        Action<string> say = quiet ? _ => { } : Console.WriteLine;
         var endpoints = new List<string>();
         foreach (var part in spec.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
             if (part.Equals("auto", StringComparison.OrdinalIgnoreCase))
             {
                 var found = await Discovery.ProbeAsync(key, TimeSpan.FromSeconds(1.5), ct);
-                Console.WriteLine($"discovery: {found.Count} worker(s) found" + (found.Count > 0 ? ": " + string.Join(", ", found.Select(f => $"{f.Name}@{f.Endpoint}")) : ""));
+                say($"discovery: {found.Count} worker(s) found" + (found.Count > 0 ? ": " + string.Join(", ", found.Select(f => $"{f.Name}@{f.Endpoint}")) : ""));
                 endpoints.AddRange(found.Select(f => f.Endpoint));
             }
             else endpoints.Add(part);
         }
-        var cluster = await Cluster.ConnectAsync(endpoints, key, po.Threads, s => Console.WriteLine("cluster: " + s), ct);
-        if (cluster.Nodes.Count == 0) { Console.WriteLine("cluster: no usable workers; running locally"); return null; }
+        var cluster = await Cluster.ConnectAsync(endpoints, key, po.Threads, s => say("cluster: " + s), ct);
+        if (cluster.Nodes.Count == 0) { say("cluster: no usable workers; running locally"); return null; }
         return new ClusterSetup(cluster, po.MemoryBudget, a.Has("ship-symmetric"));
     }
 

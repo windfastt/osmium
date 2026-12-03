@@ -23,7 +23,7 @@ internal static partial class Cli
     private static IArchiveSource OpenForeign(Args a, string path, CancellationToken ct) =>
         ArchiveSources.Open(path, new ArchiveOpenOptions
         {
-            Password = () => Password(a) ?? PromptPassword(),
+            Password = () => Password(a, reading: true) ?? PromptPassword(),
             Limits = ImportLimits.Default with { AllowLargeExpansion = a.Has("force") },
         }, ct);
 
@@ -79,14 +79,16 @@ internal static partial class Cli
 
     private static Func<ArchiveItem, bool>? Include(Args a)
     {
-        if (a.Get("include") is not { } inc) return null;
-        var rx = inc.Split(',').Select(Glob.ToRegex).ToList();
+        if (IncludePatterns(a) is not { } rx) return null;
         return i => rx.Any(x => x.IsMatch(i.Path));
     }
 
-    private static string ProgressText(string verb, ExtractProgress p) =>
+    /// <summary>The progress line. A selection whose files are all empty has a known total of 0 bytes: it shows its
+    /// file count, not "… read" as for an archive whose sizes are unknown.</summary>
+    internal static string ProgressText(string verb, ExtractProgress p) =>
         p.Current == "Checking the password" ? "Checking the password…"
         : p.BytesTotal > 0 ? $"{verb} {Fmt.Pct(p.BytesDone, p.BytesTotal)}  {p.FilesDone}/{p.FilesTotal} files"
+        : p.FilesTotal > 0 ? $"{verb}  {p.FilesDone}/{p.FilesTotal} files"
         : $"{verb}… {Fmt.Bytes(p.BytesDone)} read";
 
     private static int TestForeign(Args a, string path, CancellationToken ct)
