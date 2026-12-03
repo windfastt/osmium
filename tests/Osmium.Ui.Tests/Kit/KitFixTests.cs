@@ -18,6 +18,22 @@ namespace Osmium.Ui.Tests.Kit;
 [Collection(nameof(Shell.ShellTests))]
 public class KitFixTests
 {
+    [Fact]
+    public void TheWindowKeepsTheNewestLogEntriesUpToItsBound()
+    {
+        static LogEntry E(int n) => new(new DateTime(2026, 1, 1).AddSeconds(n), "info", "line " + n);
+        var list = new List<LogEntry>();
+        HostLink.AppendLog(list, Enumerable.Range(0, HostLink.LogKept - 10).Select(E).ToList());
+        Assert.Equal(HostLink.LogKept - 10, list.Count);
+        HostLink.AppendLog(list, Enumerable.Range(HostLink.LogKept - 10, 25).Select(E).ToList());
+        Assert.Equal(HostLink.LogKept, list.Count);
+        Assert.Equal("line 15", list[0].Message);
+        Assert.Equal($"line {HostLink.LogKept + 14}", list[^1].Message);
+        HostLink.AppendLog(list, Enumerable.Range(0, HostLink.LogKept + 3).Select(E).ToList());
+        Assert.Equal(HostLink.LogKept, list.Count);
+        Assert.Equal("line 3", list[0].Message);
+    }
+
     private static Window Host(Control c, double w = 600, double h = 400, string theme = "light") => Render.Host(c, w, h, Render.Variant(theme));
 
     [Fact]

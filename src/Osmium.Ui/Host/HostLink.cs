@@ -33,6 +33,23 @@ public sealed class HostLink
     internal ClusterState ClusterValue { get; set; } = ClusterState.Off;
     internal List<LogEntry> LogList { get; } = [];
 
+    /// <summary>The most log entries the window keeps; older ones are dropped as new ones arrive.</summary>
+    internal const int LogKept = 5000;
+
+    /// <summary>Adds <paramref name="entries"/> to <paramref name="list"/> and drops the oldest past <see cref="LogKept"/>.</summary>
+    internal static void AppendLog(List<LogEntry> list, IReadOnlyList<LogEntry> entries)
+    {
+        if (entries.Count >= LogKept)
+        {
+            list.Clear();
+            list.AddRange(entries.Skip(entries.Count - LogKept));
+            return;
+        }
+        int over = list.Count + entries.Count - LogKept;
+        if (over > 0) list.RemoveRange(0, over);
+        list.AddRange(entries);
+    }
+
     private HostLink(ILinkTransport? transport)
     {
         _transport = transport;
@@ -358,9 +375,9 @@ public sealed class HostLink
             case WatchFoldersPage p: if (p.Page == 0) WatchList.Clear(); WatchList.AddRange(p.Folders); ((WatchView)WatchFolders).Raise(); break;
             case ClusterStateMessage c: ClusterValue = c.State; ((ClusterView)Cluster).Raise(); break;
             case StatusLine s: Status = s.Segments; break;
-            case LogPage p: if (p.Page == 0) LogList.Clear(); LogList.AddRange(p.Entries); ((LogView)Log).Raise(); break;
+            case LogPage p: if (p.Page == 0) LogList.Clear(); AppendLog(LogList, p.Entries); ((LogView)Log).Raise(); break;
             case RulesChanged: ((RulesView)Rules).Raise(); break;
-            case LogAppended a: LogList.AddRange(a.Entries); ((LogView)Log).Raise(); break;
+            case LogAppended a: AppendLog(LogList, a.Entries); ((LogView)Log).Raise(); break;
             default: Requests.Enqueue(m); break;
         }
     }
