@@ -132,6 +132,7 @@ namespace Osmium.Cli
                     ? PasswordNeedsAValue
                     : $"--{missing} needs a value: --{missing} <value>, or --{missing}=<value> for a value that starts with --.");
             a.Declared = known;
+            if (EncodersFrom(a) is { } refusedEncoders) return Fail(refusedEncoders);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); Console.Error.WriteLine("\nCancelling…"); };
             try
@@ -184,6 +185,25 @@ namespace Osmium.Cli
 
         private static int Fail(string msg) { Console.Error.WriteLine("error: " + msg); return 1; }
 
+        /// <summary>
+        /// --encoders auto|native|managed, for the commands that compress: chooses the encoders before anything uses
+        /// them (auto: the native ones when they load; native: required; managed: the built-in ones, and the native
+        /// library is never loaded). Returns a refusal, or null.
+        /// </summary>
+        internal static string? EncodersFrom(Args a)
+        {
+            if (a.Declared?.Contains("encoders") != true || a.Get("encoders") is not { } value) return null;
+            if (!Osmium.Core.Codecs.Native.NativeEncoders.TryParse(value, out var mode))
+                return $"--encoders must be auto, native or managed (got {Osmium.Core.Text.DisplayText.Escape(value)}).";
+            ConfigureEncoders(mode,
+                mode == Osmium.Core.Codecs.Native.EncoderMode.Managed ? "the built-in encoders were chosen with --encoders managed" : null);
+            return null;
+        }
+
+        /// <summary>What --encoders calls (tests replace it: the choice holds for the whole process).</summary>
+        internal static Action<Osmium.Core.Codecs.Native.EncoderMode, string?> ConfigureEncoders { get; set; } =
+            Osmium.Core.Codecs.Native.NativeEncoders.Configure;
+
         /// <summary>The memory refusal, with the --mem that lifts it when one can: not when the system lacks the free
         /// memory, nor when the PC has less memory than it needs.</summary>
         internal static string MemoryLimitMessage(Osmium.Core.Crypto.KdfMemoryLimitException e)
@@ -208,7 +228,7 @@ namespace Osmium.Cli
         {
             [["a", "add", "compress"]] = Options([.. PasswordOptions, .. PlanOptionNames, "profile", "exclude", "encrypt", "protection", "kdf-iterations",
                 "hide-sizes", "workers", "cluster-key", "allow-remote-encrypted", "ship-symmetric", "no-verify", "overwrite", "explain", "no-plan-log",
-                "quiet", "q", "spare-copies"]),
+                "quiet", "q", "spare-copies", "encoders"]),
             [["x", "extract"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "overwrite", "skip", "rename", "include", "force", "quiet", "q"]),
             [["l", "list"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "force", "v", "verbose"]),
             [["t", "test"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "include", "force", "quiet", "q"]),
@@ -216,12 +236,12 @@ namespace Osmium.Cli
             [["i", "info"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "force"]),
             [["explain"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions]),
             [["analyze"]] = Options(),
-            [["lab", "bench"]] = Options("profile", "sample", "candidates"),
-            [["tune"]] = Options([.. PlanOptionNames, "profile", "export-rule"]),
+            [["lab", "bench"]] = Options("profile", "sample", "candidates", "encoders"),
+            [["tune"]] = Options([.. PlanOptionNames, "profile", "export-rule", "encoders"]),
             [["methods"]] = Options(),
             [["profiles"]] = Options(),
             [["rules"]] = Options(),
-            [["worker"]] = Options("key", "port", "bind", "slots", "mem", "name", "no-discovery"),
+            [["worker"]] = Options("key", "port", "bind", "slots", "mem", "name", "no-discovery", "encoders"),
             [["keygen"]] = Options(),
             [["version", "--version"]] = Options(),
             [["license", "licence", "--license"]] = Options(),
@@ -261,6 +281,8 @@ namespace Osmium.Cli
                   --no-verify   --overwrite   --explain   --no-plan-log
                   --spare-copies auto|always|never   a spare copy of the file list and header at the end (default auto:
                                  for archives of 1 MiB and more whose file list is small next to their data)
+                  --encoders auto|native|managed   LZMA and Zstandard encoders: native when they load (auto, the default),
+                                 required (native), or Osmium's built-in ones (managed); also for lab, tune and worker
               a <archive.zip> <files/dirs…>   Write a ZIP file (not encrypted)   --exclude "…"   --no-verify   --overwrite
               x <archive> [dest]     Extract   (--overwrite | --skip | --rename, --include glob, --force)
               l <archive> [-v]       List contents        t <archive>    Test (full decode + checksums)
@@ -297,6 +319,7 @@ namespace Osmium.Cli
         private static int Version()
         {
             Console.WriteLine("osmium " + (typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "?"));
+            Console.WriteLine("Encoders: " + Osmium.Core.Codecs.Native.NativeEncoders.Describe());
             Console.WriteLine("MIT License, provided as is without warranty. Run 'osmium license' for the license and third-party notices.");
             return 0;
         }
