@@ -1,0 +1,19 @@
+<Application xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Osmium.Ui.App"
+             RequestedThemeVariant="Default">
+  <!-- Fluent gives every control a working template, keyboard handling and automation peers; Theme/Osmium.axaml
+       restyles them with the product page's tokens. -->
+  <Application.Resources>
+    <ResourceDictionary>
+      <ResourceDictionary.MergedDictionaries>
+        <ResourceInclude Source="avares://Osmium.Window/Theme/Metrics.axaml" />
+        <ResourceInclude Source="avares://Osmium.Window/Theme/Icons.axaml" />
+      </ResourceDictionary.MergedDictionaries>
+    </ResourceDictionary>
+  </Application.Resources>
+  <Application.Styles>
+    <FluentTheme />
+    <StyleInclude Source="avares://Osmium.Window/Theme/Osmium.axaml" />
+  </Application.Styles>
+</Application>

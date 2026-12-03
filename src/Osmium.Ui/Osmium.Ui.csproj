@@ -1,0 +1,41 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- The window process, Osmium.Window.exe: the main window, its pages and the dialogs, started on demand by the tray
+       process (Osmium.App.exe, src/Osmium.Tray). Avalonia on the Win32 platform with Skia drawing and HarfBuzz shaping;
+       published as native code. -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>Osmium.Window</AssemblyName>
+    <RootNamespace>Osmium.Ui</RootNamespace>
+    <Product>Osmium</Product>
+    <AssemblyTitle>Osmium window</AssemblyTitle>
+    <ApplicationIcon>..\..\assets\osmium.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <PublishAot>true</PublishAot>
+    <JsonSerializerIsReflectionEnabledByDefault>false</JsonSerializerIsReflectionEnabledByDefault>
+    <RuntimeIdentifiers>win-x64;win-arm64;linux-x64</RuntimeIdentifiers>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
+    <AvaloniaVersion>12.2.0</AvaloniaVersion>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Osmium.Core\Osmium.Core.csproj" />
+    <ProjectReference Include="..\Osmium.Desktop\Osmium.Desktop.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="[$(AvaloniaVersion)]" />
+    <PackageReference Include="Avalonia.Win32" Version="[$(AvaloniaVersion)]" />
+    <PackageReference Include="Avalonia.Skia" Version="[$(AvaloniaVersion)]" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="[$(AvaloniaVersion)]" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="[$(AvaloniaVersion)]" />
+    <!-- Avalonia pulls in a build-time usage reporter; none of its assets are used, so a plain clone sends nothing. -->
+    <PackageReference Include="Avalonia.BuildServices" Version="[12.0.0]" ExcludeAssets="all" PrivateAssets="all" />
+  </ItemGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="..\..\assets\osmium.ico" Link="Assets\osmium.ico" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Osmium.Ui.Tests" />
+  </ItemGroup>
+</Project>

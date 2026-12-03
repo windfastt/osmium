@@ -1,0 +1,294 @@
+using System.Collections.Concurrent;
+using Avalonia.Controls;
+using Avalonia.Threading;
+using Osmium.Desktop.Jobs;
+using Osmium.Desktop.Link;
+using Osmium.Desktop.Settings;
+using Osmium.Ui.Host.Requests;
+using Osmium.Ui.Shell;
+
+namespace Osmium.Ui.Host;
+
+/// <summary>
+/// The window process's half of the host: what pages and the self-test call instead of a job manager. It holds the
+/// state the tray process sends (jobs, history, settings without the cluster key, staging records, watch folders, the
+/// cluster's state, the status line and the log) and sends every request over the link; the window never reads those
+/// files itself. The tray's own requests (questions, password prompts, pickers, pages) reach <see cref="Requests"/>.
+/// Members are called on the UI thread; events are raised there.
+/// </summary>
+public sealed class HostLink
+{
+    private readonly ILinkTransport? _transport;
+    private readonly ConcurrentDictionary<long, TaskCompletionSource<LinkMessage>> _pending = new();
+    private long _nextId;
+    private MainWindow? _main;
+
+    internal List<JobSnapshot> JobList { get; } = [];
+    internal List<JobSnapshot> HistoryList { get; } = [];
+    internal OsmiumSettings SettingsValue { get; set; } = new();
+    internal bool KeySet { get; set; }
+    internal List<StagingItem> StagingList { get; } = [];
+    internal List<WatchFolderState> WatchList { get; } = [];
+    internal ClusterState ClusterValue { get; set; } = ClusterState.Off;
+    internal List<LogEntry> LogList { get; } = [];
+
+    private HostLink(ILinkTransport? transport)
+    {
+        _transport = transport;
+        Jobs = new JobsView(this);
+        Settings = new SettingsView(this);
+        Rules = new RulesView(this);
+        Cluster = new ClusterView(this);
+        Staging = new StagingView(this);
+        WatchFolders = new WatchView(this);
+        Log = new LogView(this);
+        Requests = new WindowRequests(this);
+    }
+
+    /// <summary>A host with no tray process behind it (<see cref="Connected"/> false): empty state, and every request
+    /// throws <see cref="HostUnavailableException"/>. Used by <c>--smoke-alone</c>, headless tests and while
+    /// disconnected.</summary>
+    public static HostLink Offline() => new(null);
+
+    /// <summary>A host on a connected, checked link: starts reading the tray's messages.</summary>
+    public static HostLink Connect(ILinkTransport transport)
+    {
+        var host = new HostLink(transport) { Connected = true };
+        _ = host.ReadLoopAsync();
+        return host;
+    }
+
+    public IJobsView Jobs { get; }
+    public ISettingsView Settings { get; }
+    public IRulesView Rules { get; }
+    public IClusterView Cluster { get; }
+    public IStagingView Staging { get; }
+    public IWatchFoldersView WatchFolders { get; }
+    public ILogView Log { get; }
+
+    /// <summary>The tray's requests to this window process, handled one at a time in order.</summary>
+    internal WindowRequests Requests { get; }
+
+    /// <summary>The status line's segments as the tray sent them.</summary>
+    public IReadOnlyList<string> Status { get; private set; } = ["Idle"];
+
+    /// <summary>Whether the tray process is connected. While false, pages disable what needs it and say why.</summary>
+    public bool Connected { get; private set; }
+
+    /// <summary>Raised on the UI thread when <see cref="Connected"/> changes.</summary>
+    public event Action? ConnectionChanged;
+
+    /// <summary>The main window if one is open (null otherwise).</summary>
+    public MainWindow? Main => _main is { IsVisible: true } ? _main : null;
+
+    /// <summary>The main window, created (not shown) when none is open.</summary>
+    public MainWindow EnsureMain() => _main is { IsVisible: true } ? _main : _main = new MainWindow(this);
+
+    /// <summary>Shows the main window on <paramref name="page"/> and brings it to the front.</summary>
+    public void ShowMain(string page)
+    {
+        var main = EnsureMain();
+        main.Navigate(page);
+        main.Show();
+        main.Activate();
+    }
+
+    /// <summary>The application icon (the same file as the executables').</summary>
+    public WindowIcon AppIcon { get; } = LoadIcon();
+
+    private static WindowIcon LoadIcon()
+    {
+        using var s = Avalonia.Platform.AssetLoader.Open(new Uri("avares://Osmium.Window/Assets/osmium.ico"));
+        return new WindowIcon(s);
+    }
+
+    /// <summary>
+    /// The password for <paramref name="archive"/>: the tray's session cache first, otherwise the password dialog in
+    /// this process; handed to the cache when "Remember passwords until Osmium exits" is on. Null when cancelled.
+    /// </summary>
+    public async Task<string?> AskPassword(string archive)
+    {
+        if (Connected && await RequestAsync(new CachedPasswordRequest(archive)) is CachedPasswordReply { Password: { } cached })
+            return cached;
+        string? password = await Passwords.PasswordDialog.AskAsync($"Password for {Path.GetFileName(archive)}", confirm: false);
+        if (password is not null && Connected && SettingsValue.Security.RememberForSession)
+            await SendAsync(new RememberPassword(archive, password));
+        return password;
+    }
+
+    /// <summary>Forgets the session password of <paramref name="archive"/> (it was wrong).</summary>
+    public void ForgetPassword(string archive) => _ = SendIfConnectedAsync(new ForgetPassword(archive));
+
+    /// <summary>Asks the tray process to show a balloon; the click opens what <paramref name="tag"/> names.</summary>
+    public void Notify(NotifyKind kind, string title, string body, string? tag) => _ = SendIfConnectedAsync(new NotifyRequest(kind, title, body, tag));
+
+    /// <summary>The engine fingerprint (computed by the tray process when first asked).</summary>
+    public async Task<string> EngineFingerprintAsync() =>
+        Connected && await RequestAsync(new FingerprintRequest()) is TextReply r ? r.Text : Desktop.AboutInfo.EngineFingerprint();
+
+    /// <summary>Asks the tray process to exit Osmium; with <paramref name="confirm"/> it asks first, naming the pages
+    /// with unsaved changes.</summary>
+    public void ExitApp(bool confirm) => _ = SendIfConnectedAsync(new ExitAppRequest(confirm));
+
+    // ------------------------------------------------------------------ the link
+
+    internal async Task<LinkMessage> RequestAsync(LinkMessage message)
+    {
+        if (!Connected || _transport is null) throw new HostUnavailableException();
+        long id = Interlocked.Increment(ref _nextId);
+        var tcs = new TaskCompletionSource<LinkMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
+        _pending[id] = tcs;
+        await _transport.SendAsync(message with { Id = id });
+        return await tcs.Task;
+    }
+
+    internal async Task SendAsync(LinkMessage message)
+    {
+        if (!Connected || _transport is null) throw new HostUnavailableException();
+        await _transport.SendAsync(message with { Id = Interlocked.Increment(ref _nextId) });
+    }
+
+    private async Task SendIfConnectedAsync(LinkMessage message)
+    {
+        if (Connected) await SendAsync(message);
+    }
+
+    /// <summary>Answers a request of the tray's.</summary>
+    internal Task ReplyAsync(LinkMessage request, LinkMessage reply) =>
+        _transport is null ? Task.CompletedTask : _transport.SendAsync(reply with { Id = Interlocked.Increment(ref _nextId), ReplyTo = request.Id });
+
+    private async Task ReadLoopAsync()
+    {
+        try
+        {
+            while (_transport is not null && await _transport.ReceiveAsync() is { } m)
+            {
+                if (m.ReplyTo is { } to && _pending.TryRemove(to, out var tcs)) { tcs.TrySetResult(m); continue; }
+                Dispatcher.UIThread.Post(() => Apply(m));
+            }
+        }
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidDataException)
+        {
+            AppLog.Warn("The link to the tray process closed: " + e.Message);
+        }
+        Dispatcher.UIThread.Post(() =>
+        {
+            Connected = false;
+            foreach (var p in _pending.Values) p.TrySetException(new HostUnavailableException());
+            ConnectionChanged?.Invoke();
+        });
+    }
+
+    private void Apply(LinkMessage m)
+    {
+        switch (m)
+        {
+            case JobsPage p: if (p.Page == 0) JobList.Clear(); JobList.AddRange(p.Jobs); RaiseJobs(); break;
+            case HistoryPage p: if (p.Page == 0) HistoryList.Clear(); HistoryList.AddRange(p.Jobs); RaiseJobs(); break;
+            case JobChanged c:
+                int i = JobList.FindIndex(j => j.Id == c.Job.Id);
+                if (i >= 0) JobList[i] = c.Job; else JobList.Add(c.Job);
+                RaiseJobs();
+                break;
+            case JobProgress g:
+                int k = JobList.FindIndex(j => j.Id == g.Job);
+                if (k >= 0)
+                    JobList[k] = JobList[k] with { Phase = g.Phase, Fraction = g.Fraction, BytesIn = g.BytesIn, BytesOut = g.BytesOut,
+                        BytesTotal = g.BytesTotal, Elapsed = g.Elapsed, Eta = g.Eta, Detail = g.Detail };
+                RaiseJobs();
+                break;
+            case SettingsState s: SettingsValue = s.Settings; KeySet = s.ClusterKeySet; ((SettingsView)Settings).Raise(); break;
+            case StagingPage p: if (p.Page == 0) StagingList.Clear(); StagingList.AddRange(p.Items); ((StagingView)Staging).Raise(); break;
+            case WatchFoldersPage p: if (p.Page == 0) WatchList.Clear(); WatchList.AddRange(p.Folders); ((WatchView)WatchFolders).Raise(); break;
+            case ClusterStateMessage c: ClusterValue = c.State; ((ClusterView)Cluster).Raise(); break;
+            case StatusLine s: Status = s.Segments; break;
+            case LogPage p: if (p.Page == 0) LogList.Clear(); LogList.AddRange(p.Entries); ((LogView)Log).Raise(); break;
+            case LogAppended a: LogList.AddRange(a.Entries); ((LogView)Log).Raise(); break;
+            default: Requests.Enqueue(m); break;
+        }
+    }
+
+    private void RaiseJobs() => ((JobsView)Jobs).Raise();
+
+    // ------------------------------------------------------------------ the views
+
+    private sealed class JobsView(HostLink h) : IJobsView
+    {
+        public IReadOnlyList<JobSnapshot> Snapshots => h.JobList;
+        public IReadOnlyList<JobSnapshot> History => h.HistoryList;
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
+        public async Task<Guid> EnqueueAsync(JobRequest request) =>
+            await h.RequestAsync(new EnqueueJob(request)) is EnqueueReply r ? r.Job : throw new HostUnavailableException();
+        public void Pause(Guid id) => Control(JobAction.Pause, id);
+        public void Resume(Guid id) => Control(JobAction.Resume, id);
+        public void Cancel(Guid id) => Control(JobAction.Cancel, id);
+        public void PauseAll() => Control(JobAction.PauseAll, null);
+        public void ResumeAll() => Control(JobAction.ResumeAll, null);
+        public void ClearFinished() => Control(JobAction.ClearFinished, null);
+        private void Control(JobAction action, Guid? id) => _ = h.SendIfConnectedAsync(new ControlJob(action, id));
+
+        public async Task<IReadOnlyList<string>> LogAsync(Guid id)
+        {
+            var lines = new List<string>();
+            for (int page = 0; ; page++)
+            {
+                if (await h.RequestAsync(new JobLogRequest(id, page)) is not JobLogReply r) break;
+                lines.AddRange(r.Lines);
+                if (r.Last) break;
+            }
+            return lines;
+        }
+    }
+
+    private sealed class SettingsView(HostLink h) : ISettingsView
+    {
+        public OsmiumSettings Current => h.SettingsValue.Clone();
+        public bool ClusterKeySet => h.KeySet;
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
+        public async Task<ApplySettingsReply> ApplyAsync(SettingsChange change) =>
+            await h.RequestAsync(new ApplySettings(change)) as ApplySettingsReply ?? new ApplySettingsReply(false, ["Osmium did not answer."]);
+        public async Task<string?> RepairExplorerAsync() =>
+            await h.RequestAsync(new RepairExplorer()) is Failed f ? f.Reason : null;
+    }
+
+    private sealed class RulesView(HostLink h) : IRulesView
+    {
+        public async Task<string> LoadAsync() => await h.RequestAsync(new LoadRules()) is RulesText t ? t.Json : new Core.Planning.RuleSet().ToJson();
+        public async Task<string?> SaveAsync(string json) => await h.RequestAsync(new SaveRules(json)) is Failed f ? f.Reason : null;
+    }
+
+    private sealed class ClusterView(HostLink h) : IClusterView
+    {
+        public ClusterState State => h.ClusterValue;
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
+        public async Task SaveKeyAsync(string key) => await h.RequestAsync(new SaveClusterKey(key));
+        public async Task<string> RevealKeyAsync() => await h.RequestAsync(new RevealClusterKey()) is ClusterKeyReply r ? r.Key : "";
+        public async Task<IReadOnlyList<string>> FindWorkersAsync() => await h.RequestAsync(new FindWorkers()) is NamesReply r ? r.Names : [];
+    }
+
+    private sealed class StagingView(HostLink h) : IStagingView
+    {
+        public IReadOnlyList<StagingItem> Pending => h.StagingList;
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
+        public async Task FinishAsync(string id) => await h.RequestAsync(new StagingDecision(id, true));
+        public async Task LeaveAsync(string id) => await h.RequestAsync(new StagingDecision(id, false));
+    }
+
+    private sealed class WatchView(HostLink h) : IWatchFoldersView
+    {
+        public WatchFolderState? StateOf(string folder) => h.WatchList.FirstOrDefault(w => string.Equals(w.Folder, folder, StringComparison.OrdinalIgnoreCase));
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
+    }
+
+    private sealed class LogView(HostLink h) : ILogView
+    {
+        public IReadOnlyList<LogEntry> Entries => h.LogList;
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
+    }
+}

@@ -1,0 +1,10 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             xmlns:k="using:Osmium.Ui.Controls"
+             x:Class="Osmium.Ui.Pages.LabPage">
+  <DockPanel Margin="{StaticResource PagePadding}">
+    <k:PageHeader DockPanel.Dock="Top" Title="Lab"
+                  Lede="Benchmark: compress and decompress a sample with each candidate, verify the round trip, and compare size against speed." />
+    <Panel />
+  </DockPanel>
+</UserControl>

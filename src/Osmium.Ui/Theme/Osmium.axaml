@@ -1,0 +1,76 @@
+<Styles xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <!-- Osmium's look over the Fluent base: the product page's tokens, type roles and spacing. Style classes are the
+       kit's public names: on Button "primary" (the default is the ghost button); on TextBlock "spec", "title", "lede",
+       "heading", "body", "strong", "caption", "prose", "user" (names, paths and other user data) and "mono". -->
+
+  <Style Selector="Window">
+    <Setter Property="Background" Value="{DynamicResource Page}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeBody}" />
+  </Style>
+
+  <!-- Buttons: ghost by default, "primary" for the page's main action. -->
+  <Style Selector="Button">
+    <Setter Property="MinHeight" Value="{StaticResource ControlHeight}" />
+    <Setter Property="CornerRadius" Value="{StaticResource ControlRadius}" />
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+    <Setter Property="BorderThickness" Value="1" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
+  <Style Selector="Button.primary">
+    <Setter Property="Background" Value="{DynamicResource Accent}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Accent}" />
+    <Setter Property="Foreground" Value="{DynamicResource AccentText}" />
+  </Style>
+
+  <!-- Text roles. -->
+  <Style Selector="TextBlock.spec">
+    <Setter Property="FontFamily" Value="{StaticResource FontSpec}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeSpec}" />
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+  <Style Selector="TextBlock.title">
+    <Setter Property="FontFamily" Value="{StaticResource FontTitle}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeTitle}" />
+    <Setter Property="LineHeight" Value="{StaticResource LineTitle}" />
+    <Setter Property="FontWeight" Value="Bold" />
+  </Style>
+  <Style Selector="TextBlock.lede">
+    <Setter Property="FontFamily" Value="{StaticResource FontLede}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeLede}" />
+    <Setter Property="LineHeight" Value="{StaticResource LineLede}" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxWidth" Value="{StaticResource LedeMaxWidth}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+  </Style>
+  <Style Selector="TextBlock.heading">
+    <Setter Property="FontFamily" Value="{StaticResource FontCardHeading}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeCardHeading}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.strong">
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="TextBlock.caption">
+    <Setter Property="FontFamily" Value="{StaticResource FontCaption}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeCaption}" />
+    <Setter Property="Foreground" Value="{DynamicResource Muted}" />
+  </Style>
+  <Style Selector="TextBlock.prose">
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="MaxWidth" Value="{StaticResource ProseMaxWidth}" />
+    <Setter Property="HorizontalAlignment" Value="Left" />
+  </Style>
+  <Style Selector="TextBlock.user">
+    <Setter Property="FontFamily" Value="{StaticResource FontUserText}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeUserText}" />
+  </Style>
+  <Style Selector="TextBlock.mono">
+    <Setter Property="FontFamily" Value="{StaticResource FontMono}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeMono}" />
+  </Style>
+</Styles>
