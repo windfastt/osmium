@@ -99,7 +99,7 @@ internal static partial class SelfTest
         else
             ctx.Step("Save picker with no main window, cancelled", () =>
             {
-                main.Close();
+                main.CloseDiscarding(); // the pages' edits from earlier steps are not kept
                 ctx.Pump();
                 var before = Ui.Unattended;
                 Ui.Unattended = null;
@@ -153,7 +153,7 @@ internal static partial class SelfTest
         ctx.Step("Reopen inside the linger time", () =>
         {
             int before = FirstFrames().Count;
-            ctx.Main.Close();
+            ctx.Main.CloseDiscarding();
             ctx.Pump();
             ctx.Host.ShowMain(PageNames.Compress);
             ctx.WaitFor(() => FirstFrames().Count > before, TimeSpan.FromSeconds(10));
@@ -191,7 +191,7 @@ internal static partial class SelfTest
 
     private static void Cycle(SelfTestContext ctx)
     {
-        ctx.Main.Close();
+        ctx.Main.CloseDiscarding();
         ctx.Pump();
         ctx.HostMain();
         ctx.Pump();
