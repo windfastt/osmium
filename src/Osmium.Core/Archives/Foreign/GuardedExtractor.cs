@@ -47,7 +47,7 @@ internal sealed class GuardedExtractor : IEntrySink
     private readonly List<ExtractedFile> _out = [];
     private string? _currentPart, _lastIdentity;
     private long _sinceFreeCheck;
-    private int _ok, _failed, _existing, _unsafe, _links, _unsupported, _renamed, _unverified;
+    private int _ok, _failed, _existing, _unsafe, _links, _unsupported, _renamed, _unverified, _foldersFailed;
 
     /// <param name="reservedTargets">Relative paths (as the archive names them, after the prefix) of every selected
     /// file and folder, when the listing is complete: their own names, which a free name never takes.</param>
@@ -256,7 +256,8 @@ internal sealed class GuardedExtractor : IEntrySink
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not (ExpansionLimitException or FreeSpaceException or EntryLimitException))
         {
             // A folder that could not be made, a file that could not be opened… (data errors are handled in Write).
-            _failed += e.HasData ? 1 : 0;
+            if (e.HasData) _failed++;
+            else if (e.Type == EntryType.Directory) _foldersFailed++;
             _errors.Add($"{Esc(e.Path)}: {Esc(ex.Message)}");
         }
     }
@@ -433,6 +434,7 @@ internal sealed class GuardedExtractor : IEntrySink
             SkippedUnsupported = _unsupported,
             Renamed = _renamed,
             Unverified = _unverified,
+            FoldersFailed = _foldersFailed,
             Errors = [.. _errors],
             Warnings = [.. _warnings],
             Written = [.. _out],

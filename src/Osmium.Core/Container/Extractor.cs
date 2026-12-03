@@ -91,6 +91,9 @@ public sealed record ExtractOptions
     /// count as written by this run, so a target equal to one of them gets a free name in every overwrite mode and is
     /// never replaced or skipped as existing.</summary>
     internal IReadOnlyCollection<string>? WrittenEarlier { get; init; }
+    /// <summary>Called with the bytes of each piece of a file written (from several threads at once); an exception from
+    /// it (a free-space check) stops the extraction.</summary>
+    internal Action<long>? OnWritten { get; init; }
     /// <summary>Called with a block's frame number and the memory reserved for decoding it (tests).</summary>
     internal Action<int, long>? OnReserve { get; init; }
 }
@@ -100,8 +103,10 @@ public sealed record ExtractOptions
 /// counts the output bytes written or checked; .osa archives always know their sizes, so for them BytesTotal is the
 /// selection's total and the last report has BytesDone equal to it. When a source does not know the total, BytesTotal
 /// and FilesTotal are 0 and BytesDone counts archive bytes read so far. An empty selection reports (0, 0) once.
+/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null).
 /// </summary>
-public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current);
+public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current,
+    bool CheckingPassword = false);
 
 /// <param name="FilesFailed">Files not written because of damage, an I/O error, a replacement that was refused or a
 /// name that was taken in <see cref="OverwriteMode.Fail"/>; unsafe paths are not among them (<see cref="SkippedUnsafe"/>).</param>
@@ -120,6 +125,8 @@ public sealed record ExtractResult(int FilesOk, int FilesFailed, int FilesSkippe
     /// archive (<see cref="OsaReader.Warnings"/>, such as a spare copy that stood in for the file list; Test adds the
     /// comparison of the spare copies), then problems of single files, such as a Mark-of-the-Web that could not be written.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
+    /// <summary>Folder entries that could not be created; each is also in <see cref="Errors"/>.</summary>
+    public int FoldersFailed { get; init; }
     /// <summary>Entries (files and folders) not extracted because their path is unsafe (<see cref="PathSafety"/>);
     /// each is also in <see cref="Errors"/>, and none is in <see cref="FilesFailed"/>.</summary>
     public int SkippedUnsafe { get; init; }
@@ -213,7 +220,7 @@ public static class Extractor
             entries = kept;
         }
         var files = new List<FileState>();
-        int skipped = 0, unsafePaths = 0, failedEarly = 0;
+        int skipped = 0, unsafePaths = 0, failedEarly = 0, foldersFailed = 0;
         var folders = new List<(ArchiveEntry Entry, string Path)>();
         var created = new List<string>(); // folders this run created, each after the folder it is in
         var names = options.NameComparer ?? TargetNames.DefaultComparer;
@@ -265,7 +272,11 @@ public static class Extractor
             foreach (var (e, path) in folders)
             {
                 try { CreateFolder(path, created); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Enqueue($"{e.Path}: {ex.Message}"); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    foldersFailed++;
+                    errors.Enqueue($"{e.Path}: {ex.Message}");
+                }
             }
             files.RemoveAll(f =>
             {
@@ -357,8 +368,17 @@ public static class Extractor
                             var seg = f.Entry.Segments[segIdx];
                             lock (fileLocks.GetOrAdd(f, _ => new object()))
                             {
-                                if (raw is null) f.Failed = true;
-                                else if (!f.Failed) WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root);
+                                if (raw is null)
+                                {
+                                    // Once per file, by its path: the block's line above says why.
+                                    if (!f.Failed) errors.Enqueue($"{f.Entry.Path}: not {(test ? "verified" : "extracted")}: {BlockProblem(frame)}");
+                                    f.Failed = true;
+                                }
+                                else if (!f.Failed)
+                                {
+                                    WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root);
+                                    if (!test) options.OnWritten?.Invoke(seg.Length);
+                                }
                                 f.Remaining--;
                                 Interlocked.Add(ref done, seg.Length);
                                 if (f.Remaining == 0)
@@ -375,6 +395,10 @@ public static class Extractor
             catch (AggregateException ae) when (ae.InnerExceptions.OfType<ModifiedArchiveException>().FirstOrDefault() is { } modified)
             {
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(modified); // never damage of one block
+            }
+            catch (AggregateException ae) when (ae.InnerExceptions.OfType<Osmium.Core.Archives.FreeSpaceException>().FirstOrDefault() is { } full)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(full); // the reserve must stay free: stop
             }
             if (encrypted && attempted > 0 && unauthenticated.Count == attempted) throw new ModifiedArchiveException();
             if (encrypted) CompleteEmptyFiles();
@@ -402,6 +426,7 @@ public static class Extractor
         var renamed = files.Where(f => f.Written && f.Renamed).ToList();
         return new ExtractResult(ok, failed + failedEarly, skipped, errors.ToList())
         {
+            FoldersFailed = foldersFailed,
             FilesNeedingNewerVersion = newerFrames.IsEmpty ? 0 : files.Count(f => f.Entry.Segments.Any(s => newerFrames.ContainsKey(s.Frame))),
             NewerVersionErrors = newerFrames.Count,
             // What the reader found when opening (a spare copy that stood in for the file list…) comes first, so that
@@ -414,6 +439,11 @@ public static class Extractor
         };
 
         string OutPath(ArchiveEntry e) => mapped.TryGetValue(e, out var p) ? p : e.Path;
+
+        string BlockProblem(int frame) =>
+            newerFrames.ContainsKey(frame) ? $"block {frame} needs a newer version of Osmium"
+            : unauthenticated.ContainsKey(frame) ? $"block {frame} failed authentication (damaged or changed)"
+            : $"block {frame} is damaged";
 
         bool Complete(FileState f, byte[]? _)
         {

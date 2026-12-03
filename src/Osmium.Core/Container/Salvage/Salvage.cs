@@ -173,27 +173,8 @@ internal sealed class SalvageRun : IDisposable
         return true;
     }
 
-    /// <summary>Free bytes on the volume that holds <paramref name="path"/> (the mount with the longest matching root).</summary>
-    private static long? FreeSpace(string path)
-    {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        try
-        {
-            DriveInfo? best = null;
-            foreach (var d in DriveInfo.GetDrives())
-            {
-                string root = d.RootDirectory.FullName;
-                bool under = path.StartsWith(root, comparison)
-                    && (root.EndsWith(Path.DirectorySeparatorChar) || path.Length == root.Length || path[root.Length] == Path.DirectorySeparatorChar);
-                if (under && (best is null || root.Length > best.RootDirectory.FullName.Length)) best = d;
-            }
-            return best is { IsReady: true } ? best.AvailableFreeSpace : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
+    /// <summary>Free bytes on the volume that holds <paramref name="path"/>, by the rule extraction uses.</summary>
+    private static long? FreeSpace(string path) => Archives.Foreign.FreeSpace.Probe(path)?.Free;
 
     /// <summary>
     /// Without the header, the index frame that the footer at the end of the file points to, whose frame header checks

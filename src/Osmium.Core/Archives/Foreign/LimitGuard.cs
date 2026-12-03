@@ -59,9 +59,22 @@ internal sealed class LimitGuard(ImportLimits limits, long archiveLength, Cancel
     public static long Add(long a, long b) => a > long.MaxValue - b ? long.MaxValue : a + b;
 }
 
-/// <summary>Free space on the destination's volume, with a seam for tests.</summary>
-internal static class FreeSpace
+/// <summary>Free space on the destination's volume, with a seam for tests: the one rule for .osa, salvage and the
+/// other formats.</summary>
+internal static partial class FreeSpace
 {
+    /// <summary>What a file takes on a volume beyond its bytes, at most: its last cluster (4 KiB on most volumes).</summary>
+    public const long ClusterBytes = 4096;
+
+    /// <summary>The space <paramref name="sizes"/> files and <paramref name="folders"/> folders take: each file rounded up
+    /// to a whole cluster, one cluster for each folder.</summary>
+    public static long Allocation(IEnumerable<long> sizes, int folders)
+    {
+        long total = LimitGuard.Add(0, folders * ClusterBytes);
+        foreach (long s in sizes) total = LimitGuard.Add(total, s <= 0 ? 0 : LimitGuard.Add(s, ClusterBytes - 1) / ClusterBytes * ClusterBytes);
+        return total;
+    }
+
     private static readonly AsyncLocal<Func<string, (long Free, long Total)?>?> Override = new();
 
     /// <summary>For tests: report these numbers instead of the volume's own while the result is not disposed (this
@@ -78,18 +91,37 @@ internal static class FreeSpace
         public void Dispose() => Override.Value = previous;
     }
 
-    /// <summary>Free and total bytes of the volume holding <paramref name="path"/>; null when it does not say.</summary>
+    /// <summary>Free and total bytes of the volume holding <paramref name="path"/>, asked of its nearest existing folder
+    /// (a volume mounted in a folder, a UNC share, a folder not made yet); null when it does not say.</summary>
     public static (long Free, long Total)? Probe(string path)
     {
         if (Override.Value is { } probe) return probe(path);
         try
         {
-            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(path))!);
-            if (!drive.IsReady) return null;
-            return (drive.AvailableFreeSpace, drive.TotalSize);
+            string? folder = Path.GetFullPath(path);
+            while (folder is not null && !Directory.Exists(folder)) folder = Path.GetDirectoryName(folder);
+            if (folder is null) return null;
+            if (OperatingSystem.IsWindows())
+                return GetDiskFreeSpaceExW(Path.EndsInDirectorySeparator(folder) ? folder : folder + Path.DirectorySeparatorChar, out ulong free, out ulong total, out _)
+                    ? ((long)Math.Min(free, long.MaxValue), (long)Math.Min(total, long.MaxValue)) : null;
+            // Elsewhere: the mount with the longest root that holds the folder.
+            DriveInfo? best = null;
+            foreach (var d in DriveInfo.GetDrives())
+            {
+                string root = d.RootDirectory.FullName;
+                bool under = folder.StartsWith(root, StringComparison.Ordinal)
+                    && (root.EndsWith(Path.DirectorySeparatorChar) || folder.Length == root.Length || folder[root.Length] == Path.DirectorySeparatorChar);
+                if (under && (best is null || root.Length > best.RootDirectory.FullName.Length)) best = d;
+            }
+            return best is { IsReady: true } ? (best.AvailableFreeSpace, best.TotalSize) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
+
+    [System.Runtime.InteropServices.LibraryImport("kernel32.dll", StringMarshalling = System.Runtime.InteropServices.StringMarshalling.Utf16, SetLastError = true)]
+    [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool GetDiskFreeSpaceExW(string folder, out ulong freeToCaller, out ulong total, out ulong totalFree);
 
     private static long Reserve(ImportLimits limits, long total)
     {

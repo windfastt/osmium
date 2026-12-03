@@ -182,7 +182,7 @@ public sealed class ForeignFormatTests : IDisposable
         var r = await CliRunner.RunAsync(["x", path, P("out")]);
         Assert.Contains("error: ddd", r.Error);
         Assert.Equal(2, r.ExitCode);
-        Assert.Contains("1 error(s) above", r.Output);
+        Assert.Contains("1 item(s) were not extracted", r.Output);
         Assert.Equal("fine", File.ReadAllText(P("out", "ok.txt")));
     }
 

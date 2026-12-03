@@ -77,6 +77,7 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
     private long _output, _lastTick;
     private int _files;
     private string? _current;
+    private bool _checking;
 
     public bool KnownTotal => bytesTotal > 0 || filesTotal > 0;
 
@@ -92,6 +93,14 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
         Maybe(force: true);
     }
 
+    /// <summary>The password is being checked (true) or was (false): reported as such, not as an entry name.</summary>
+    public void PasswordCheck(bool checking)
+    {
+        _checking = checking;
+        _current = null;
+        Maybe(force: true);
+    }
+
     /// <summary>The password check: bytes decoded of the entry being checked.</summary>
     public void Checking(long done, long total)
     {
@@ -100,8 +109,8 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
         if (now - _lastTick < 100) return;
         _lastTick = now;
         progress.Report(KnownTotal
-            ? new ExtractProgress(Math.Min(done, Math.Max(total, 0)), Math.Max(total, 0), 0, filesTotal, "Checking the password")
-            : new ExtractProgress(archiveBytesRead(), 0, 0, 0, "Checking the password"));
+            ? new ExtractProgress(Math.Min(done, Math.Max(total, 0)), Math.Max(total, 0), 0, filesTotal, null, CheckingPassword: true)
+            : new ExtractProgress(archiveBytesRead(), 0, 0, 0, null, CheckingPassword: true));
     }
 
     public void FileDone()
@@ -125,7 +134,7 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
         if (!force && now - _lastTick < 100) return;
         _lastTick = now;
         progress.Report(KnownTotal
-            ? new ExtractProgress(Math.Min(_output, bytesTotal), bytesTotal, Math.Min(_files, filesTotal), filesTotal, _current)
-            : new ExtractProgress(archiveBytesRead(), 0, _files, 0, _current));
+            ? new ExtractProgress(Math.Min(_output, bytesTotal), bytesTotal, Math.Min(_files, filesTotal), filesTotal, _current, _checking)
+            : new ExtractProgress(archiveBytesRead(), 0, _files, 0, _current, _checking));
     }
 }

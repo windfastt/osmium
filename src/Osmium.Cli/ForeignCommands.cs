@@ -90,7 +90,7 @@ internal static partial class Cli
     /// <summary>The progress line. A selection whose files are all empty has a known total of 0 bytes: it shows its
     /// file count, not "… read" as for an archive whose sizes are unknown.</summary>
     internal static string ProgressText(string verb, ExtractProgress p) =>
-        p.Current == "Checking the password" ? "Checking the password…"
+        p.CheckingPassword ? "Checking the password…"
         : p.BytesTotal > 0 ? $"{verb} {Fmt.Pct(p.BytesDone, p.BytesTotal)}  {p.FilesDone}/{p.FilesTotal} files"
         : p.FilesTotal > 0 ? $"{verb}  {p.FilesDone}/{p.FilesTotal} files"
         : $"{verb}… {Fmt.Bytes(p.BytesDone)} read";
@@ -142,6 +142,7 @@ internal static partial class Cli
         if (res.SkippedUnsafe > 0) parts.Add($"{res.SkippedUnsafe} refused (unsafe names)");
         if (res.SkippedLinks > 0) parts.Add($"{res.SkippedLinks} links not created");
         if (res.SkippedUnsupported > 0) parts.Add($"{res.SkippedUnsupported} not supported");
+        if (res.FoldersFailed > 0) parts.Add($"{res.FoldersFailed} folder(s) not made");
         Console.WriteLine($"Extracted {res.FilesOk} file(s) to {dest} in {sw.Elapsed.TotalSeconds:F1}s{(parts.Count > 0 ? ", " + string.Join(", ", parts) : "")}");
         if (res.LeftOut > 0) Console.WriteLine($"{res.LeftOut} item(s) were not extracted; the errors above say why.");
         else if (res.Errors.Count > 0) Console.WriteLine($"{res.Errors.Count} error(s) above: not everything was extracted as it should be.");
