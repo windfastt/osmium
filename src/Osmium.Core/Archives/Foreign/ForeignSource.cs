@@ -106,6 +106,12 @@ internal abstract class ForeignSource : IArchiveSource
     /// to <see cref="Operation.Sink"/>; entries not selected are skipped, and their decoded bytes still counted.</summary>
     protected abstract void Run(Operation op);
 
+    /// <summary>What the operation decodes beyond the sizes of the selected files it writes or tests, as the listing
+    /// tells it: the files of a solid block before the last selected one, the stored targets of links. Counted in the
+    /// expansion check before anything is decoded.</summary>
+    /// <param name="counted">The indices of the entries whose sizes are already counted.</param>
+    protected virtual long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted) => 0;
+
     /// <summary>Checks the password on the selected encrypted files (normally the first one), streaming into a
     /// discarding sink under the operation's limits; throws <see cref="WrongPasswordException"/> when it is wrong.
     /// Returns false when nothing in the selection can show whether it is right (7z data without any stored CRC).</summary>
@@ -176,6 +182,7 @@ internal abstract class ForeignSource : IArchiveSource
         bool sizesKnown = chosen is not null;
         var toWrite = new List<long>();
         var refused = new HashSet<ForeignEntry>();
+        var counted = new HashSet<int>();
         foreach (var e in chosen ?? [])
         {
             if (e.Unsafe is not null || e.Unsupported is not null || Target(e) is not { } target) { refused.Add(e); continue; }
@@ -185,6 +192,7 @@ internal abstract class ForeignSource : IArchiveSource
             if (e.Size is { } s)
             {
                 declared = LimitGuard.Add(declared, s);
+                counted.Add(e.Index);
                 if (destination is null || overwrite != OverwriteMode.Skip || !File.Exists(target)) toWrite.Add(s);
             }
             else sizesKnown = false;
@@ -198,7 +206,7 @@ internal abstract class ForeignSource : IArchiveSource
             if (PathSafety.Validate(mapped) is not null) return null;
             return destination is null ? mapped : System.IO.Path.Combine(System.IO.Path.GetFullPath(destination), mapped.Replace('/', System.IO.Path.DirectorySeparatorChar));
         }
-        guard.CheckDeclared(declared);
+        guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond(chosen, counted)));
         Operation? op = null;
         var reporter = new ProgressReporter(progress, sizesKnown ? declared : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0);
         op = new Operation(guard, Selected, reporter, ct);

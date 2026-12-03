@@ -35,4 +35,168 @@ public class HostileShapeTests
         var e = Within(() => ArchiveSources.Open(path, null, Ct).Dispose());
         Assert.IsType<CorruptDataException>(e);
     }
+
+    private static readonly byte[] LzmaId = [0x03, 0x01, 0x01];
+
+    private static string SevenZip(TempDir t, string name, byte[] lzmaProps, int size = 1000)
+    {
+        var data = new byte[64];
+        var folder = new SevenZipCraft.Folder([new SevenZipCraft.Coder(LzmaId, lzmaProps)], [data], [size], [(size, 0u)]);
+        return ForeignData.Write(t, name, SevenZipCraft.Build([folder]));
+    }
+
+    private static byte[] LzmaProps(int properties, uint dict = 4096) => [(byte)properties, .. BitConverter.GetBytes(dict)];
+
+    [Fact]
+    public void A7zLzmaCoderIsChargedForItsLiteralTables()
+    {
+        using var t = new TempDir();
+        // lc = 8, lp = 4: 3 Ki probabilities << 12, 12 MiB, with a 4 KiB dictionary.
+        string path = SevenZip(t, "wide.7z", LzmaProps((0 * 5 + 4) * 9 + 8));
+        var limits = ImportLimits.Default with { MemoryBudgetBytes = 8L << 20 };
+        using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = limits }, Ct);
+        var r = s.Test(null, null, Ct);
+        Assert.Contains(r.Errors, e => e.Contains("needs more memory", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A7zLzmaPropertiesByteOutOfRangeIsDamage()
+    {
+        using var t = new TempDir();
+        string path = SevenZip(t, "props.7z", LzmaProps(225));
+        using var s = ArchiveSources.Open(path, null, Ct);
+        var r = s.Test(null, null, Ct);
+        Assert.Contains(r.Errors, e => e.Contains("LZMA properties", StringComparison.Ordinal));
+    }
+
+    private static Exception? Open7z(TempDir t, byte[]? names = null, byte[]? fileProperties = null)
+    {
+        string path = ForeignData.Write(t, "h.7z", SevenZipCraft.Build([SevenZipCraft.Plain("abc"u8.ToArray())], names: names, fileProperties: fileProperties));
+        try { ArchiveSources.Open(path, null, Ct).Dispose(); return null; }
+        catch (Exception e) { return e; }
+    }
+
+    [Fact]
+    public void A7zNamesPropertyWithBytesLeftOverIsDamage()
+    {
+        using var t = new TempDir();
+        Assert.IsType<CorruptDataException>(Open7z(t, names: [0, .. System.Text.Encoding.Unicode.GetBytes("a\0"), 0x41, 0x00]));
+    }
+
+    [Fact]
+    public void A7zNameThatIsNotValidUtf16IsDamage()
+    {
+        using var t = new TempDir();
+        // A lone high surrogate.
+        Assert.IsType<CorruptDataException>(Open7z(t, names: [0, 0x00, 0xD8, 0x41, 0x00, 0x00, 0x00]));
+    }
+
+    [Fact]
+    public void A7zWithExternalAttributesIsReportedAsUnsupported()
+    {
+        using var t = new TempDir();
+        // Attributes (0x15), 3 bytes: all defined, then "external" with a data index.
+        Assert.IsType<NotSupportedException>(Open7z(t, fileProperties: [0x15, 0x03, 0x01, 0x01, 0x00]));
+    }
+
+    [Fact]
+    public void A7zSolidPrefixNobodySelectedCountsInTheExpansionCheckBeforeDecoding()
+    {
+        using var t = new TempDir();
+        var big = new byte[20 << 20];
+        var small = "x"u8.ToArray();
+        var lzma = SevenZipCraft.Lzma([.. big, .. small]);
+        var folder = lzma with { Files = [SevenZipCraft.Checked(big), SevenZipCraft.Checked(small)], UnpackCrc = null };
+        string path = ForeignData.Write(t, "solid.7z", SevenZipCraft.Build([folder]));
+        var limits = ImportLimits.Default with { ExpansionFloorBytes = 1 << 20, MaxExpansionRatio = 10 };
+        using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = limits }, Ct);
+        var e = Assert.Throws<ExpansionLimitException>(() => s.Test(i => i.Path == "f1.bin", null, Ct));
+        Assert.Equal(big.Length + small.Length, e.OutputBytes);
+    }
+
+    [Fact]
+    public void A7zDamagedLastSelectedFileIsReportedWhenSkippedAsExisting()
+    {
+        using var t = new TempDir();
+        byte[] a = "first"u8.ToArray(), b = "second"u8.ToArray();
+        var folder = SevenZipCraft.Plain(a, b) with { Files = [SevenZipCraft.Checked(a), (b.Length, 12345u)] };
+        string path = ForeignData.Write(t, "skip.7z", SevenZipCraft.Build([folder]));
+        string dest = t.Sub("out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllBytes(Path.Combine(dest, "f1.bin"), b);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        var r = s.Extract(dest, new ArchiveExtractRequest { Overwrite = Osmium.Core.Container.OverwriteMode.Skip }, null, Ct);
+        Assert.Equal(1, r.SkippedExisting);
+        Assert.Contains(r.Errors, e => e.Contains("f1.bin", StringComparison.Ordinal) && e.Contains("CRC", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void A7zTestChecksTheStoredDataOfALink()
+    {
+        using var t = new TempDir();
+        byte[] a = "file"u8.ToArray(), target = "file.txt"u8.ToArray();
+        var folder = SevenZipCraft.Plain(a, target) with { Files = [SevenZipCraft.Checked(a), (target.Length, 12345u)] };
+        uint link = 0x8000 | (0xA1FFu << 16), plain = 0x8000 | (0x81A4u << 16);
+        byte[] attributes = [0x15, 10, 1, 0, .. BitConverter.GetBytes(plain), .. BitConverter.GetBytes(link)];
+        string path = ForeignData.Write(t, "link.7z", SevenZipCraft.Build([folder], fileProperties: attributes));
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.True(s.Items[1].IsLink);
+        var r = s.Test(null, null, Ct);
+        Assert.Contains(r.Errors, e => e.Contains("f1.bin", StringComparison.Ordinal) && e.Contains("CRC", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AZipEntryWithAnXzBlockOsmiumCannotReadIsUnsupportedAndTheRestExtracts()
+    {
+        // multiblock.xz: its second block starts at 12 + 216; its header names LZMA2 (0x21), changed to an unknown filter.
+        var xz = File.ReadAllBytes(ForeignData.Fixture("xz", "multiblock.xz"));
+        const int second = 228;
+        Assert.Equal(0x21, xz[second + 2]);
+        xz[second + 2] = 0x22;
+        int headerSize = (xz[second] + 1) * 4;
+        BinaryPrimitives.WriteUInt32LittleEndian(xz.AsSpan(second + headerSize - 4), System.IO.Hashing.Crc32.HashToUInt32(xz.AsSpan(second, headerSize - 4)));
+        var z = new ZipCraft();
+        var item = z.Add("numbers.txt", new byte[1092], deflate: false);
+        item.Method = 95;
+        item.Stored = xz;
+        z.Add("after.txt", "after"u8.ToArray());
+        using var t = new TempDir();
+        using var s = ArchiveSources.Open(ForeignData.Write(t, "xz.zip", z.Build()), null, Ct);
+        string dest = t.Sub("out");
+        var r = s.Extract(dest, new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal(1, r.SkippedUnsupported);
+        Assert.Equal(1, r.FilesOk);
+        Assert.Equal("after"u8.ToArray(), File.ReadAllBytes(Path.Combine(dest, "after.txt")));
+        Assert.False(File.Exists(Path.Combine(dest, "numbers.txt")));
+    }
+
+    [Fact]
+    public void AuthenticatingTheRestOfAnAesEntryObservesCancellation()
+    {
+        using var cts = new CancellationTokenSource();
+        cts.Cancel();
+        using var aes = new Osmium.Core.Archives.Foreign.Zip.WinZipAesStream(new MemoryStream(new byte[(64 << 20) + 10]), new byte[32], new byte[32], 64 << 20, cts.Token);
+        Assert.ThrowsAny<OperationCanceledException>(aes.Finish);
+    }
+
+    private sealed class Tracked(byte[] data) : MemoryStream(data)
+    {
+        public bool Disposed { get; private set; }
+        protected override void Dispose(bool disposing)
+        {
+            Disposed = true;
+            base.Dispose(disposing);
+        }
+    }
+
+    [Theory]
+    [InlineData("zst")]
+    [InlineData("xz")]
+    public void ADecoderThatCannotBeBuiltDisposesItsInput(string kind)
+    {
+        var c = kind == "zst" ? Osmium.Core.Archives.Foreign.Compression.StreamCompression.Zstd : Osmium.Core.Archives.Foreign.Compression.StreamCompression.Xz;
+        var input = new Tracked(kind == "zst" ? [0x28, 0xB5, 0x2F, 0xFD, 0xFF, 0xFF] : [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0, 0]);
+        Assert.ThrowsAny<Exception>(() => Osmium.Core.Archives.Foreign.Compression.StreamCodecs.Open(c, input, ImportLimits.Default, "x"));
+        Assert.True(input.Disposed);
+    }
 }
