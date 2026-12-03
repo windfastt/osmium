@@ -82,6 +82,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   read. A malformed PE or BMP header can no longer stop planning.
 
 ### Added
+- **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
+  (`a`, `lab`, `tune`, `worker`); `osmium version` names the encoders in use. After Osmium closes unexpectedly while
+  compressing, the next session uses the built-in encoders and says why.
 - **Spare copy of the file list and header.** Archives of 1 MiB and more whose file list is small next to their data
   (at most 2 % of it) keep a second copy of their file list and header at the end, which costs the size of the file
   list plus 4 KiB. If the main copy is damaged or unreadable, as with a bad sector, Osmium opens the archive from the
@@ -159,6 +162,11 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   settings-editing tests.
 
 ### Changed
+- **Stricter command line:** commands refuse extra arguments, out-of-range numbers and blank `--include` patterns;
+  `t` honours `--include` for .osa; an `--include` that matches nothing fails; SIGTERM and SIGHUP cancel cleanly; if
+  workers cannot be searched for, compression warns and runs locally. Text from .osa archives is shown escaped in
+  every command, `--include docs` selects the folder, and `x` refuses a derived destination that is a link. Invalid
+  JSON in a rules file names the line and position.
 - **Cluster:** every block a worker returns is checked against the request before it is decoded, and the result is
   cut off at the size the block can need; a worker that returns a wrong block is quarantined and the block is
   compressed locally. Trial spot checks are drawn at random, and an honest worker whose trial fails (for example for
