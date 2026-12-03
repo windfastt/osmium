@@ -94,7 +94,7 @@ stage*: varint methodId
 ```
 Decoding runs the stages in reverse; each must produce exactly its recorded `inputSize`, then the final output's
 XxHash128 must equal `rawHash`. Sizes no writer produces make the block corrupt before any of it is decoded (the index
-still opens): a filter that keeps the length (`x86`, `arm64`, `delta`, `transpose`, `pcm16`, `image2d`, `x86v2`) whose
+still opens): a filter that keeps the length (`x86`, `arm64`, `delta`, `transpose`, `pcm16`, `image`, `x86v2`) whose
 `inputSize` differs from the next stage's, and a `text` stage whose `inputSize` is more than 32 times the next stage's.
 A method id, parameter name or parameter value outside the declared range that this
 reader does not know makes only that block undecodable, never the whole archive: the archive opens, listings show

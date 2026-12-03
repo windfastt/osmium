@@ -37,7 +37,7 @@ public class FilterBoundaryTests
                 if (v != d.Default) yield return ParamValues.Of((d.Name, v));
         if (m.Name == "pcm16")
             foreach (int ch in new[] { 1, 2, 3, 8 }) yield return ParamValues.Of(("channels", ch), ("offset", Math.Min(size, 3)));
-        if (m.Name == "image2d")
+        if (m.Name == "image")
             foreach (var (w, rows, bpp, rowBytes) in new[] { (1, 1, 1, 1), (5, 3, 3, 16), (7, 4, 4, 28), (16, 16, 1, 16), (9, 9, 3, 30) })
                 yield return ParamValues.Of(("width", w), ("rows", rows), ("bpp", bpp), ("rowbytes", rowBytes), ("offset", Math.Min(size, 2)));
     }
