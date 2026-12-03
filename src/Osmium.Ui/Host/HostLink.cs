@@ -295,8 +295,15 @@ public sealed class HostLink
     public void Notify(NotifyKind kind, string title, string body, string? tag) => _ = SendIfConnectedAsync(new NotifyRequest(kind, title, body, tag));
 
     /// <summary>The engine fingerprint (computed by the tray process when first asked).</summary>
-    public async Task<string> EngineFingerprintAsync() =>
-        Connected && await RequestAsync(new FingerprintRequest()) is TextReply r ? r.Text : Desktop.AboutInfo.EngineFingerprint();
+    public async Task<string> EngineFingerprintAsync()
+    {
+        try
+        {
+            if (Connected && await RequestAsync(new FingerprintRequest()) is TextReply r) return r.Text;
+        }
+        catch (Exception e) when (e is HostUnavailableException or IOException or ObjectDisposedException) { } // the tray went while asked
+        return Desktop.AboutInfo.EngineFingerprint();
+    }
 
     /// <summary>Asks the tray process to exit Osmium; with <paramref name="confirm"/> it asks first, naming the pages
     /// with unsaved changes.</summary>

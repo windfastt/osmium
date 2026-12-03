@@ -40,6 +40,24 @@ public class WindowHostTests
         Assert.True(done());
     }
 
+    /// <summary>A link whose tray end has gone: every send fails as a broken or closed pipe does.</summary>
+    private sealed class BrokenLink(Exception failure) : ILinkTransport
+    {
+        public Task SendAsync(LinkMessage message, CancellationToken ct = default) => Task.FromException(failure);
+        public async Task<LinkMessage?> ReceiveAsync(CancellationToken ct = default) { await Task.Delay(Timeout.Infinite, ct); return null; }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData("io")]
+    [InlineData("disposed")]
+    public async Task AboutShowsThisProcesssFingerprintWhenTheTrayGoesWhileAsked(string how)
+    {
+        Exception failure = how == "io" ? new IOException("Pipe is broken.") : new ObjectDisposedException("pipe");
+        var host = HostLink.Connect(new BrokenLink(failure));
+        Assert.Equal(Desktop.AboutInfo.EngineFingerprint(), await host.EngineFingerprintAsync());
+    }
+
     [Fact]
     public void TheWindowTakesTheLinksNameAndNothingElse()
     {
