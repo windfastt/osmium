@@ -46,6 +46,42 @@ public static unsafe partial class ProgramStarter
         return new Started(new SafeProcessHandle(info.hProcess, ownsHandle: true), (int)info.dwProcessId);
     }
 
+    /// <summary>
+    /// Shows <paramref name="path"/> in Explorer: a file selected in its folder, or a folder opened. Explorer is started
+    /// by its full path (<c>%SystemRoot%\explorer.exe</c>, never found through a search) with the Windows folder as its
+    /// working folder. False when it could not be started (logged).
+    /// </summary>
+    public static bool ShowInExplorer(string path)
+    {
+        string full = Path.GetFullPath(path);
+        if (ProgramFiles.ExplorerArguments(full, File.Exists(full)) is not { } arguments) return false;
+        var started = StartWindowsProgram("explorer.exe", arguments);
+        started?.Handle.Dispose();
+        return started is not null;
+    }
+
+    /// <summary>A program of Windows' own folder, by full path, with that folder as its working folder.</summary>
+    private static Started? StartWindowsProgram(string name, string arguments)
+    {
+        string windows = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        string app = Path.Combine(windows, name);
+        char[] command = ("\"" + app + "\" " + arguments + "\0").ToCharArray();
+        var startup = new STARTUPINFOW { cb = (uint)sizeof(STARTUPINFOW) };
+        PROCESS_INFORMATION info;
+        bool ok;
+        fixed (char* a = app)
+        fixed (char* cmd = command)
+        fixed (char* folder = windows)
+            ok = CreateProcessW(a, cmd, 0, 0, false, CreateUnicodeEnvironment, 0, folder, &startup, &info);
+        if (!ok)
+        {
+            AppLog.Error($"{name} could not be started (error {Marshal.GetLastPInvokeError()}).");
+            return null;
+        }
+        CloseHandle(info.hThread);
+        return new Started(new SafeProcessHandle(info.hProcess, ownsHandle: true), (int)info.dwProcessId);
+    }
+
     private const uint CreateUnicodeEnvironment = 0x400;
 
     [StructLayout(LayoutKind.Sequential)]

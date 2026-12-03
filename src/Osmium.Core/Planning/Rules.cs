@@ -129,7 +129,7 @@ public sealed class Rule
         }
         if (m.Regex is not null)
         {
-            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
+            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
             if (!_regex.IsMatch(relPath)) return false;
         }
         if (m.Extensions is { Length: > 0 })

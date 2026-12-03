@@ -10,9 +10,9 @@ internal readonly record struct SniffResult(ArchiveKind Kind, StreamCompression 
 
 /// <summary>
 /// Recognises an archive by its content: the first 4 KiB and the last 32 bytes, and for a compressed file the first
-/// 512 decoded bytes (decoded in memory, after the memory pre-checks). An .osa is recognised by its magic or by a valid
-/// footer (so one with a damaged header still opens from its header copy); the file name only breaks one tie, a TAR
-/// in the old format without the "ustar" mark.
+/// 512 decoded bytes (decoded in memory, after the memory pre-checks). An .osa is recognised by its magic or, when the
+/// head is no other format, by a valid footer (so one with a damaged header still opens from its header copy); the
+/// file name only breaks one tie, a TAR in the old format without the "ustar" mark.
 /// </summary>
 internal static class FormatSniffer
 {
@@ -27,8 +27,7 @@ internal static class FormatSniffer
         var h = head.AsSpan(0, n);
         string name = Path.GetFileName(path);
 
-        // A valid footer also routes an .osa whose header is damaged to OsaReader, which falls back to the header copy.
-        if (h.StartsWith(Osa.Magic) || HasOsaFooter(handle, length))
+        if (h.StartsWith(Osa.Magic))
             return new SniffResult(ArchiveKind.Osa, StreamCompression.None);
         if (h.StartsWith((ReadOnlySpan<byte>)[0x50, 0x4B, 0x03, 0x04]) || h.StartsWith((ReadOnlySpan<byte>)[0x50, 0x4B, 0x05, 0x06]))
             return new SniffResult(ArchiveKind.Zip, StreamCompression.None);
@@ -61,6 +60,10 @@ internal static class FormatSniffer
         }
         if (IsTarHeader(h, name, requireMagic: !name.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)))
             return new SniffResult(ArchiveKind.Tar, StreamCompression.None);
+        // The head is no other format: a valid footer routes an .osa whose header is damaged to OsaReader, which falls
+        // back to the header copy.
+        if (HasOsaFooter(handle, length))
+            return new SniffResult(ArchiveKind.Osa, StreamCompression.None);
         return null;
     }
 

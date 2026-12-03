@@ -11,7 +11,7 @@ namespace Osmium.Cli.Tests;
 [Collection(ConsoleCollection.Name)]
 public sealed class StrictArgumentTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-strict-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-strict-");
 
     public StrictArgumentTests()
     {
@@ -25,7 +25,7 @@ public sealed class StrictArgumentTests : IDisposable
     {
         Cli.StandardInputOverride = null;
         Cli.BeforeCommand = null;
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);
@@ -145,7 +145,7 @@ public sealed class StrictArgumentTests : IDisposable
         {
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "s.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "s.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: true);
         }
         var r = await CliRunner.RunAsync(["t", path, "--password="]);
@@ -212,6 +212,13 @@ public sealed class StrictArgumentTests : IDisposable
     {
         var text = Cli.ProgressText("Extracting", new ExtractProgress(0, 0, 1, 3, null));
         Assert.Equal("Extracting  1/3 files", text);
+    }
+
+    [Fact]
+    public void ThePasswordCheckShowsItsOwnProgress()
+    {
+        Assert.Equal("Checking the password… 25%", Cli.ProgressText("Extracting", new ExtractProgress(0, 1000, 0, 2, null, CheckingPassword: true, CheckDone: 1, CheckTotal: 4)));
+        Assert.Equal("Checking the password…", Cli.ProgressText("Extracting", new ExtractProgress(0, 1000, 0, 2, null, CheckingPassword: true)));
     }
 
     // ------------------------------------------------------------------ tune

@@ -53,7 +53,8 @@ internal static class SevenZipCraft
     /// header's bytes (its packed streams follow the files' ones) and an encoded header that names it.
     /// <paramref name="emptyFiles"/> empty files without data follow the others; <paramref name="name"/> names file
     /// <c>i</c> (f0.bin… by default).</summary>
-    public static byte[] Build(IReadOnlyList<Folder> folders, Func<byte[], Folder>? packHeader = null, int emptyFiles = 0, Func<int, string>? name = null)
+    public static byte[] Build(IReadOnlyList<Folder> folders, Func<byte[], Folder>? packHeader = null, int emptyFiles = 0, Func<int, string>? name = null,
+        byte[]? names = null, byte[]? fileProperties = null)
     {
         var packs = folders.SelectMany(f => f.Packed).ToList();
         long dataLength = packs.Sum(p => (long)p.Length);
@@ -85,11 +86,13 @@ internal static class SevenZipCraft
             Num(h, emptyFile.Length);
             h.AddRange(emptyFile);
         }
-        var names = new List<byte> { 0x00 };
-        for (int i = 0; i < files; i++) names.AddRange(Encoding.Unicode.GetBytes((name?.Invoke(i) ?? $"f{i}.bin") + "\0"));
+        var nameList = new List<byte> { 0x00 };
+        for (int i = 0; i < files; i++) nameList.AddRange(Encoding.Unicode.GetBytes((name?.Invoke(i) ?? $"f{i}.bin") + "\0"));
+        if (names is not null) nameList = [.. names];
         h.Add(0x11);
-        Num(h, names.Count);
-        h.AddRange(names);
+        Num(h, nameList.Count);
+        h.AddRange(nameList);
+        h.AddRange(fileProperties ?? []);
         h.AddRange([0x00, 0x00]);
         byte[] header = [.. h];
 

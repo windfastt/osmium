@@ -40,12 +40,12 @@ jobs:
           - { target: win-x64, os: windows-2025, arch: x64 }
           - { target: win-arm64, os: windows-2025, arch: arm64 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - name: Runner image
         shell: bash
         run: echo "ImageOS=${ImageOS:-} ImageVersion=${ImageVersion:-}"
       - name: Upstream archive cache (every copy is checked against native/sources.lock before use)
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
@@ -62,17 +62,17 @@ jobs:
           Write-Host "ImageVersion $env:ImageVersion"
           foreach ($t in 'cmake', 'ninja', 'python') { $c = Get-Command $t -ErrorAction SilentlyContinue; Write-Host "$t : $($c.Source)" }
           ./native/build.ps1 -Arch ${{ matrix.arch }} -Tests
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: native-${{ matrix.target }}
           path: artifacts/native/${{ matrix.target }}/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: native-test-${{ matrix.target }}
           path: artifacts/native-test/${{ matrix.target }}/
           if-no-files-found: error
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: matrix.target != 'linux-x64'
         with:
           name: native-symbols-${{ matrix.target }}
@@ -90,8 +90,8 @@ jobs:
           - { name: linux-x64 clang, os: ubuntu-24.04 }
           - { name: win-arm64 clang-cl, os: windows-2025 }
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
@@ -105,7 +105,7 @@ jobs:
         if: matrix.os == 'windows-2025'
         shell: pwsh
         run: ./native/build.ps1 -Arch arm64 -Compiler clang-cl -Tests
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: native-differential-${{ matrix.os }}
           path: |
@@ -119,8 +119,8 @@ jobs:
     if: inputs.mode != 'build'
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
@@ -146,17 +146,17 @@ jobs:
     # evidence: compared when both runners have the same toolset, noted otherwise (runner images cannot be pinned
     # to a toolset, and a rollout can land between two jobs).
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           path: one
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           path: elsewhere/second-checkout
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: native-${{ matrix.target }}
           path: other-runner
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('one/native/sources.lock') }}
@@ -215,24 +215,24 @@ jobs:
           - { name: win-arm64 (native), os: windows-11-arm, target: win-arm64, dotnet_arch: '', aot: true }
           - { name: win-x64 under emulation on ARM64, os: windows-11-arm, target: win-x64, dotnet_arch: x64, aot: false }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # PowerShell on the ARM64 runner image occasionally crashes at startup while setup-dotnet runs; one retry.
       - id: dotnet
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         continue-on-error: true
         with:
           global-json-file: global.json
           architecture: ${{ matrix.dotnet_arch }}
       - if: steps.dotnet.outcome == 'failure'
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
           architecture: ${{ matrix.dotnet_arch }}
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: native-${{ matrix.target }}
           path: artifacts/native/${{ matrix.target }}
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: native-test-${{ matrix.target }}
           path: artifacts/native-test/${{ matrix.target }}
@@ -316,17 +316,17 @@ jobs:
           - { os: windows-2025, target: win-x64 }
           - { os: windows-11-arm, target: win-arm64 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: dotnet
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         continue-on-error: true
         with:
           global-json-file: global.json
       - if: steps.dotnet.outcome == 'failure'
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: native-${{ matrix.target }}
           path: artifacts/native/${{ matrix.target }}
@@ -350,17 +350,17 @@ jobs:
           - { os: windows-2025, target: win-x64 }
           - { os: windows-11-arm, target: win-arm64 }
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - id: dotnet
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         continue-on-error: true
         with:
           global-json-file: global.json
       - if: steps.dotnet.outcome == 'failure'
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: native-${{ matrix.target }}
           path: artifacts/native/${{ matrix.target }}
@@ -370,7 +370,7 @@ jobs:
           OSMIUM_ENCODERS: native
           OSMIUM_SWEEP_OUT: artifacts/native-sweep/${{ matrix.target }}.txt
         run: dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.SweepTests --explicit only
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: native-sweep-${{ matrix.target }}
           path: artifacts/native-sweep/
@@ -381,8 +381,8 @@ jobs:
     needs: sweep
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: native-sweep-*
           path: sweep
@@ -398,8 +398,8 @@ jobs:
       matrix:
         sanitize: [thread, 'address,undefined']
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
@@ -414,15 +414,15 @@ jobs:
     if: inputs.mode != 'build'
     runs-on: windows-2025
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
       - name: The fuzz harnesses built by MSVC with /fsanitize=address,fuzzer, three minutes each
         shell: pwsh
         run: ./native/build.ps1 -Arch x64 -Fuzz -FuzzSeconds 180
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
           name: msvc-asan-findings

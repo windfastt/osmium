@@ -47,9 +47,11 @@ public sealed class MiddleEllipsis : TextBlock
     {
         if (Measure(full) <= width) return full;
         int cut = Math.Max(full.LastIndexOfAny(['\\', '/']), full.Length / 2);
+        if (char.IsLowSurrogate(full[cut])) cut++; // never half a surrogate pair on either side of the "…"
         string tail = full[cut..];
         for (int keep = cut - 1; keep > 0; keep--)
         {
+            if (char.IsHighSurrogate(full[keep - 1])) continue;
             string candidate = full[..keep] + "…" + tail;
             if (Measure(candidate) <= width) return candidate;
         }

@@ -6,5 +6,8 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <IsPackable>false</IsPackable>
     <RootNamespace>Osmium.Ui.UiaProbe</RootNamespace>
+    <!-- UI Automation's managed client (UIAutomationClient, UIAutomationTypes) from the Windows desktop runtime. -->
+    <UseWPF>true</UseWPF>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 </Project>

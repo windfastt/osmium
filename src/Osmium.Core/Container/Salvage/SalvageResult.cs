@@ -40,6 +40,13 @@ public sealed record SalvageOptions
     public Action<SalvageProgress>? Progress { get; init; }
     /// <summary>Without the index, at most this many block files besides one per block number.</summary>
     internal int MaxExtraBlockFiles { get; init; } = 10_000;
+    /// <summary>After this many frames in a row that are set aside at once (not this archive's kind, or not checked),
+    /// further ones are counted, not listed: a crafted file can hold millions of frame headers.</summary>
+    internal int MaxIgnoredInARow { get; init; } = 4096;
+    /// <summary>At most this many index frames with different contents are decoded (copies of one count once).</summary>
+    internal int MaxIndexCandidates { get; init; } = 16;
+    /// <summary>Called with the offset of each index frame decoded (tests).</summary>
+    internal Action<long>? OnIndexDecode { get; init; }
     /// <summary>The Mark-of-the-Web to give written files instead of the archive's own (tests).</summary>
     internal string? Zone { get; init; }
     /// <summary>Writes the Mark-of-the-Web instead of <see cref="Extractor.WriteZoneIdentifier"/> (tests).</summary>
@@ -192,6 +199,8 @@ public sealed class SalvageResult
     public string? ReportPath { get; internal set; }
     /// <summary>Set when nothing was written on purpose (see <see cref="SalvageOptions.MaxExpansion"/>).</summary>
     public string? Refused { get; init; }
+    /// <summary>Why the footer at the end of the file is damage (missing, or not pointing at the file list), when it is.</summary>
+    public string? FooterProblem { get; init; }
 
     public int BlocksVerified => Blocks.Count(b => b.State == SalvageBlockState.Verified);
     /// <summary>Intact frames that were set aside: not this archive's (another archive's index lists them, or this
@@ -253,6 +262,7 @@ public sealed class SalvageResult
         if (Complete)
         {
             string done = Frames.Any(f => f.State != SalvageFrameState.Verified && !f.IsSpareCopy) || UnrecognizedBytes > 0 || !HeaderIntact
+                    || FooterProblem is not null
                 ? "Everything was recovered: the archive is damaged, but no data was lost"
                 : "Everything was recovered";
             return skipped is null ? done + "." : $"{done}; {skipped}.";
@@ -322,13 +332,9 @@ public sealed class SalvageResult
         _ => "ignored",
     };
 
-    internal static string Size(long b) => b switch
-    {
-        < 1024 => $"{b:N0} bytes",
-        < 1 << 20 => $"{b / 1024.0:F1} KiB",
-        < 1 << 30 => $"{b / 1048576.0:F1} MiB",
-        _ => $"{b / 1073741824.0:F2} GiB",
-    };
+    internal static string Size(long b) => Text.Units.Size(b, SizeStyle);
+
+    private static readonly Text.SizeStyle SizeStyle = new("{0:N0} bytes", null, [("KiB", "F1"), ("MiB", "F1"), ("GiB", "F2")]);
 
     /// <summary>The report written next to the block files when the index was lost.</summary>
     internal string ReportText()
@@ -340,7 +346,7 @@ public sealed class SalvageResult
         sb.AppendLine();
         sb.AppendLine($"Archive:      {ArchivePath} ({ArchiveLength:N0} bytes)");
         sb.AppendLine($"Destination:  {Destination}");
-        sb.AppendLine($"Salvaged by:  Osmium {version}, {DateTime.UtcNow:yyyy-MM-dd HH:mm} UTC");
+        sb.AppendLine($"Salvaged by:  Osmium {version}, {DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm", System.Globalization.CultureInfo.InvariantCulture)} UTC");
         sb.AppendLine();
         sb.AppendLine($"The archive index could not be recovered: {IndexProblem}.");
         sb.AppendLine("File names, folders and timestamps were lost with it. The raw content of every block that verified");

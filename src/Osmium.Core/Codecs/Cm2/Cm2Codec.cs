@@ -127,6 +127,14 @@ public static class Cm2Codec
     {
         options.Validate();
         int n = output.Length;
+        if (n == 0)
+        {
+            // Nothing to predict: the stream must still be exactly what the encoder writes for no input, and the model's
+            // tables are never needed.
+            if (!new Cm2Decoder(input).ConsumedExactly) throw new InvalidDataException("CM2 stream is truncated or has trailing garbage.");
+            progress?.Invoke(0);
+            return;
+        }
         // The predictor needs random access to already-decoded bytes; decode into an array we own
         // unless the caller handed us an array-backed buffer starting at offset 0.
         byte[] hist;

@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: 'Attach a build of this commit to an existing release, e.g. v0.1.1 (leave empty for a normal CI run)'
+        description: 'Release this commit as this version, e.g. v0.4.0, into a new or draft release (leave empty for a normal CI run)'
         required: false
         default: ''
       screenshots:
@@ -25,12 +25,54 @@ env:
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
 
 jobs:
+  # The version every build of this run carries, and whether the run makes a release, both from one pattern: a release
+  # tag is "v" and a SemVer 2.0 version without build metadata (v0.4.0, v0.4.0-rc.1) whose major.minor.patch is the
+  # version in Directory.Build.props. A tag or release_tag that does not match fails the run before anything is built.
+  version:
+    name: Version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      release: ${{ steps.v.outputs.release }}
+      tag: ${{ steps.v.outputs.tag }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - id: v
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          SCREENSHOTS: ${{ inputs.screenshots }}
+        run: |
+          set -euo pipefail
+          id='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          semver="^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-$id(\.$id)*)?\$"
+          base=$(sed -n 's|.*<Version>\(.*\)</Version>.*|\1|p' Directory.Build.props | head -n 1)
+          core=${base%%[-+]*}
+          tag=""
+          if [ -n "${RELEASE_TAG:-}" ]; then tag=$RELEASE_TAG
+          elif [ "$GITHUB_REF_TYPE" = tag ]; then tag=$GITHUB_REF_NAME
+          fi
+          if [ -n "$tag" ]; then
+            [[ "$tag" =~ $semver ]] || { echo "::error::'$tag' is not a release tag: v and a SemVer version, such as v0.4.0 or v0.4.0-rc.1"; exit 1; }
+            version=${tag#v}
+            [ "${version%%[-+]*}" = "$core" ] \
+              || { echo "::error::$tag is not the version being built: Directory.Build.props says $base"; exit 1; }
+            release=true
+          elif [ "${SCREENSHOTS:-}" = true ]; then
+            version=$base   # screenshots for the product page show the version as it stands
+            release=false
+          else
+            if [[ "$base" == *-* ]]; then version="$base.ci.$GITHUB_RUN_NUMBER"; else version="$base-ci.$GITHUB_RUN_NUMBER"; fi
+            release=false
+          fi
+          echo "Version $version, release: $release"
+          { echo "version=$version"; echo "release=$release"; echo "tag=$tag"; } >> "$GITHUB_OUTPUT"
+
   linux:
     name: Build & test (Linux)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
       - run: dotnet build Osmium.sln -c Release
@@ -222,32 +264,26 @@ jobs:
 
   windows:
     name: Windows ${{ matrix.arch }}
+    needs: version
     runs-on: windows-latest
+    env:
+      # Read by the scripts as environment variables, never expanded into their text.
+      VER: ${{ needs.version.outputs.version }}
+      RELEASE: ${{ needs.version.outputs.release }}
+      ARCH: ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
 
-      - name: Version
-        shell: pwsh
-        env:
-          RELEASE_TAG: ${{ inputs.release_tag }}
-          SCREENSHOTS: ${{ inputs.screenshots }}
-        run: |
-          $base = ([xml](Get-Content Directory.Build.props)).Project.PropertyGroup.Version | Select-Object -First 1
-          if ($env:RELEASE_TAG -match '^v\d') { $v = $env:RELEASE_TAG.Substring(1) }
-          elseif ($env:GITHUB_REF -like 'refs/tags/v*') { $v = $env:GITHUB_REF_NAME.Substring(1) }
-          elseif ($env:SCREENSHOTS -eq 'true') { $v = $base }   # screenshots for the product page show the plain version
-          else { $v = "$base-ci.$env:GITHUB_RUN_NUMBER" }
-          "VER=$v" >> $env:GITHUB_ENV
-
       - name: Build
-        run: dotnet build Osmium.sln -c Release -p:Version=${{ env.VER }}
+        shell: pwsh
+        run: dotnet build Osmium.sln -c Release "-p:Version=$env:VER"
 
       # Same tests as Linux, on Windows: includes the CM golden hash, proving byte-identical output across OSes.
       # (pwsh only fails a step on the last command's exit code, so each one is checked.)
@@ -260,7 +296,31 @@ jobs:
 
       - name: Publish, portable ZIP, installer
         shell: pwsh
-        run: ./build/publish.ps1 -Arch ${{ matrix.arch }} -Version $env:VER
+        run: ./build/publish.ps1 -Arch $env:ARCH -Version $env:VER
+
+      # Every executable says the version of this run, and THIRD-PARTY-NOTICES.md names the .NET runtime the downloads
+      # ship (a warning on ordinary runs, an error when releasing).
+      - name: The build carries its version and the notices name its runtime
+        shell: pwsh
+        run: |
+          $dir = "artifacts/publish/win-$env:ARCH"
+          foreach ($exe in "$dir/osmium.exe", "$dir/Osmium.App.exe", "artifacts/osmium-$env:VER-win-$env:ARCH.exe") {
+            $said = ((Get-Item $exe).VersionInfo.ProductVersion -split '\+')[0]
+            if ($said -ne $env:VER) { throw "$exe says version '$said', not $env:VER" }
+          }
+          $names = @{ 'Microsoft.NETCore.App' = '.NET runtime'; 'Microsoft.WindowsDesktop.App' = '.NET Windows Desktop runtime' }
+          $notices = Get-Content THIRD-PARTY-NOTICES.md -Raw
+          $runtime = @((Get-Content "$dir/Osmium.App.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions.includedFrameworks)
+          $problems = @(foreach ($fw in $runtime) {
+            if (-not $names.ContainsKey($fw.name)) { continue }
+            $heading = "## $($names[$fw.name]) $($fw.version) ($($fw.name))"
+            if (-not $notices.Contains($heading)) { "THIRD-PARTY-NOTICES.md has no '$heading': the downloads ship $($fw.name) $($fw.version)" }
+          })
+          if ($runtime.Count -eq 0) { $problems += "no bundled runtime in $dir/Osmium.App.runtimeconfig.json" }
+          $kind = if ($env:RELEASE -eq 'true') { 'error' } else { 'warning' }
+          foreach ($p in $problems) { Write-Host "::${kind}::$p" }
+          if ($problems.Count -gt 0 -and $env:RELEASE -eq 'true') { exit 1 }
+          Write-Host "Version $env:VER; runtime $(($runtime | ForEach-Object { "$($_.name) $($_.version)" }) -join ', ')"
 
       # Real work on a generated sample folder (Analyze, a max job, Lab, Tune), every page and dialog rendered to PNG
       # with manifest.json / manifest-dark.json; the screenshots job below publishes them for the product page.
@@ -324,7 +384,7 @@ jobs:
           Expand-Archive "$w/osmium.zip" "$w/expanded"
           if (Compare-Object (Hashes "$w/in") (Hashes "$w/expanded/in")) { throw 'files expanded from the osmium ZIP differ' }
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: osmium-${{ matrix.arch }}
           path: |
@@ -334,7 +394,7 @@ jobs:
             artifacts/*.txt
           if-no-files-found: error
 
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: matrix.arch == 'x64' && always()
         with:
           name: ui-selftest-screenshots
@@ -345,16 +405,16 @@ jobs:
     name: Windows ARM64 (native)
     runs-on: windows-11-arm
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # PowerShell on the ARM64 runner image occasionally crashes at startup ("Internal CLR error" in its taskbar
       # jump list) while setup-dotnet runs its installer; one retry gets past it.
       - id: dotnet
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         continue-on-error: true
         with:
           global-json-file: global.json
       - if: steps.dotnet.outcome == 'failure'
-        uses: actions/setup-dotnet@v5
+        uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
 
@@ -387,19 +447,19 @@ jobs:
           & $cli info smoke/test.osa
 
   # The x64 self-test's screenshots on the orphan branch "screenshots", for tools/site/fetch_screenshots.py.
-  # Only when requested by hand, for the branch the run was started on (never on pull requests or ordinary pushes);
-  # each run replaces the branch with
-  # one commit naming its source. Delete the branch after importing the screenshots.
+  # Only when requested by hand on main (never for other branches, pull requests or ordinary pushes), and only the
+  # images and their manifests; each run replaces the branch with one commit naming its source. Delete the branch after
+  # importing the screenshots.
   screenshots:
     name: Publish UI screenshots
     needs: windows
-    if: github.event_name == 'workflow_dispatch' && inputs.screenshots
+    if: github.event_name == 'workflow_dispatch' && inputs.screenshots && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
       contents: write
     concurrency: screenshots
     steps:
-      - uses: actions/download-artifact@v7
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           name: ui-selftest-screenshots
           path: screenshots
@@ -410,7 +470,11 @@ jobs:
           SHA: ${{ github.sha }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          set -euo pipefail
           cd screenshots
+          # Only the images and their manifests are published: logs and anything else the self-test left stay out.
+          find . -type f ! -name '*.png' ! -name 'manifest*.json' -print -delete
+          find . -mindepth 1 -type d -empty -delete
           ls -l
           test -f manifest.json || { echo "::error::the self-test artifact has no manifest.json"; exit 1; }
           git init -q -b screenshots
@@ -422,18 +486,19 @@ jobs:
 
   release:
     name: Release
-    needs: [linux, windows, arm64]
-    if: startsWith(github.ref, 'refs/tags/v') || startsWith(inputs.release_tag, 'v')
+    needs: [version, linux, windows, arm64]
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write       # signs the provenance attestation (Sigstore)
       attestations: write   # stores it with the repository
     env:
-      TAG: ${{ inputs.release_tag || github.ref_name }}
+      TAG: ${{ needs.version.outputs.tag }}
+      VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/download-artifact@v7
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
           pattern: osmium-*
           path: dist
@@ -448,44 +513,59 @@ jobs:
         # Proves each file was built by this workflow from this repository at this commit. Check a download with:
         #   gh attestation verify <file> --repo windfastt/osmium
         # A release is never published without it: if this step fails, the release step does not run.
-        uses: actions/attest@v4
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
           subject-path: dist/*
       - name: Release notes from CHANGELOG.md
         # The section "## [x.y.z] ..." for the tag's version, with hard-wrapped list items joined back into one line.
         run: |
-          awk -v v="${TAG#v}" '
+          awk -v v="$VERSION" '
             $0 ~ "^## \\[" v "\\]" { f = 1; next }
             /^## \[/ { f = 0 }
             !f { next }
             /^  +[^ ]/ && buf != "" { sub(/^ +/, " "); buf = buf $0; next }
             { if (started) print buf; buf = $0; started = 1 }
             END { if (started) print buf }' CHANGELOG.md > notes.md
-          if [ -s notes.md ]; then cat notes.md; else echo "::warning::CHANGELOG.md has no section for ${TAG#v}"; fi
+          if [ -s notes.md ]; then cat notes.md; else echo "::warning::CHANGELOG.md has no section for $VERSION"; fi
       - name: Create release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        # Works both for a pushed tag and for a release published in GitHub's UI ("create new tag on publish"):
-        # an existing release gets the files attached and its notes replaced by the CHANGELOG section.
-        # A run started by hand with release_tag may find the tag made in advance on an earlier commit: the tag is
-        # moved to the commit this run built, so the release's source and its files always match, and a draft
-        # release is published.
+        # A published release is never changed: its tag and files stay as they are, and the run fails. A new release,
+        # or a draft (made in GitHub's UI and saved as a draft, or left by an earlier run), gets exactly this run's
+        # files: assets this build did not make are removed first, so SHA256SUMS.txt lists every other asset. Only for a
+        # draft is a tag made in advance on an earlier commit moved to the commit this run built, so the release's
+        # source and its files always match; then the draft is published.
         run: |
-          pre=""; [[ "$TAG" == *-* ]] && pre="--prerelease"
-          title="Osmium ${TAG#v}"
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
-            tagged=$(git ls-remote origin "refs/tags/$TAG^{}" "refs/tags/$TAG" | awk 'NR==1 {print $1}')
-            if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
-              echo "Moving $TAG from $tagged to $GITHUB_SHA"
-              git push --force origin "$GITHUB_SHA:refs/tags/$TAG"
-            fi
-          fi
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            gh release upload "$TAG" dist/* --clobber
-            if [ -s notes.md ]; then gh release edit "$TAG" --title "$title" --notes-file notes.md $pre; fi
-            gh release edit "$TAG" --draft=false
-          else
-            if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
-            gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$title" "${notes[@]}" $pre
-          fi
+          set -euo pipefail
+          pre=(); [[ "$VERSION" == *-* ]] && pre=(--prerelease)
+          title="Osmium $VERSION"
+          # The commit the tag names (annotated tags are peeled), or nothing when there is no such tag yet.
+          tagged=$(git ls-remote origin "refs/tags/$TAG" "refs/tags/$TAG^{}" | awk '{ s = $1 } $2 ~ /\^\{\}$/ { p = $1 } END { print p ? p : s }')
+          if [ -s notes.md ]; then notes=(--notes-file notes.md); else notes=(--generate-notes); fi
+          draft=$(gh release view "$TAG" --json isDraft --jq .isDraft 2> /dev/null || echo none)
+          case "$draft" in
+            false)
+              echo "::error::Release $TAG is already published; its tag and files are never replaced. Release a new version instead."
+              exit 1 ;;
+            true)
+              if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+                echo "Moving $TAG from $tagged to $GITHUB_SHA (the release is a draft)"
+                git push --force origin "$GITHUB_SHA:refs/tags/$TAG"
+              fi
+              gh release view "$TAG" --json assets --jq '.assets[].name' | while IFS= read -r name; do
+                if [ -n "$name" ] && [ ! -f "dist/$name" ]; then
+                  echo "Removing $name: this build did not make it"
+                  gh release delete-asset "$TAG" "$name" --yes
+                fi
+              done
+              gh release upload "$TAG" dist/* --clobber
+              if [ -s notes.md ]; then gh release edit "$TAG" --notes-file notes.md; fi
+              gh release edit "$TAG" --title "$title" --target "$GITHUB_SHA" "${pre[@]}" --draft=false ;;
+            *)
+              if [ -n "$tagged" ] && [ "$tagged" != "$GITHUB_SHA" ]; then
+                echo "::error::$TAG names $tagged, not $GITHUB_SHA that this run built. A tag is moved only for a draft release."
+                exit 1
+              fi
+              gh release create "$TAG" dist/* --target "$GITHUB_SHA" --title "$title" "${notes[@]}" "${pre[@]}" ;;
+          esac

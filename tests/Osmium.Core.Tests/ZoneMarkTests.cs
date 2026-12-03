@@ -57,7 +57,7 @@ public class ZoneMarkTests
             var (desc, payload) = Osmium.Core.Pipeline.PipelineExecutor.Encode(
                 Osmium.Core.Pipeline.PipelineSpec.Parse("store", Osmium.Core.Pipeline.MethodRegistry.Default), data, Osmium.Core.Pipeline.CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "payload.exe", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = 42 }]);
+            w.Finish([new ArchiveEntry { Path = "payload.exe", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = 42 }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         var marked = new List<string>();

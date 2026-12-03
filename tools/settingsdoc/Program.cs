@@ -90,7 +90,7 @@ static string RepoRoot()
     throw new DirectoryNotFoundException("Run this from inside the Osmium repository.");
 }
 bool check = args.Contains("--check") || args.Contains("check");
-string target = args.FirstOrDefault(a => !a.StartsWith("--") && a != "check") ?? Path.Combine(RepoRoot(), "docs", "SETTINGS.md");
+string target = args.FirstOrDefault(a => !a.StartsWith("--", StringComparison.Ordinal) && a != "check") ?? Path.Combine(RepoRoot(), "docs", "SETTINGS.md");
 if (check)
 {
     bool same = File.Exists(target) && File.ReadAllText(target) == sb.ToString();

@@ -28,7 +28,8 @@ public static class ArchiveSources
 
     /// <summary>The kind of archive the file holds, judged by its content; null when it is none Osmium reads. A TAR
     /// inside gzip, bzip2, xz or Zstandard is <see cref="ArchiveKind.Tar"/>; an .osa with a damaged header is still an
-    /// .osa when its footer is valid; the name only breaks one tie (an old-style TAR without the "ustar" mark).</summary>
+    /// .osa when its footer is valid and its head is no other format; the name only breaks one tie (an old-style TAR
+    /// without the "ustar" mark).</summary>
     /// <exception cref="IOException">The file cannot be read (also <see cref="UnauthorizedAccessException"/>).</exception>
     /// <exception cref="NotSupportedException">A RAR or multi-volume ZIP archive, which this version cannot read.</exception>
     public static ArchiveKind? Detect(string path) => FormatSniffer.Sniff(path, ImportLimits.Default)?.Kind;

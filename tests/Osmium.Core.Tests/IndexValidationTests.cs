@@ -61,6 +61,57 @@ public class IndexValidationTests
         Assert.Contains("outside its block", e.Message);
     }
 
+    [Theory]
+    [InlineData("b", "a")]  // out of order
+    [InlineData("a", "a")]  // the same path twice, in bytes
+    [InlineData("ab", "a")] // a path before its own prefix
+    public void PathsThatAreNotInOrderAreCorrupt(string first, string second)
+    {
+        var idx = new ArchiveIndex();
+        idx.Entries.Add(new ArchiveEntry { Path = "x", Kind = EntryKind.Directory });
+        idx.Entries.Add(new ArchiveEntry { Path = "yy", Kind = EntryKind.Directory });
+        var raw = idx.Serialize();
+        // Each record: length, shared prefix (0), suffix length, the suffix. Swap in paths in the order a writer never uses.
+        int x = Array.IndexOf(raw, (byte)'x'), y = Array.IndexOf(raw, (byte)'y');
+        Assert.Equal(1, raw[x - 1]);
+        Assert.Equal(2, raw[y - 1]);
+        var crafted = raw[..(x - 3)]
+            .Concat(Record(first)).Concat(raw[(x + 3)..(y - 3)]).Concat(Record(second)).Concat(raw[(y + 4)..]).ToArray();
+        var e = Assert.ThrowsAny<IOException>(() => ArchiveIndex.Deserialize(crafted, 0, Reg));
+        Assert.IsType<CorruptDataException>(e);
+
+        static byte[] Record(string path) => [(byte)(path.Length + 4), 0, (byte)path.Length, .. System.Text.Encoding.UTF8.GetBytes(path), 1, 0];
+    }
+
+    [Fact]
+    public void BlocksWhoseOffsetsAddUpPastAnyFileAreCorrupt()
+    {
+        // Each frame length is within the reader's bound, but 4,097 of them add up past 2^63 and would wrap around.
+        var idx = new ArchiveIndex();
+        for (int i = 0; i < 4097; i++)
+            idx.Blocks.Add(new BlockInfo(i, 0, (long.MaxValue >> 12) - 1, 100, 0, new BlockDescriptor(PipelineSpec.Parse("store", Reg), [100])));
+        var e = Read(idx);
+        Assert.IsType<CorruptDataException>(e);
+    }
+
+    [Theory]
+    [InlineData(long.MaxValue, 10L)] // offset + length wraps around
+    [InlineData(-5L, 10L)]           // a negative offset
+    [InlineData(0L, -1L)]            // a negative length
+    public void TheWriterRefusesASegmentOutsideItsBlock(long offset, long length)
+    {
+        using var t = new TempDir();
+        using var w = new OsaWriter(t.Sub("a.osa"));
+        var data = new byte[100];
+        var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", Reg), data, CodecContext.None);
+        int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
+        var e = Assert.Throws<InvalidOperationException>(() => w.Finish([new ArchiveEntry
+        {
+            Path = "a.txt", Kind = EntryKind.File, Size = length, Segments = [new Segment(frame, offset, length)],
+        }], ct: TestContext.Current.CancellationToken));
+        Assert.Contains("invalid block region", e.Message);
+    }
+
     [Fact]
     public void BlockWithWrappedRawSizeIsCorrupt()
     {

@@ -51,6 +51,13 @@ internal sealed class FakeHost
         PushSettings();
     }
 
+    /// <summary>Sends log lines as the tray does once they are written.</summary>
+    public void Log(params LogEntry[] entries) => SendAsync(new LogAppended(entries)).GetAwaiter().GetResult();
+
+    /// <summary>Sends the log from the start, as the tray does on a new connection.</summary>
+    public void LogFromStart(params LogEntry[] entries) =>
+        SendAsync(new Desktop.Link.LogPage(entries) { Page = 0, Last = true }).GetAwaiter().GetResult();
+
     public int Count<T>() { lock (_lock) return Received.OfType<T>().Count(); }
 
     private async Task LoopAsync()
@@ -58,6 +65,8 @@ internal sealed class FakeHost
         while (await _t.ReceiveAsync() is { } m)
         {
             lock (_lock) Received.Add(m);
+            // The tray adds the window's lines to its log marked as the window's, then sends them back with the rest.
+            if (m is WindowLog w) await SendAsync(new LogAppended(w.Entries.Select(e => e with { Message = "window: " + e.Message }).ToList()));
             LinkMessage? reply = m switch
             {
                 ApplySettings a => Apply(a.Change),

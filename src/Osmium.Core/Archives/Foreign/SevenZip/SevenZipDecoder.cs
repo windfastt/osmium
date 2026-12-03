@@ -58,13 +58,24 @@ internal static class SevenZipDecoder
             sum = LimitGuard.Add(sum, c.Id switch
             {
                 0x21 when c.Props.Length == 1 && c.Props[0] <= 40 => Math.Min(XzDecoder.Lzma2DictSize(c.Props[0]), Math.Max(4096, outSize)),
-                0x030101 when c.Props.Length >= 5 => Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(c.Props.AsSpan(1)), Math.Max(4096, outSize)),
+                0x030101 when c.Props.Length >= 5 => LimitGuard.Add(Math.Min(BinaryPrimitives.ReadUInt32LittleEndian(c.Props.AsSpan(1)), Math.Max(4096, outSize)),
+                    LzmaLiteralBytes(c.Props[0])),
                 0x030401 when c.Props.Length >= 5 => BinaryPrimitives.ReadUInt32LittleEndian(c.Props.AsSpan(1)),
                 0x040202 => 8L << 20,
                 _ => 1L << 16,
             });
         }
         return sum;
+    }
+
+    /// <summary>The LZMA decoder's literal tables: 0x300 probabilities of 4 bytes for each of 2^(lc + lp) contexts
+    /// (12 MiB at lc 8, lp 4). A properties byte of 225 or more is damage, charged as nothing here and refused when
+    /// the coder is built.</summary>
+    internal static long LzmaLiteralBytes(byte properties)
+    {
+        if (properties >= 9 * 5 * 5) return 0;
+        int lc = properties % 9, lp = properties / 9 % 5;
+        return (0x300L * 4) << (lc + lp);
     }
 
     /// <summary>Opens the folder's result stream. <paramref name="key"/> derives the AES key from the coder's
@@ -75,17 +86,30 @@ internal static class SevenZipDecoder
     {
         LimitGuard.CheckMemory(name, Memory(f), limits);
         var packed = new Stream[f.PackedStreams.Count];
-        for (int j = 0; j < packed.Length; j++)
-        {
-            int index = f.FirstPackStream + j;
-            if (index >= db.PackSizes.Count) throw SevenZipHeader.Corrupt("damaged header");
-            long offset = db.PackOffset(index), size = db.PackSizes[index];
-            if (offset < 32 || size < 0 || offset > RandomAccess.GetLength(handle) - size) throw SevenZipHeader.Corrupt("the archive is truncated");
-            packed[j] = new FileSlice(handle, offset, size) { OnRead = onRead };
-        }
         var building = new HashSet<int>();
-        try { return Output(f.MainOut(), data: true); }
-        catch (OutOfMemoryException) { throw LimitGuard.MemoryRefusal(name, Memory(f)); }
+        try
+        {
+            for (int j = 0; j < packed.Length; j++)
+            {
+                int index = f.FirstPackStream + j;
+                if (index >= db.PackSizes.Count) throw SevenZipHeader.Corrupt("damaged header");
+                long offset = db.PackOffset(index), size = db.PackSizes[index];
+                if (offset < 32 || size < 0 || offset > RandomAccess.GetLength(handle) - size) throw SevenZipHeader.Corrupt("the archive is truncated");
+                packed[j] = new FileSlice(handle, offset, size) { OnRead = onRead };
+            }
+            return Output(f.MainOut(), data: true);
+        }
+        catch (OutOfMemoryException)
+        {
+            foreach (var p in packed) p?.Dispose();
+            throw LimitGuard.MemoryRefusal(name, Memory(f));
+        }
+        catch
+        {
+            // Coders built before the one that failed read from these; nothing else holds them.
+            foreach (var p in packed) p?.Dispose();
+            throw;
+        }
 
         // data: every byte this output gives the coder above it reaches the result (BCJ2's range-coder input is the
         // one exception: it is read at the start and used only at branch instructions).
@@ -140,7 +164,7 @@ internal static class SevenZipDecoder
             }
             case 0x030101:
             {
-                if (c.Props.Length != 5) throw SevenZipHeader.Corrupt("LZMA properties");
+                if (c.Props.Length != 5 || c.Props[0] >= 9 * 5 * 5) throw SevenZipHeader.Corrupt("LZMA properties");
                 var props = (byte[])c.Props.Clone();
                 long dict = BinaryPrimitives.ReadUInt32LittleEndian(props.AsSpan(1));
                 BinaryPrimitives.WriteUInt32LittleEndian(props.AsSpan(1), (uint)Math.Min(dict, Math.Max(4096, outSize)));
