@@ -1,3 +1,4 @@
+using System.IO;
 namespace Osmium.Ui.UiaProbe;
 
 /// <summary>An element of the automation tree as the probe sees it: its name, control type, patterns and children.</summary>
@@ -51,13 +52,6 @@ public static partial class Probe
     static partial void CompressScenario(ProbeContext ctx);
     /// <summary>The other pages' scenarios.</summary>
     static partial void PagesScenario(ProbeContext ctx);
-
-    /// <summary>Does nothing yet; the walk of the published app comes with the accessibility checks.</summary>
-    public static int Main(string[] args)
-    {
-        _ = args;
-        return 0;
-    }
 
     /// <summary>Runs the page scenarios on <paramref name="ctx"/>.</summary>
     internal static void RunScenarios(ProbeContext ctx)

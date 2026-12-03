@@ -101,8 +101,11 @@ internal static partial class Program
             AppLog.Info("Osmium's window is linked.");
             // Self-test switches count only when the tray's handshake said self-test.
             if (connection.Mode == LinkMode.SelfTest && parsed.SelfTest && parsed.SelfTestOut is { } outDir)
-                Avalonia.Threading.Dispatcher.UIThread.Post(() => SelfTest.SelfTest.RunLinked(host, life, outDir, parsed.SelfTestDark),
-                    Avalonia.Threading.DispatcherPriority.Background);
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (parsed.SelfTestProbe is { } page) SelfTest.SelfTest.ShowForProbe(host, page);
+                    else SelfTest.SelfTest.RunLinked(host, life, outDir, parsed.SelfTestDark);
+                }, Avalonia.Threading.DispatcherPriority.Background);
         };
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
     }

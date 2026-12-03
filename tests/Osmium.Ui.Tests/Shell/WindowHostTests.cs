@@ -54,6 +54,8 @@ public class WindowHostTests
         // Without the self-test switch, the run's folder and theme are not taken.
         var plain = WindowArgs.Parse(["--link", "x.link", "--selftest-out", "out", "--selftest-dark"]);
         Assert.Equal((null, false), (plain.SelfTestOut, plain.SelfTestDark));
+        Assert.Equal("shell", WindowArgs.Parse(["--selftest-window", "--selftest-out", "o", "--selftest-probe", "shell"]).SelfTestProbe);
+        Assert.Null(WindowArgs.Parse(["--selftest-probe", "shell"]).SelfTestProbe);
     }
 
     [Fact]

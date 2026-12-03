@@ -67,6 +67,24 @@ internal static partial class SelfTest
     }
 
     /// <summary>
+    /// The accessibility probe's run: the main window on <paramref name="page"/>, or for <c>shell</c> the main window and
+    /// the kit's two specimen windows ("Osmium kit a" and "b"). The process then waits (it never lingers out) until the
+    /// probe ends it.
+    /// </summary>
+    internal static void ShowForProbe(HostLink host, string page)
+    {
+        _ = host.BeginOperation("Accessibility probe");
+        host.ShowMain(PageNames.All.Contains(page) ? page : PageNames.Compress);
+        if (page != "shell") return;
+        foreach (var part in new[] { 1, 2 })
+            new Window
+            {
+                Width = 1040, Height = 740, Title = "Osmium kit " + (part == 1 ? "a" : "b"),
+                Content = new ScrollViewer { Content = new Kit.Specimen(part) },
+            }.Show();
+    }
+
+    /// <summary>
     /// The run in a real window process started by a tray process in self-test mode: every step, then the hand-over
     /// (the window's failure count and the queued tray checks), then the window process exits. The tray process runs
     /// its checks and ends the run.

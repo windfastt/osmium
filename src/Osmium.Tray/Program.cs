@@ -23,7 +23,9 @@ namespace Osmium.Tray;
 /// after a crash); otherwise this process becomes the tray host on its own Win32 message loop.
 /// <c>--selftest-aot-parity &lt;file&gt; [archives…]</c> writes the parity document (it reads and writes nothing of the
 /// user's). <c>--selftest-ui &lt;dir&gt; [dark]</c> runs the self-test in both processes, isolated from any Osmium the user
-/// runs (its own pipes, no mutex, every data folder under &lt;dir&gt;), and exits with 0 when no step failed.
+/// runs (its own pipes, no mutex, every data folder under &lt;dir&gt;), and exits with 0 when no step failed; with
+/// <c>--probe &lt;page&gt;</c> the window shows that page (<c>shell</c>: the shell and the kit) for the accessibility probe
+/// instead, and waits until the probe ends both processes.
 /// </summary>
 internal static class Program
 {
@@ -144,7 +146,12 @@ internal static class Program
         Step("the link's server");
         string outDir = Path.GetFullPath(cmd.Arg ?? "selftest");
         var selfTestRun = selfTest ? new SelfTest.TraySelfTest(outDir, dark, window, window.Handle) : null;
-        var starter = new WindowStarter(selfTest ? ["--selftest-out", outDir, .. dark ? new[] { "--selftest-dark" } : []] : null);
+        // "--probe <page>": the accessibility probe's run; the window shows the page (or the shell and the kit) and waits.
+        int probeAt = cmd.Paths is { } extra ? Array.FindIndex(extra, a => a == "--probe") : -1;
+        string? probe = probeAt >= 0 && probeAt + 1 < cmd.Paths!.Length ? cmd.Paths[probeAt + 1] : null;
+        var starter = new WindowStarter(selfTest
+            ? ["--selftest-out", outDir, .. dark ? new[] { "--selftest-dark" } : [], .. probe is null ? [] : new[] { "--selftest-probe", probe }]
+            : null);
         var launcher = new WindowLauncher(window, starter, new PipeLinkListener(link, mode), mode);
         TrayHost? host = null;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>

@@ -368,6 +368,16 @@ jobs:
           Get-ChildItem artifacts/selftest, artifacts/selftest/review -File -ErrorAction SilentlyContinue | Format-Table Name, Length
           if ($failed.Count -gt 0) { foreach ($f in $failed) { Write-Host "FAIL  $f" }; Fail ($failed -join '; ') }
           Write-Host 'ok    both runs passed, and the running Osmium was left alone'
+      - name: "Accessibility probe — the automation tree of the shell, the kit and the tray menu, and a keyboard pass"
+        timeout-minutes: 10
+        run: |
+          dotnet build tests/Osmium.Ui.UiaProbe -c Release
+          if ($LASTEXITCODE) { throw 'the probe did not build' }
+          $probe = Get-ChildItem tests/Osmium.Ui.UiaProbe/bin/Release -Recurse -Filter 'Osmium.Ui.UiaProbe.exe' | Select-Object -First 1
+          & $probe.FullName --app "artifacts/publish/${{ matrix.rid }}" --out artifacts/selftest/uia
+          $code = $LASTEXITCODE
+          Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) { Write-Host "::error title=Accessibility probe::the probe found problems (see uia-probe.log)"; exit 1 }
       - uses: actions/upload-artifact@v6
         if: always()
         with:
