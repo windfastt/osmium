@@ -102,8 +102,9 @@ one can replace the other.
 | `managed` | Built-in encoders; the library is never loaded |
 
 The mode is chosen once per process, before the first compression, and never changes afterwards, so one archive
-never mixes encoders: `NativeEncoders.Configure(mode)`, or else the `OSMIUM_ENCODERS` environment variable (`auto`,
-`native`, `managed`). An app setting and a command-line option that call `Configure` are planned. `Configure` after the first use throws, so a program can never believe a setting applied when it did
+never mixes encoders: `NativeEncoders.Configure(mode)` (the app calls it with its setting *Use only the built-in
+encoders* when its first job starts; the command line with `--encoders auto|native|managed`), or else the
+`OSMIUM_ENCODERS` environment variable (`auto`, `native`, `managed`). `Configure` after the first use throws, so a program can never believe a setting applied when it did
 not. Asking which encoders are active (the cluster's engine check, `osmium version`, About) also decides the mode.
 
 Everything that compresses with LZMA or Zstandard uses the active encoders: blocks, the planner's trial
@@ -112,9 +113,10 @@ compressions and the archive's index.
 ## If Osmium closes while compressing
 
 An access violation in native code ends the whole process, which .NET cannot catch, so every running job is lost.
-A planned change makes the app record when native compression is running, so that the next start, finding that
-record from a process that is gone, uses the built-in encoders for that session; until then, set
-`OSMIUM_ENCODERS=managed` to use them.
+The app therefore keeps a small file, `encoding.state` in the user's Local data folder (process id, start time), while
+a native encode runs. If the first job after the next start finds that file from a process that is gone, the app
+uses the built-in encoders until it is restarted, writes the reason in the Log and shows it once in that job's
+warnings. The command line has no such file; there `--encoders managed` chooses the built-in encoders.
 
 What an interrupted compression leaves: the archive being written, `<name>.partial-<8 hex digits>`, next to the
 destination. It never has the destination's name, so it is never mistaken for a finished archive, and an existing
@@ -185,8 +187,8 @@ An upgrade is a new generation (`native-2`), never a changed hash:
 
 An upstream fix that touches a file in `sources.files` is handled as an upgrade (above). The target is a patch
 release within 14 days of an upstream fix rated high or critical that affects the compiled encoder code, otherwise
-the next release. Until then the workaround is the built-in encoders, `OSMIUM_ENCODERS=managed`, which the
-advisory names.
+the next release. Until then the workaround is the built-in encoders: the app's setting *Use only the built-in
+encoders* or the command line's `--encoders managed`, which the advisory names.
 
 ## When a check fails
 
@@ -197,7 +199,8 @@ advisory names.
 - **Two builds of the same commit differ**: when their toolset records differ, the comparison is inconclusive and is
   re-run; otherwise it is a reproducibility failure to investigate.
 - **The memory cap is reached**: Osmium's memory estimate for that block is wrong. The block fails with a message
-  that says so and names `OSMIUM_ENCODERS=managed`; the estimate must be corrected, not the cap.
+  that says so and names the setting and the option for the built-in encoders; the estimate must be corrected, not
+  the cap.
 
 ## Licences
 

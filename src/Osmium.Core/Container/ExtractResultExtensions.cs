@@ -7,5 +7,6 @@ public static class ExtractResultExtensions
     /// (a folder that could not be created, a damaged block…), so that "the other files verified" is a fair thing to say.
     /// </summary>
     public static bool OnlyNewerVersionErrors(this ExtractResult result) =>
-        result.Errors.All(e => e.StartsWith("This archive needs a newer version of Osmium", StringComparison.Ordinal));
+        // Decided from the counts, never from the text: an error that quotes an archive could say anything.
+        result.Errors.Count == result.NewerVersionErrors;
 }

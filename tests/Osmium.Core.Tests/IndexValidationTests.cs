@@ -90,7 +90,7 @@ public class ExtractResultWordingTests
     public void OtherErrorsAreNotNewerVersionErrors()
     {
         var newer = "This archive needs a newer version of Osmium: block 3 uses method id 99.";
-        Assert.True(new ExtractResult(0, 1, 0, [newer]).OnlyNewerVersionErrors());
-        Assert.False(new ExtractResult(0, 1, 0, [newer, "sub: Access denied"]).OnlyNewerVersionErrors());
+        Assert.True(new ExtractResult(0, 1, 0, [newer]) { NewerVersionErrors = 1 }.OnlyNewerVersionErrors());
+        Assert.False(new ExtractResult(0, 1, 0, [newer, "sub: Access denied"]) { NewerVersionErrors = 1 }.OnlyNewerVersionErrors());
     }
 }

@@ -357,9 +357,9 @@ public sealed class NativeShimTests
         {
             var e = Assert.Throws<InvalidOperationException>(() => m.Encode(EncoderVectorTests.Input("mixed-1m17"), p, CodecContext.None));
             Assert.Contains("more memory than Osmium allows for this block", e.Message);
-            Assert.Contains("OSMIUM_ENCODERS=managed", e.Message);
-            Assert.DoesNotContain("--encoders", e.Message);
-            Assert.DoesNotContain("Use only the built-in encoders", e.Message);
+            Assert.Contains("Use only the built-in encoders", e.Message);
+            Assert.Contains("--encoders managed", e.Message);
+            Assert.DoesNotContain("OSMIUM_ENCODERS", e.Message);
             Assert.Equal(0UL, NativeEncode.LastStats.LiveBytesAfter);
         }
         finally

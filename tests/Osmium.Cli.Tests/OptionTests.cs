@@ -60,8 +60,11 @@ public sealed class OptionTests : IDisposable
         var some = await CliRunner.RunAsync(["t", zip, "--include", "*.txt"]);
         Assert.True(some.ExitCode == 0, some.Error);
         Assert.Contains("OK — 1 file(s) read.", some.Output);
+        // An --include that matches nothing tested nothing: a warning and a failed run, never an OK.
         var none = await CliRunner.RunAsync(["t", zip, "--include", "*.bin"]);
-        Assert.Contains("OK — 0 file(s) read.", none.Output);
+        Assert.Equal(2, none.ExitCode);
+        Assert.Contains("--include matched no file", none.Error);
+        Assert.DoesNotContain("OK", none.Output);
 
         // An archive that claims to expand far past 1,000 times its size: refused, and tested with --force.
         var bytes = File.ReadAllBytes(zip);

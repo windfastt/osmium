@@ -94,6 +94,7 @@ public sealed class JobManager : IDisposable
     private readonly Func<OsmiumSettings> _settings;
     private readonly Func<RuleSet> _globalRules;
     private readonly IRecycler? _recycler;
+    private readonly EncoderChoice? _encoders;
     private readonly List<Job> _jobs = [];
     private readonly object _lock = new();
     private readonly SemaphoreSlim _signal = new(0);
@@ -109,6 +110,20 @@ public sealed class JobManager : IDisposable
     /// wait until the settings that choose them have been applied.</summary>
     public event Action? FirstJobStarting;
     private int _firstJobStarted;
+    private int _encodersChosen;
+    private string? _encoderNotice;
+
+    /// <summary>
+    /// Chooses the process's encoders from the setting and the crash marker, once; later calls do nothing. The first
+    /// job calls it; so must anything that shows the engine fingerprint before a job ran (About), because reading the
+    /// fingerprint fixes the encoders. A notice about a crash goes into the first job's warnings.
+    /// </summary>
+    public void ChooseEncoders()
+    {
+        if (_encoders is null || Interlocked.Exchange(ref _encodersChosen, 1) != 0) return;
+        try { _encoderNotice = _encoders.Apply(_settings().Compression.BuiltInEncodersOnly); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _encoderNotice = "the encoder choice could not be read: " + e.Message; }
+    }
     public event Action<bool>? BusyChanged;
     public Func<string, string?>? PasswordPrompt { get; set; }
 
@@ -128,8 +143,12 @@ public sealed class JobManager : IDisposable
 
     /// <param name="recycler">Moves the originals of compress jobs to the Recycle Bin when the setting asks for it;
     /// without one, originals always stay.</param>
-    public JobManager(Func<OsmiumSettings> settings, Func<RuleSet> globalRules, string? historyFile = null, IRecycler? recycler = null)
+    /// <param name="encoders">Chooses the encoders when the first job starts (the setting and the crash marker);
+    /// without one, the process's default applies.</param>
+    public JobManager(Func<OsmiumSettings> settings, Func<RuleSet> globalRules, string? historyFile = null, IRecycler? recycler = null,
+        EncoderChoice? encoders = null)
     {
+        _encoders = encoders;
         _settings = settings;
         _globalRules = globalRules;
         _historyFile = historyFile;
@@ -229,6 +248,9 @@ public sealed class JobManager : IDisposable
     {
         if (Interlocked.Exchange(ref _firstJobStarted, 1) == 0)
         {
+            // The encoders are chosen first: whatever reads the engine fingerprint (FirstJobStarting) fixes them.
+            ChooseEncoders();
+            if (Interlocked.Exchange(ref _encoderNotice, null) is { } notice) lock (j.Log) j.Log.Add("warning: " + notice);
             try { FirstJobStarting?.Invoke(); }
             catch (Exception e) when (e is not OutOfMemoryException) { lock (j.Log) j.Log.Add("warning: " + e.Message); }
         }

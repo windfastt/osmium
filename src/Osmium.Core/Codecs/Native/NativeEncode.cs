@@ -105,10 +105,18 @@ internal static unsafe class NativeEncode
                 var stats = new OsnStats { Size = (uint)sizeof(OsnStats) };
                 nuint written = 0;
                 int status;
-                fixed (byte* src = input.Span)
-                fixed (byte* dst = output)
-                    status = api.LzmaEncode(src, (nuint)n, dst, (nuint)output.Length, &written, &p, &OnProgress,
-                        (void*)GCHandle.ToIntPtr(handle), memCap, &stats);
+                NativeEncoders.EncodeStarted();
+                try
+                {
+                    fixed (byte* src = input.Span)
+                    fixed (byte* dst = output)
+                        status = api.LzmaEncode(src, (nuint)n, dst, (nuint)output.Length, &written, &p, &OnProgress,
+                            (void*)GCHandle.ToIntPtr(handle), memCap, &stats);
+                }
+                finally
+                {
+                    NativeEncoders.EncodeEnded();
+                }
                 LastStats = stats;
                 if (state.Error != null) ExceptionDispatchInfo.Throw(state.Error);
                 Check(status, "LZMA", n, bound, stats);
@@ -146,10 +154,18 @@ internal static unsafe class NativeEncode
             var stats = new OsnStats { Size = (uint)sizeof(OsnStats) };
             nuint written = 0;
             int status;
-            fixed (byte* src = input.Span)
-            fixed (byte* dst = output)
-                status = api.ZstdEncode(src, (nuint)n, dst, (nuint)output.Length, &written, &p, &OnProgress,
-                    (void*)GCHandle.ToIntPtr(handle), memCap, &stats);
+            NativeEncoders.EncodeStarted();
+            try
+            {
+                fixed (byte* src = input.Span)
+                fixed (byte* dst = output)
+                    status = api.ZstdEncode(src, (nuint)n, dst, (nuint)output.Length, &written, &p, &OnProgress,
+                        (void*)GCHandle.ToIntPtr(handle), memCap, &stats);
+            }
+            finally
+            {
+                NativeEncoders.EncodeEnded();
+            }
             LastStats = stats;
             if (state.Error != null) ExceptionDispatchInfo.Throw(state.Error);
             Check(status, "Zstandard", n, bound, stats);
@@ -173,9 +189,8 @@ internal static unsafe class NativeEncode
             case Osn.EMemCap:
                 throw new InvalidOperationException(
                     $"The native {codec} encoder needed more memory than Osmium allows for this block: Osmium's memory " +
-                    "estimate for these settings is too low, so please report this. The limit is set by that estimate, " +
-                    "not by a setting; to compress now, set the environment variable OSMIUM_ENCODERS=managed, which " +
-                    "uses the built-in encoders.");
+                    "estimate for these settings is too low, so please report this. To compress now, turn on Use only the " +
+                    "built-in encoders (Settings, Compression) or run with --encoders managed.");
             case Osn.EOutputFull:
                 throw new InvalidOperationException(
                     $"Native {codec} encoder: the output of a {length}-byte block did not fit in its bound of {bound} bytes.");

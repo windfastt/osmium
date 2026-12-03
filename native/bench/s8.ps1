@@ -5,9 +5,11 @@
 
 .DESCRIPTION
   Each group is a set of sides. Every round runs every side once, compress and then extract, in an order that rotates
-  every round, so a change in the runner's load spreads over all sides. Per side it reports the archive size, the
-  median, minimum and maximum of compress wall and CPU time, CPU / wall, the median extract wall and the peak working
-  set. CPU time is the process's TotalProcessorTime (GetProcessTimes) and peak memory its PeakWorkingSetSize, both read
+  every round, so a change in the runner's load spreads over all sides. Per side it reports the smallest and largest
+  archive of the rounds, the median, minimum and maximum of compress wall and CPU time, CPU / wall, the median extract
+  wall, the peak working set and, for Osmium, whether every round wrote the same block frames (blocks_equal: an
+  archive's size alone can differ by a few bytes, see Get-BlockSignature). CPU time is the process's
+  TotalProcessorTime (GetProcessTimes) and peak memory its PeakWorkingSetSize, both read
   from the process handle after it exited. Threads are limited with the processor affinity, which the child process
   inherits. After the last round every archive's extracted files are checked against the corpus manifest.
 
@@ -91,8 +93,9 @@ function New-Side([string]$kind, [string]$label, [string[]]$options, [string]$ge
         Kind = $kind; Label = $label; Options = $options; Gen = $gen; Threads = $t; Test = $test
         Archive = Join-Path $work "a$($script:n).$ext"; Dest = Join-Path $work "x$($script:n)"
         EncWall = [System.Collections.Generic.List[double]]::new(); EncCpu = [System.Collections.Generic.List[double]]::new()
-        DecWall = [System.Collections.Generic.List[double]]::new(); Peak = 0.0; Size = 0L
-        Sizes = [System.Collections.Generic.HashSet[long]]::new()
+        DecWall = [System.Collections.Generic.List[double]]::new(); Peak = 0.0
+        Sizes = [System.Collections.Generic.List[long]]::new()
+        Blocks = [System.Collections.Generic.HashSet[string]]::new()
     }
 }
 function Both([string]$label, [string[]]$options, [int]$t) {
@@ -134,6 +137,41 @@ function Test-Extracted([string]$dest) {
     return 'ok'
 }
 
+<#
+  The block frames of an .osa archive (docs/FORMAT.md §1, §2), as one signature: their count and the SHA-256 of
+  every frame's length and bytes, in file order. The archive's file size can differ by a few bytes between two runs
+  of the same command (its id is random, and its compressed file list holds times), but its blocks must not: equal
+  signatures across rounds are what shows the encoders deterministic. Unencrypted archives only (the bench makes no
+  other).
+#>
+function Get-BlockSignature([string]$path) {
+    $f = [System.IO.File]::OpenRead($path)
+    try {
+        $r = [System.IO.BinaryReader]::new($f)
+        $f.Position = 32
+        $extLen = $r.ReadUInt32()
+        $f.Position = 36 + $extLen + 4
+        $sha = [System.Security.Cryptography.IncrementalHash]::CreateHash([System.Security.Cryptography.HashAlgorithmName]::SHA256)
+        $count = 0
+        while ($f.Position + 28 -le $f.Length - 32) {
+            $start = $f.Position
+            $head = $r.ReadBytes(28)
+            if ([System.Text.Encoding]::ASCII.GetString($head, 0, 4) -ne 'OBLK') { throw "${path}: no frame at offset ${start}" }
+            $flags = [System.BitConverter]::ToUInt32($head, 4)
+            if ($flags -band 2) { break }   # the index frame: the blocks end here
+            $length = [System.BitConverter]::ToInt64($head, 16)
+            $body = $r.ReadBytes([int]$length)
+            $sha.AppendData([System.BitConverter]::GetBytes($length))
+            $sha.AppendData($head)
+            $sha.AppendData($body)
+            $count++
+        }
+        return "${count}:" + [System.Convert]::ToHexString($sha.GetHashAndReset())
+    } finally {
+        $f.Dispose()
+    }
+}
+
 function Median($values) {
     $s = @($values | Sort-Object)
     $k = $s.Count
@@ -153,20 +191,23 @@ function Measure-Group([string]$title, $sides) {
         foreach ($s in $order) {
             $m = Invoke-Encode $s
             $s.EncWall.Add($m.Wall); $s.EncCpu.Add($m.Cpu); $s.Peak = [Math]::Max($s.Peak, $m.PeakMiB)
-            $s.Size = (Get-Item $s.Archive).Length; [void]$s.Sizes.Add($s.Size)
+            $s.Sizes.Add((Get-Item $s.Archive).Length)
+            if ($s.Kind -eq 'osmium') { [void]$s.Blocks.Add((Get-BlockSignature $s.Archive)) }
         }
         foreach ($s in $order) { $m = Invoke-Decode $s; $s.DecWall.Add($m.Wall) }
         Write-Host "   round $($r + 1) done, CPU load $(Get-Load) %"
     }
     "# $title; $Rounds interleaved rounds; CPU load $load % at the start, $(Get-Load) % at the end" | Add-Content $Out
-    "label`tsize`tenc_wall_med`tenc_wall_min`tenc_wall_max`tcpu_med`tcpu_min`tcpu_max`tcpu/wall`tdec_wall_med`tpeak_ws_MiB`tsizes_equal`tcheck" | Add-Content $Out
+    "label`tsize_min`tsize_max`tenc_wall_med`tenc_wall_min`tenc_wall_max`tcpu_med`tcpu_min`tcpu_max`tcpu/wall`tdec_wall_med`tpeak_ws_MiB`tblocks_equal`tcheck" | Add-Content $Out
     foreach ($s in $sides) {
         $w = Median $s.EncWall; $c = Median $s.EncCpu
         $min = { param($v) ($v | Measure-Object -Minimum).Minimum }
         $max = { param($v) ($v | Measure-Object -Maximum).Maximum }
-        ("{0}`t{1}`t{2:F2}`t{3:F2}`t{4:F2}`t{5:F2}`t{6:F2}`t{7:F2}`t{8:F2}`t{9:F2}`t{10:F0}`t{11}`t{12}" -f $s.Label, $s.Size, $w,
+        $blocksEqual = if ($s.Kind -eq 'osmium') { $s.Blocks.Count -eq 1 } else { 'n/a' }
+        ("{0}`t{1}`t{2}`t{3:F2}`t{4:F2}`t{5:F2}`t{6:F2}`t{7:F2}`t{8:F2}`t{9:F2}`t{10:F2}`t{11:F0}`t{12}`t{13}" -f $s.Label,
+            (& $min $s.Sizes), (& $max $s.Sizes), $w,
             (& $min $s.EncWall), (& $max $s.EncWall), $c, (& $min $s.EncCpu), (& $max $s.EncCpu), ($c / $w),
-            (Median $s.DecWall), $s.Peak, ($s.Sizes.Count -eq 1), (Test-Extracted $s.Dest)) | Add-Content $Out
+            (Median $s.DecWall), $s.Peak, $blocksEqual, (Test-Extracted $s.Dest)) | Add-Content $Out
         Remove-Item -Recurse -Force $s.Archive, $s.Dest -ErrorAction SilentlyContinue
     }
 }

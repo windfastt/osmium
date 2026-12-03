@@ -82,14 +82,14 @@ internal sealed class RulesPage : UserControl, IPage
     private RuleSet? Parse()
     {
         try { return RuleSet.Parse(_json.Text, RuleSet.LayerGlobal); }
-        catch (JsonException e) { Ui.Error("Invalid JSON: " + e.Message); return null; }
+        catch (Exception e) when (e is JsonException or FormatException) { Ui.Error("Invalid rules: " + e.Message); return null; }
     }
 
     private void RefreshList()
     {
         _list.Items.Clear();
         RuleSet? rs;
-        try { rs = RuleSet.Parse(_json.Text); } catch (JsonException) { return; }
+        try { rs = RuleSet.Parse(_json.Text); } catch (Exception e) when (e is JsonException or FormatException) { return; }
         foreach (var r in rs.Rules)
         {
             var m = r.Match;

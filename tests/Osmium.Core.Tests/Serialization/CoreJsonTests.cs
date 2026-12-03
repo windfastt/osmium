@@ -187,8 +187,9 @@ public class CoreJsonTests
     {
         const string json = """{ "version": 1, "rules": [ { "id": "r1", "colour": "red" } ] }""";
         var before = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<RuleSet>(json, ReflectionRules));
-        var now = Assert.Throws<JsonException>(() => RuleSet.Parse(json));
-        Assert.Equal(before.Message, now.Message);
+        // Now a FormatException that says where, around the same JSON error.
+        var now = Assert.Throws<FormatException>(() => RuleSet.Parse(json));
+        Assert.Equal(before.Message, Assert.IsType<JsonException>(now.InnerException).Message);
     }
 
     [Fact]

@@ -180,16 +180,24 @@ public sealed class RuleSet
 
     private static JsonTypeInfo<RuleSet> Json => CoreRulesJson.Relaxed.RuleSet;
 
-    public static RuleSet Load(string path, int layer = LayerGlobal)
-    {
-        var rs = JsonSerializer.Deserialize<RuleSet>(File.ReadAllText(path), Json) ?? new RuleSet();
-        for (int i = 0; i < rs.Rules.Count; i++) { rs.Rules[i].Layer = layer; rs.Rules[i].Order = i; }
-        return rs;
-    }
+    public static RuleSet Load(string path, int layer = LayerGlobal) => Read(File.ReadAllText(path), layer, System.IO.Path.GetFileName(path));
 
-    public static RuleSet Parse(string json, int layer = LayerJob)
+    public static RuleSet Parse(string json, int layer = LayerJob) => Read(json, layer, "the rules");
+
+    /// <summary>A rules document: JSON that is not valid is a <see cref="FormatException"/> naming the line and the
+    /// position; "rules": null means no rules; a rule that is null is refused, with its number.</summary>
+    private static RuleSet Read(string json, int layer, string what)
     {
-        var rs = JsonSerializer.Deserialize<RuleSet>(json, Json) ?? new RuleSet();
+        RuleSet rs;
+        try { rs = JsonSerializer.Deserialize<RuleSet>(json, Json) ?? new RuleSet(); }
+        catch (JsonException e)
+        {
+            string where = e.LineNumber is { } line ? $" at line {line + 1}, position {(e.BytePositionInLine ?? 0) + 1}" : "";
+            throw new FormatException($"{what} is not valid JSON{where}.", e);
+        }
+        rs.Rules ??= [];
+        int empty = rs.Rules.FindIndex(r => r is null);
+        if (empty >= 0) throw new FormatException($"{what}: rule {empty + 1} is null; every rule must be an object.");
         for (int i = 0; i < rs.Rules.Count; i++) { rs.Rules[i].Layer = layer; rs.Rules[i].Order = i; }
         return rs;
     }

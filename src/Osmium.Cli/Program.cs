@@ -132,10 +132,21 @@ namespace Osmium.Cli
                     ? PasswordNeedsAValue
                     : $"--{missing} needs a value: --{missing} <value>, or --{missing}=<value> for a value that starts with --.");
             a.Declared = known;
+            if (TooManyArguments(cmd, a.Positional.Count) is { } tooMany) return Fail(tooMany);
+            if (OutOfRange(a) is { } outOfRange) return Fail(outOfRange);
+            // The password options are checked once, before anything is read: never after an archive was half read.
+            if (known?.Contains("password") == true && a.Has("password") && a.Has("password-stdin")) return Fail(PasswordTwice);
+            if (EncodersFrom(a) is { } refusedEncoders) return Fail(refusedEncoders);
             using var cts = new CancellationTokenSource();
             Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); Console.Error.WriteLine("\nCancelling…"); };
+            // A terminal that closes (SIGHUP) and a request to stop (SIGTERM) cancel like Ctrl+C: nothing half written stays
+            // looking complete.
+            using var hangUp = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGHUP, Cancel);
+            using var terminate = System.Runtime.InteropServices.PosixSignalRegistration.Create(System.Runtime.InteropServices.PosixSignal.SIGTERM, Cancel);
+            void Cancel(System.Runtime.InteropServices.PosixSignalContext c) { c.Cancel = true; cts.Cancel(); }
             try
             {
+                BeforeCommand?.Invoke();
                 return cmd switch
                 {
                     "a" or "add" or "compress" => await Compress(a, cts.Token),
@@ -180,9 +191,96 @@ namespace Osmium.Cli
             {
                 return Fail(e);
             }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                // Anything else is a defect in Osmium: one line, and the details only when asked for.
+                return Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1"
+                    ? "Osmium stopped on an internal error: " + e
+                    : "Osmium stopped on an internal error. Run again with OSMIUM_DEBUG=1 for the details, and please report it.");
+            }
         }
 
+        /// <summary>Tests only: runs before the command.</summary>
+        internal static Action? BeforeCommand { get; set; }
+
         private static int Fail(string msg) { Console.Error.WriteLine("error: " + msg); return 1; }
+
+        /// <summary>The most arguments each command with a fixed number takes, and how its message says what it takes.</summary>
+        private static readonly Dictionary<string, (int Max, string Takes)> Arity = AliasesOf<(int, string)>(new()
+        {
+            [["x", "extract"]] = (2, "an archive and an optional destination"),
+            [["l", "list"]] = (1, "one archive"),
+            [["t", "test"]] = (1, "one archive"),
+            [["i", "info"]] = (1, "one archive"),
+            [["explain"]] = (1, "one archive"),
+            [["salvage"]] = (2, "an archive and a destination"),
+            [["lab", "bench"]] = (1, "one file"),
+            [["tune"]] = (1, "one file"),
+            [["rules"]] = (2, "'check' and one rules file"),
+            [["methods"]] = (0, "no arguments"),
+            [["profiles"]] = (0, "no arguments"),
+            [["worker"]] = (0, "no arguments"),
+            [["keygen"]] = (0, "no arguments"),
+            [["version", "--version"]] = (0, "no arguments"),
+            [["license", "licence", "--license"]] = (0, "no arguments"),
+        });
+
+        private static Dictionary<string, T> AliasesOf<T>(Dictionary<string[], T> byNames)
+        {
+            var map = new Dictionary<string, T>(StringComparer.Ordinal);
+            foreach (var (names, value) in byNames)
+                foreach (var n in names) map[n] = value;
+            return map;
+        }
+
+        /// <summary>
+        /// The numbers a command takes, checked before anything is scanned, read or written: --threads 1 to 1,024,
+        /// --mem at least 1 MiB, --block 64 KiB to 2 GiB, --decode-speed 0 to 2. A number outside says "value out of
+        /// range" (none is silently taken as another value).
+        /// </summary>
+        internal static string? OutOfRange(Args a)
+        {
+            string? Check(string name, long value, long min, long max, string range) =>
+                value < min || value > max ? $"--{name} {a.Get(name)}: value out of range ({range})." : null;
+            var declared = a.Declared;
+            bool Given(string n) => declared?.Contains(n) == true && a.Has(n);
+            try
+            {
+                return Ranges();
+            }
+            catch (ArgumentException e) { return e.Message; }   // not a number at all
+
+            string? Ranges() => (Given("threads") ? Check("threads", a.Int("threads", 1), 1, 1024, "1 to 1,024") : null)
+                ?? (Given("mem") ? Check("mem", a.Size("mem", 1L << 20), 1L << 20, long.MaxValue, "at least 1M") : null)
+                ?? (Given("block") ? Check("block", a.Size("block", 1L << 20), 64L << 10, 2L << 30, "64K to 2G") : null)
+                ?? (Given("decode-speed") ? Check("decode-speed", a.Int("decode-speed", 0), 0, 2, "0 to 2") : null);
+        }
+
+        /// <summary>"osmium t takes one archive; 3 were given": a command never ignores an argument (a script that
+        /// tests two archives must not be told both are fine). Checked before anything is read or written.</summary>
+        internal static string? TooManyArguments(string cmd, int given) =>
+            Arity.TryGetValue(cmd, out var arity) && given > arity.Max
+                ? $"osmium {cmd} takes {arity.Takes}; {given} {(given == 1 ? "was" : "were")} given."
+                : null;
+
+        /// <summary>
+        /// --encoders auto|native|managed, for the commands that compress: chooses the encoders before anything uses
+        /// them (auto: the native ones when they load; native: required; managed: the built-in ones, and the native
+        /// library is never loaded). Returns a refusal, or null.
+        /// </summary>
+        internal static string? EncodersFrom(Args a)
+        {
+            if (a.Declared?.Contains("encoders") != true || a.Get("encoders") is not { } value) return null;
+            if (!Osmium.Core.Codecs.Native.NativeEncoders.TryParse(value, out var mode))
+                return $"--encoders must be auto, native or managed (got {Osmium.Core.Text.DisplayText.Escape(value)}).";
+            ConfigureEncoders(mode,
+                mode == Osmium.Core.Codecs.Native.EncoderMode.Managed ? "the built-in encoders were chosen with --encoders managed" : null);
+            return null;
+        }
+
+        /// <summary>What --encoders calls (tests replace it: the choice holds for the whole process).</summary>
+        internal static Action<Osmium.Core.Codecs.Native.EncoderMode, string?> ConfigureEncoders { get; set; } =
+            Osmium.Core.Codecs.Native.NativeEncoders.Configure;
 
         /// <summary>The memory refusal, with the --mem that lifts it when one can: not when the system lacks the free
         /// memory, nor when the PC has less memory than it needs.</summary>
@@ -208,7 +306,7 @@ namespace Osmium.Cli
         {
             [["a", "add", "compress"]] = Options([.. PasswordOptions, .. PlanOptionNames, "profile", "exclude", "encrypt", "protection", "kdf-iterations",
                 "hide-sizes", "workers", "cluster-key", "allow-remote-encrypted", "ship-symmetric", "no-verify", "overwrite", "explain", "no-plan-log",
-                "quiet", "q", "spare-copies"]),
+                "quiet", "q", "spare-copies", "encoders"]),
             [["x", "extract"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "overwrite", "skip", "rename", "include", "force", "quiet", "q"]),
             [["l", "list"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "force", "v", "verbose"]),
             [["t", "test"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "include", "force", "quiet", "q"]),
@@ -216,12 +314,13 @@ namespace Osmium.Cli
             [["i", "info"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "force"]),
             [["explain"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions]),
             [["analyze"]] = Options(),
-            [["lab", "bench"]] = Options("profile", "sample", "candidates"),
-            [["tune"]] = Options([.. PlanOptionNames, "profile", "export-rule"]),
+            [["lab", "bench"]] = Options("profile", "sample", "candidates", "encoders"),
+            // tune measures one file with the built-in rules and without chunk deduplication: no --rules or --dedup.
+            [["tune"]] = Options([.. PlanOptionNames.Except(["rules", "dedup", "dedup-chunks"]), "profile", "export-rule", "encoders"]),
             [["methods"]] = Options(),
             [["profiles"]] = Options(),
             [["rules"]] = Options(),
-            [["worker"]] = Options("key", "port", "bind", "slots", "mem", "name", "no-discovery"),
+            [["worker"]] = Options("key", "port", "bind", "slots", "mem", "name", "no-discovery", "encoders"),
             [["keygen"]] = Options(),
             [["version", "--version"]] = Options(),
             [["license", "licence", "--license"]] = Options(),
@@ -238,8 +337,9 @@ namespace Osmium.Cli
         /// <summary>The archive named first is in a format other than .osa (the .osa code path is unchanged).</summary>
         private static bool Foreign(Args a) => a.Positional.Count > 0 && ForeignKind(a.Positional[0]) is not null;
 
+        // An error message may quote an archive (a name, a stored text): it is shown escaped.
         private static int Fail(Exception e) =>
-            Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1" ? e.ToString() : e.Message);
+            Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1" ? e.ToString() : Esc(e.Message));
 
         private static void Usage() => Console.WriteLine("""
             Osmium — maximum-ratio archiver
@@ -261,6 +361,8 @@ namespace Osmium.Cli
                   --no-verify   --overwrite   --explain   --no-plan-log
                   --spare-copies auto|always|never   a spare copy of the file list and header at the end (default auto:
                                  for archives of 1 MiB and more whose file list is small next to their data)
+                  --encoders auto|native|managed   LZMA and Zstandard encoders: native when they load (auto, the default),
+                                 required (native), or Osmium's built-in ones (managed); also for lab, tune and worker
               a <archive.zip> <files/dirs…>   Write a ZIP file (not encrypted)   --exclude "…"   --no-verify   --overwrite
               x <archive> [dest]     Extract   (--overwrite | --skip | --rename, --include glob, --force)
               l <archive> [-v]       List contents        t <archive>    Test (full decode + checksums)
@@ -297,6 +399,7 @@ namespace Osmium.Cli
         private static int Version()
         {
             Console.WriteLine("osmium " + (typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "?"));
+            Console.WriteLine("Encoders: " + Osmium.Core.Codecs.Native.NativeEncoders.Describe());
             Console.WriteLine("MIT License, provided as is without warranty. Run 'osmium license' for the license and third-party notices.");
             return 0;
         }
@@ -328,12 +431,15 @@ namespace Osmium.Cli
         private const string PasswordNeedsAValue =
             "--password needs a value: --password-stdin reads it from standard input, or give --password <password> (--password=<password> for one that starts with --).";
 
-        internal static string? Password(Args a)
+        private const string PasswordTwice = "Give the password once: with --password-stdin or with --password, not both.";
+
+        /// <param name="reading">For opening an archive: an empty password is then a password like any other (an
+        /// archive made elsewhere may have one); it never protects a new archive.</param>
+        internal static string? Password(Args a, bool reading = false)
         {
             if (a.PasswordRead) return a.CachedPassword;
             string? pw;
-            if (a.Has("password-stdin") && a.Has("password"))
-                throw new ArgumentException("Give the password once: with --password-stdin or with --password, not both.");
+            if (a.Has("password-stdin") && a.Has("password")) throw new ArgumentException(PasswordTwice);
             if (a.Has("password-stdin")) pw = ReadPasswordLine();
             else if (a.Has("password"))
             {
@@ -342,7 +448,8 @@ namespace Osmium.Cli
                 Console.Error.WriteLine("warning: a password given with --password can be seen by other programs on this computer; --password-stdin keeps it private.");
             }
             else return null;
-            if (string.IsNullOrEmpty(pw)) throw new ArgumentException("An empty password cannot protect an archive.");
+            if (string.IsNullOrEmpty(pw) && !reading) throw new ArgumentException("An empty password cannot protect an archive.");
+            pw ??= "";
             a.CachedPassword = pw;
             a.PasswordRead = true;
             return pw;
@@ -368,11 +475,12 @@ namespace Osmium.Cli
             catch (System.Text.DecoderFallbackException) { throw new ArgumentException("The password on standard input is not UTF-8 text."); }
         }
 
-        internal static PlanOptions PlanOptionsFrom(Args a, Profile profile, Action<string> log, Action<string, double>? progress = null)
+        /// <param name="tuning">For tune: the built-in rules only, and no chunk deduplication (it measures one file).</param>
+        internal static PlanOptions PlanOptionsFrom(Args a, Profile profile, Action<string> log, Action<string, double>? progress = null, bool tuning = false)
         {
             var rules = RuleSet.BuiltIn();
-            if (a.Get("rules") is { } rf) rules = RuleSet.Combine(rules, RuleSet.Load(rf, RuleSet.LayerJob));
-            var dedup = a.Get("dedup")?.ToLowerInvariant() switch
+            if (!tuning && a.Get("rules") is { } rf) rules = RuleSet.Combine(rules, RuleSet.Load(rf, RuleSet.LayerJob));
+            var dedup = tuning ? DedupMode.Off : a.Get("dedup")?.ToLowerInvariant() switch
             {
                 "off" => DedupMode.Off, "files" => DedupMode.Files, "chunks" => DedupMode.Chunks, null => (DedupMode?)null,
                 var v => throw new ArgumentException($"--dedup must be off, files or chunks (got {v})"),
@@ -383,7 +491,7 @@ namespace Osmium.Cli
                 Rules = rules,
                 Threads = a.Int("threads", Environment.ProcessorCount),
                 MemoryBudget = a.Size("mem", MemoryBudgets.Default()),
-                Dedup = a.Has("dedup-chunks") ? DedupMode.Chunks : dedup,
+                Dedup = !tuning && a.Has("dedup-chunks") ? DedupMode.Chunks : dedup,
                 BlockCap = a.Has("block") ? a.Size("block", 0) : null,
                 DecodeSpeedWeight = a.Int("decode-speed", 0),
                 AllowExperimental = a.Has("experimental") || profile.Experimental,
@@ -515,7 +623,7 @@ namespace Osmium.Cli
         private static OsaReader Open(Args a, string path)
         {
             var r = OsaReader.Open(path, ReadOptions(a));
-            foreach (var w in r.Warnings) Console.Error.WriteLine("warning: " + w);
+            foreach (var w in r.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
             return r;
         }
 
@@ -527,7 +635,7 @@ namespace Osmium.Cli
         /// </summary>
         internal static OsaOpenOptions ReadOptions(Args a) => new()
         {
-            Password = () => Password(a) ?? PromptPassword(),
+            Password = () => Password(a, reading: true) ?? PromptPassword(),
             KdfMemoryLimit = a.Size("mem", MemoryBudgets.Default()),
             Protection = a.Has("allow-weak-protection") ? Osmium.Core.Crypto.ProtectionPolicy.AllowWeak : Osmium.Core.Crypto.ProtectionPolicy.Default,
             AllowSlowKdf = a.Has("allow-slow-kdf"),
@@ -591,34 +699,96 @@ namespace Osmium.Cli
         private static int Extract(Args a, CancellationToken ct)
         {
             if (a.Positional.Count < 1) return Fail("usage: osmium x <archive> [destination]");
-            using var r = Open(a, a.Positional[0]);
             // The default folder is named as for every other format: "...osa" gives "...osa files", never "..".
             string dest = a.Positional.Count > 1 ? a.Positional[1]
                 : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(a.Positional[0]))!, Osmium.Core.Archives.ArchiveSources.StemOf(a.Positional[0]));
+            if (a.Positional.Count == 1 && IsLink(dest)) return Fail(DerivedLink(dest));
+            var patterns = IncludePatterns(a);
+            Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => x.IsMatch(e.Path));
+            using var r = Open(a, a.Positional[0]);
+            if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
             var mode = a.Has("overwrite") ? OverwriteMode.Overwrite : a.Has("skip") ? OverwriteMode.Skip : OverwriteMode.Rename;
-            if (r.ExpansionFactor > 200 && !a.Has("force"))
-                return Fail($"archive expands {r.ExpansionFactor:F0}× (heavy dedup or a decompression bomb); re-run with --force to continue.");
-            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(dest))!);
-            if (drive.IsReady && drive.AvailableFreeSpace < r.TotalUnpacked && !a.Has("force"))
-                return Fail($"not enough free space: need {Fmt.Bytes(r.TotalUnpacked)}, have {Fmt.Bytes(drive.AvailableFreeSpace)}.");
-            Func<ArchiveEntry, bool>? sel = null;
-            if (a.Get("include") is { } inc)
+            // The same checks as for every other format, on what is selected: how far it expands, and the free space it
+            // needs (a volume that does not say, such as a network share, is not refused for it).
+            long selected = r.Entries.Where(e => !e.IsDirectory && (sel?.Invoke(e) ?? true)).Sum(e => e.Size);
+            if (!a.Has("force"))
             {
-                var rx = inc.Split(',').Select(Glob.ToRegex).ToList();
-                sel = e => rx.Any(x => x.IsMatch(e.Path));
+                CheckExpansion(selected, r.FileLength);
+                if (FreeSpaceShortfall(dest, selected) is { } shortfall) return Fail(shortfall);
             }
             var progress = new ProgressLine(a.Has("quiet"));
             var sw = Stopwatch.StartNew();
             var res = Extractor.Extract(r, dest, sel, new ExtractOptions { Overwrite = mode, MemoryBudget = a.Size("mem", MemoryBudgets.Default()) },
                 new Progress<ExtractProgress>(p => progress.Update($"Extracting {Fmt.Pct(p.BytesDone, p.BytesTotal)}  {p.FilesDone}/{p.FilesTotal} files")), ct);
             progress.Done();
-            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + e);
-            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + w);
+            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
+            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
             int newer = res.FilesNeedingNewerVersion, damaged = res.FilesFailed - newer;
             Console.WriteLine($"Extracted {res.FilesOk} file(s) to {dest} in {sw.Elapsed.TotalSeconds:F1}s{(res.FilesSkipped > 0 ? $", {res.FilesSkipped} skipped" : "")}" +
+                              $"{(res.SkippedUnsafe > 0 ? $", {res.SkippedUnsafe} refused (unsafe names)" : "")}" +
                               $"{(damaged > 0 ? $", {damaged} FAILED" : "")}{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}");
             return res.FilesFailed == 0 && res.Errors.Count == 0 ? 0 : 2;
         }
+
+        /// <summary>
+        /// The patterns of --include for x and t, every format: a comma-separated list of globs, each trimmed, empty
+        /// ones dropped ("*.txt, *.md" is two patterns). One that is all commas or blanks is an error, not "everything".
+        /// </summary>
+        internal static List<System.Text.RegularExpressions.Regex>? IncludePatterns(Args a)
+        {
+            if (a.Get("include") is not { } include) return null;
+            var globs = include.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            if (globs.Length == 0) throw new ArgumentException("--include needs at least one pattern, such as --include \"*.txt,docs/**\".");
+            // "docs" and "docs/" also select everything under a folder of that name.
+            return [.. globs.Select(g => g.TrimEnd('/')).Where(g => g.Length > 0).SelectMany(g => new[] { Glob.ToRegex(g), Glob.ToRegex(g + "/**") })];
+        }
+
+        /// <summary>--include that matched no file: a warning, and a run that did not do what it was asked.</summary>
+        private static int NothingIncluded()
+        {
+            Console.Error.WriteLine("warning: --include matched no file in the archive; nothing was done.");
+            return 2;
+        }
+
+        /// <summary>The import limit on expansion (more than 1,000 times the archive's size, and more than 1 GiB),
+        /// applied to what is selected.</summary>
+        private static void CheckExpansion(long output, long archiveLength)
+        {
+            var limits = Osmium.Core.Archives.ImportLimits.Default;
+            if (output > limits.ExpansionFloorBytes && output > limits.MaxExpansionRatio * archiveLength)
+                throw new Osmium.Core.Archives.ExpansionLimitException(limits.MaxExpansionRatio, output);
+        }
+
+        /// <summary>The free space a selection needs at the destination, as for every other format: what stays free
+        /// afterwards must be the larger of 1 GiB and 2 % of the drive. Null when it fits, or when the volume does not
+        /// say (a network share given by its UNC path, for one).</summary>
+        private static string? FreeSpaceShortfall(string destination, long output)
+        {
+            if (output <= 0) return null;
+            long free, size;
+            try
+            {
+                var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(destination))!);
+                if (!drive.IsReady) return null;
+                free = drive.AvailableFreeSpace;
+                size = drive.TotalSize;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
+            var limits = Osmium.Core.Archives.ImportLimits.Default;
+            double reserve = Math.Max(limits.FreeSpaceReserveBytes, limits.FreeSpaceReserveFraction * size);
+            return (double)free - output >= reserve ? null
+                : $"not enough free space: the files need {Fmt.Bytes(output)} and {Fmt.Bytes((long)reserve)} must stay free, but the drive has {Fmt.Bytes(free)} free; re-run with --force to continue.";
+        }
+
+        /// <summary>The destination is a link or junction: a derived destination is never followed through one.</summary>
+        internal static bool IsLink(string path)
+        {
+            try { return new DirectoryInfo(path) is { Exists: true, LinkTarget: not null } || new FileInfo(path) is { Exists: true, LinkTarget: not null }; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
+        }
+
+        internal static string DerivedLink(string dest) =>
+            $"{Esc(dest)} is a link: give the destination folder to extract into explicitly.";
 
         /// <summary>"N file(s) damaged, M file(s) need a newer version of Osmium" for a test or extract that did not verify.</summary>
         private static string FailureSummary(ExtractResult res)
@@ -635,12 +805,16 @@ namespace Osmium.Cli
         private static int Test(Args a, CancellationToken ct)
         {
             if (a.Positional.Count < 1) return Fail("usage: osmium t <archive>");
+            var patterns = IncludePatterns(a);
+            Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => x.IsMatch(e.Path));
             using var r = Open(a, a.Positional[0]);
+            if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
+            if (!a.Has("force")) CheckExpansion(r.Entries.Where(e => !e.IsDirectory && (sel?.Invoke(e) ?? true)).Sum(e => e.Size), r.FileLength);
             var progress = new ProgressLine(a.Has("quiet"));
-            var res = Extractor.Test(r, new Progress<ExtractProgress>(p => progress.Update($"Testing {Fmt.Pct(p.BytesDone, p.BytesTotal)}")), ct);
+            var res = Extractor.Test(r, sel, new Progress<ExtractProgress>(p => progress.Update($"Testing {Fmt.Pct(p.BytesDone, p.BytesTotal)}")), ct);
             progress.Done();
-            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + e);
-            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + w);
+            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
+            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
             bool ok = res.FilesFailed == 0 && res.Errors.Count == 0;
             if (!ok)
             {
@@ -662,7 +836,7 @@ namespace Osmium.Cli
         {
             if (a.Positional.Count < 2) return Fail("usage: osmium salvage <archive> <destination>");
             var progress = new ProgressLine(a.Has("quiet"));
-            var res = Salvage.Run(a.Positional[0], a.Positional[1], () => Password(a) ?? PromptPassword(), new SalvageOptions
+            var res = Salvage.Run(a.Positional[0], a.Positional[1], () => Password(a, reading: true) ?? PromptPassword(), new SalvageOptions
             {
                 Overwrite = a.Has("overwrite") ? OverwriteMode.Overwrite : a.Has("skip") ? OverwriteMode.Skip : OverwriteMode.Rename,
                 MaxExpansion = a.Has("force") ? double.PositiveInfinity : 200,
@@ -675,8 +849,8 @@ namespace Osmium.Cli
                 Progress = p => progress.Update($"{p.Phase} {Fmt.Pct(p.Done, p.Total)}"),
             }, ct);
             progress.Done();
-            if (res.Refused is not null) return Fail(res.Refused + "; re-run with --force to continue.");
-            foreach (var line in res.Summary()) Console.WriteLine(line);
+            if (res.Refused is not null) return Fail(Esc(res.Refused) + "; re-run with --force to continue.");
+            foreach (var line in res.Summary()) Console.WriteLine(Esc(line));
             return res.ExitCode; // 0 everything recovered, 2 something was lost
         }
 
@@ -695,9 +869,9 @@ namespace Osmium.Cli
             bool v = a.Has("v") || a.Has("verbose");
             foreach (var e in r.Entries)
             {
-                if (e.IsDirectory) { if (v) Console.WriteLine($"{"<dir>",14}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {e.Path}/"); continue; }
-                string method = v && e.Segments.Count > 0 ? "  " + r.Blocks[e.Segments[0].Frame].Descriptor.Spec : "";
-                Console.WriteLine($"{e.Size,14:N0}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {e.Path}{method}");
+                if (e.IsDirectory) { if (v) Console.WriteLine($"{"<dir>",14}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {Esc(e.Path)}/"); continue; }
+                string method = v && e.Segments.Count > 0 ? "  " + Esc(r.Blocks[e.Segments[0].Frame].Descriptor.Spec.ToString()) : "";
+                Console.WriteLine($"{e.Size,14:N0}  {e.ModifiedUtc?.ToLocalTime():yyyy-MM-dd HH:mm}  {Esc(e.Path)}{method}");
             }
             Console.WriteLine($"{r.TotalUnpacked,14:N0}  {r.Entries.Count(e => !e.IsDirectory)} file(s) in {Fmt.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             return 0;
@@ -718,20 +892,20 @@ namespace Osmium.Cli
             }
             using var r = Open(a, a.Positional[0]);
             Console.WriteLine($"Archive:      {r.Path}");
-            Console.WriteLine($"Format:       .osa {Osa.Major}.{r.Header.Minor}   created by {Osmium.Core.Text.DisplayText.Escape(r.Creator ?? "?")}");
+            Console.WriteLine($"Format:       .osa {Osa.Major}.{r.Header.Minor}   created by {Esc(r.Creator ?? "?")}");
             Console.WriteLine($"Spare copy:   {SpareCopyText(r.SpareCopyStatus)}");
             Console.WriteLine($"Encrypted:    {EncryptedText(r)}");
             Console.WriteLine($"Experimental: {(r.Header.Experimental ? "yes" : "no")}");
-            Console.WriteLine($"Profile:      {r.Index.MetaString("profile") ?? "?"}");
+            Console.WriteLine($"Profile:      {Esc(r.Index.MetaString("profile") ?? "?")}");
             Console.WriteLine($"Content:      {r.Entries.Count(e => !e.IsDirectory):N0} files, {r.Entries.Count(e => e.IsDirectory):N0} dirs, {Fmt.Bytes(r.TotalUnpacked)}");
             Console.WriteLine($"Archive size: {Fmt.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             Console.WriteLine($"Dedup:        {Fmt.Bytes(r.TotalUnpacked - r.TotalStoredRaw)} saved by deduplication");
             Console.WriteLine($"Extract cost: ~{Fmt.Duration(r.EstimatedDecodeSeconds)} single-core, ≤ {Fmt.Bytes(r.MaxBlockDecodeMemory)} RAM per block");
             Console.WriteLine($"Blocks ({r.Blocks.Count}):");
             foreach (var b in r.Blocks)
-                Console.WriteLine($"  #{b.Frame,-4} {Fmt.Bytes(b.RawSize),10} → {Fmt.Bytes(b.PackedSize),10}  {b.Descriptor.Spec}");
+                Console.WriteLine($"  #{b.Frame,-4} {Fmt.Bytes(b.RawSize),10} → {Fmt.Bytes(b.PackedSize),10}  {Esc(b.Descriptor.Spec.ToString())}");
             if (r.NewerVersion is { } newer)
-                Console.WriteLine($"Note: {newer.Message} Blocks marked \"needs a newer Osmium\" cannot be extracted by this version; the others can.");
+                Console.WriteLine($"Note: {Esc(newer.Message)} Blocks marked \"needs a newer Osmium\" cannot be extracted by this version; the others can.");
             return 0;
         }
 
@@ -748,7 +922,7 @@ namespace Osmium.Cli
             if (a.Positional.Count < 1) return Fail("usage: osmium explain <archive>");
             using var r = Open(a, a.Positional[0]);
             if (!r.Index.Metadata.TryGetValue("plan", out var json)) return Fail("this archive has no plan log (made with --no-plan-log)");
-            foreach (var line in System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? []) Console.WriteLine(line);
+            foreach (var line in System.Text.Json.JsonSerializer.Deserialize<string[]>(json) ?? []) Console.WriteLine(Esc(line ?? ""));
             return 0;
         }
 
@@ -774,6 +948,11 @@ namespace Osmium.Cli
             var profile = Profile.ByName(a.Get("profile", "insane"));
             var an = Sniffer.Analyze(path, profile.SampleWindows);
             long sampleLen = a.Size("sample", 4L << 20);
+            if (new FileInfo(path).Length == 0)
+            {
+                Console.WriteLine($"{path}: empty file, nothing to measure.");
+                return 0;
+            }
             byte[] data;
             using (var h = File.OpenHandle(path))
                 data = new FileInfo(path).Length <= sampleLen ? File.ReadAllBytes(path) : Sniffer.SampleBody(h, new FileInfo(path).Length, (int)(sampleLen / 65536));
@@ -802,12 +981,10 @@ namespace Osmium.Cli
                 }
                 catch (Exception e) when (e is not OperationCanceledException) { Console.WriteLine($"{"FAILED",12}  {s}: {e.Message}"); }
             }
-            if (rows.Count > 0)
-            {
-                var best = rows.MinBy(r => r.size);
-                Console.WriteLine($"\nBest: {best.s}  ({Fmt.Bytes(best.size)}, {(double)best.size / data.Length:P2})");
-            }
             await Task.CompletedTask;
+            if (rows.Count == 0) return Fail("no candidate compressed the sample.");
+            var best = rows.MinBy(r => r.size);
+            Console.WriteLine($"\nBest: {best.s}  ({Fmt.Bytes(best.size)}, {(double)best.size / data.Length:P2})");
             return 0;
         }
 
@@ -817,20 +994,28 @@ namespace Osmium.Cli
             var path = Path.GetFullPath(a.Positional[0]);
             var profile = Profile.ByName(a.Get("profile", "insane"));
             var scan = Scanner.Scan([path]);
-            var po = PlanOptionsFrom(a, profile with { RaceTopTwo = false }, Console.WriteLine);
+            var po = PlanOptionsFrom(a, profile with { RaceTopTwo = false }, Console.WriteLine, tuning: true);
             var plan = await new Planner(po).BuildAsync(scan, ct);
             foreach (var line in plan.Groups.SelectMany(g => g.Explain)) Console.WriteLine(line);
             var g = plan.Groups.FirstOrDefault();
             if (g?.Spec is null) return Fail("nothing to tune");
-            var raw = File.ReadAllBytes(path);
+            // A file larger than one block is measured on a sample of a block's size, as a block of it would be.
+            long size = new FileInfo(path).Length, cap = po.BlockCap ?? profile.BlockCap;
+            byte[] raw;
+            if (size <= cap) raw = File.ReadAllBytes(path);
+            else
+                using (var h = File.OpenHandle(path))
+                    raw = Sniffer.SampleBody(h, size, (int)Math.Max(1, cap / 65536));
             var (_, payload) = PipelineExecutor.Encode(g.Spec, raw, new CodecContext { Token = ct });
-            Console.WriteLine($"\nBest pipeline: {g.Spec}\nFull file: {Fmt.Bytes(raw.Length)} → {Fmt.Bytes(payload.Length)} ({(double)payload.Length / Math.Max(1, raw.Length):P2})");
+            Console.WriteLine($"\nBest pipeline: {g.Spec}\n{(size <= cap ? "Full file" : $"Sample of {Fmt.Bytes(size)}")}: {Fmt.Bytes(raw.Length)} → {Fmt.Bytes(payload.Length)} ({(double)payload.Length / Math.Max(1, raw.Length):P2})");
             if (a.Get("export-rule") is { } rf)
             {
                 var rs = File.Exists(rf) ? RuleSet.Load(rf) : new RuleSet();
+                string id = "tuned-" + Path.GetFileNameWithoutExtension(path).ToLowerInvariant();
+                rs.Rules.RemoveAll(r => r.Id == id);   // tuning the file again replaces its rule
                 rs.Rules.Add(new Rule
                 {
-                    Id = "tuned-" + Path.GetFileNameWithoutExtension(path).ToLowerInvariant(),
+                    Id = id,
                     Description = $"Tuned by 'osmium tune' ({profile.Name})",
                     Match = new RuleMatch { Globs = ["**/" + Path.GetFileName(path)] },
                     Actions = new RuleActions { Pipeline = g.Spec.ToString(), Solid = "own" },

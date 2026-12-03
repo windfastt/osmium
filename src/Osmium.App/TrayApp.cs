@@ -57,8 +57,10 @@ internal sealed class TrayApp : ApplicationContext
         _icons = new TrayIcons(_appIcon);
         LoadRules();
 
-        Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile ?? AppPaths.HistoryFile, new ShellRecycler());
-        Jobs.FirstJobStarting += () => AppLog.Info($"Engine fingerprint {Osmium.Desktop.AboutInfo.EngineFingerprint()}");
+        Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile ?? AppPaths.HistoryFile, new ShellRecycler(),
+            new EncoderChoice(EncoderChoice.DefaultMarkerPath));
+        Jobs.FirstJobStarting += () => AppLog.Info(
+            $"Encoders: {Osmium.Core.Codecs.Native.NativeEncoders.Describe()}; engine fingerprint {Osmium.Desktop.AboutInfo.EngineFingerprint()}");
         Jobs.JobFinished += j => _ui.Post(_ => OnJobFinished(j), null);
         Jobs.BusyChanged += busy => _ui.Post(_ => OnBusyChanged(busy), null);
         Jobs.PasswordPrompt = archive =>
@@ -107,7 +109,7 @@ internal sealed class TrayApp : ApplicationContext
     public void LoadRules()
     {
         try { GlobalRules = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet(); }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or FormatException)
         {
             AppLog.Error("rules.json could not be read: " + e.Message);
             GlobalRules = new RuleSet();
@@ -449,6 +451,7 @@ internal sealed class TrayApp : ApplicationContext
     public void ShowAbout()
     {
         if (_about is { IsDisposed: false }) { _about.Activate(); return; }
+        Jobs.ChooseEncoders();   // the dialog shows the engine fingerprint, which fixes the encoders
         using var d = new AboutDialog(_appIcon);
         _about = d;
         try { d.ShowDialog(_main is { Visible: true } owner ? owner : null); }
