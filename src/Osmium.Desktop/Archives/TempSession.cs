@@ -522,3 +522,50 @@ public sealed class TempSession : IDisposable
         }
     }
 }
+
+/// <summary>What the Archives page says about copies that were changed after they were opened from archives.</summary>
+public static class ChangedCopies
+{
+    /// <summary>
+    /// "2 files you opened were changed. Archives are read-only here." and, when any came from an encrypted archive,
+    /// that those copies are not encrypted. Empty for none.
+    /// </summary>
+    public static string Message(IReadOnlyList<ChangedFile> changed)
+    {
+        ArgumentNullException.ThrowIfNull(changed);
+        if (changed.Count == 0) return "";
+        string text = changed.Count == 1
+            ? "1 file you opened was changed. Archives are read-only here."
+            : $"{changed.Count.ToString("N0", CultureInfo.InvariantCulture)} files you opened were changed. Archives are read-only here.";
+        int plain = changed.Count(c => c.Encrypted);
+        if (plain > 0)
+            text += changed.Count == 1 ? " This copy came from an encrypted archive and is not encrypted."
+                : plain == changed.Count ? " These copies came from encrypted archives and are not encrypted."
+                : $" {plain.ToString("N0", CultureInfo.InvariantCulture)} of them came from encrypted archives and {(plain == 1 ? "is" : "are")} not encrypted.";
+        return text;
+    }
+
+    /// <summary>Copies each changed file into <paramref name="folder"/> under a free name (never replacing a file);
+    /// returns the paths written. A file that cannot be copied is left out and named in <paramref name="failed"/>.</summary>
+    public static IReadOnlyList<string> SaveAll(IEnumerable<ChangedFile> changed, string folder, out IReadOnlyList<string> failed)
+    {
+        var written = new List<string>();
+        var bad = new List<string>();
+        Directory.CreateDirectory(folder);
+        foreach (var c in changed)
+        {
+            try
+            {
+                string name = Path.GetFileName(c.Path);
+                string target = Path.Combine(folder, name);
+                for (int n = 2; File.Exists(target) || Directory.Exists(target); n++)
+                    target = Path.Combine(folder, $"{Path.GetFileNameWithoutExtension(name)} ({n}){Path.GetExtension(name)}");
+                File.Copy(c.Path, target, overwrite: false);
+                written.Add(target);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { bad.Add(c.Name); }
+        }
+        failed = bad;
+        return written;
+    }
+}

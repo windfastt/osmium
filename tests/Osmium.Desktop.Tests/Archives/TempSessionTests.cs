@@ -339,3 +339,49 @@ public sealed class TempSessionTests : IDisposable
         s.Close();
     }
 }
+
+/// <summary>The one banner for changed copies, and saving them.</summary>
+public sealed class ChangedCopiesTests : IDisposable
+{
+    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-changed-" + Guid.NewGuid().ToString("N")[..8]);
+
+    public ChangedCopiesTests() => Directory.CreateDirectory(_root);
+
+    public void Dispose()
+    {
+        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+    }
+
+    [Fact]
+    public void TheMessageCountsAndSaysWhatIsNotEncrypted()
+    {
+        Assert.Equal("", ChangedCopies.Message([]));
+        Assert.Equal("1 file you opened was changed. Archives are read-only here.", ChangedCopies.Message([new("a", "a", "x.zip", false)]));
+        Assert.Equal("1 file you opened was changed. Archives are read-only here. This copy came from an encrypted archive and is not encrypted.",
+            ChangedCopies.Message([new("a", "a", "x.osa", true)]));
+        Assert.Equal("2 files you opened were changed. Archives are read-only here.",
+            ChangedCopies.Message([new("a", "a", "x.zip", false), new("b", "b", "x.zip", false)]));
+        Assert.Equal("2 files you opened were changed. Archives are read-only here. These copies came from encrypted archives and are not encrypted.",
+            ChangedCopies.Message([new("a", "a", "x.osa", true), new("b", "b", "y.osa", true)]));
+        Assert.Equal("3 files you opened were changed. Archives are read-only here. 1 of them came from encrypted archives and is not encrypted.",
+            ChangedCopies.Message([new("a", "a", "x.osa", true), new("b", "b", "y.zip", false), new("c", "c", "y.zip", false)]));
+    }
+
+    [Fact]
+    public void SavingCopiesNeverReplacesAFile()
+    {
+        string a = Path.Combine(_root, "op-1", "report.txt"), b = Path.Combine(_root, "op-2", "report.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(a)!);
+        Directory.CreateDirectory(Path.GetDirectoryName(b)!);
+        File.WriteAllText(a, "first");
+        File.WriteAllText(b, "second");
+        string dest = Path.Combine(_root, "saved");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "report.txt"), "already there");
+        var written = ChangedCopies.SaveAll([new(a, "report.txt", "x.zip", false), new(b, "report.txt", "x.zip", false)], dest, out var failed);
+        Assert.Empty(failed);
+        Assert.Equal(["report (2).txt", "report (3).txt"], written.Select(Path.GetFileName));
+        Assert.Equal("already there", File.ReadAllText(Path.Combine(dest, "report.txt")));
+        Assert.Equal("second", File.ReadAllText(Path.Combine(dest, "report (3).txt")));
+    }
+}
