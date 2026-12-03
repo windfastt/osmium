@@ -24,14 +24,17 @@ public static class EntrySelection
         var folders = new HashSet<string>(StringComparer.Ordinal);
         foreach (var p in include)
         {
-            string path = p.TrimEnd('/');
+            // Cleaned as the archive sources clean names (TAR names often start with "./"): both sides compare alike.
+            string path = Osmium.Core.Archives.ArchiveSources.CleanPath(p);
             if (path.Length == 0) return _ => true;
             chosen.Add(path);
             if (p.EndsWith('/') || isFile?.Invoke(path) != true) folders.Add(path);
         }
         var lookup = folders.GetAlternateLookup<ReadOnlySpan<char>>();
-        return path =>
+        return raw =>
         {
+            string path = raw.StartsWith("./", StringComparison.Ordinal) || raw.Contains('\\') || raw.Contains("//", StringComparison.Ordinal)
+                ? Osmium.Core.Archives.ArchiveSources.CleanPath(raw) : raw;
             if (chosen.Contains(path)) return true;
             // Each folder above the path, shortest first: "a/b/c" → "a", "a/b".
             for (int i = path.IndexOf('/'); i > 0; i = path.IndexOf('/', i + 1))
@@ -47,8 +50,9 @@ public static class EntrySelection
     /// </summary>
     public static string? MapPath(string path, string? includeBase)
     {
-        string? folder = includeBase?.TrimEnd('/');
+        string? folder = includeBase is null ? null : Osmium.Core.Archives.ArchiveSources.CleanPath(includeBase);
         if (string.IsNullOrEmpty(folder)) return path;
+        path = Osmium.Core.Archives.ArchiveSources.CleanPath(path);
         return path.Length > folder.Length + 1 && path[folder.Length] == '/' && path.StartsWith(folder, StringComparison.Ordinal)
             ? path[(folder.Length + 1)..]
             : null;

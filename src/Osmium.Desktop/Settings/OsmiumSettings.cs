@@ -331,10 +331,7 @@ public sealed class SettingsStore(string path)
 
     public void Save(OsmiumSettings s)
     {
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, JsonSerializer.Serialize(s, Info));
-        File.Move(tmp, path, overwrite: true);
+        Osmium.Core.IO.AtomicFile.WriteAllText(path, JsonSerializer.Serialize(s, Info));
     }
 }
 

@@ -59,6 +59,9 @@ public sealed class OsaArchiveSource : IArchiveSource
             Password = options.Password,
             KdfMemoryLimit = options.Limits.MemoryBudgetBytes,
             Protection = options.AllowWeakProtection ? ProtectionPolicy.AllowWeak : ProtectionPolicy.Default,
+            AllowSlowKdf = options.AllowSlowKdf,
+            KeyCache = options.KeyCache,
+            KdfProgress = options.KdfProgress,
             Cancellation = ct,
             // Checked while the file list is decoded, before anything is allocated for an entry over the limits.
             IndexLimits = new IndexLimits { MaxEntries = options.Limits.MaxEntries, MaxPathDepth = options.Limits.MaxPathDepth },

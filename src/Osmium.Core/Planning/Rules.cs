@@ -250,10 +250,9 @@ public sealed class RuleSet
 
     public void Save(string path)
     {
-        Directory.CreateDirectory(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!);
-        var tmp = path + ".tmp";
-        File.WriteAllText(tmp, ToJson());
-        File.Move(tmp, path, overwrite: true);
+        // A unique temporary name, flushed before the move: two saves at once never share one, and a crash leaves
+        // the old file or the new one.
+        Osmium.Core.IO.AtomicFile.WriteAllText(path, ToJson());
     }
 
     /// <summary>Assigns a precedence layer to every rule (file order breaks ties within the layer).</summary>

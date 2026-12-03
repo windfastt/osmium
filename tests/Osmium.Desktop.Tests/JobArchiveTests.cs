@@ -340,6 +340,26 @@ public sealed class JobArchiveTests : IDisposable
         Assert.Equal(2, Directory.GetFiles(_out, "*", SearchOption.AllDirectories).Length);
     }
 
+    [Theory]
+    [InlineData("docs/sub", "docs")]
+    [InlineData("./docs/sub", "./docs/")]
+    public async Task ExtractSelectedFromASubfolderOfATarWhoseNamesStartWithDotSlash(string include, string includeBase)
+    {
+        string tar = Path.Combine(_root, "dots.tar");
+        using (var fs = File.Create(tar))
+        using (var w = new System.Formats.Tar.TarWriter(fs, System.Formats.Tar.TarEntryFormat.Pax))
+            foreach (var (name, text) in new[] { ("./docs/a.txt", "a"), ("./docs/sub/b.txt", "b"), ("./other.txt", "o") })
+                w.WriteEntry(new System.Formats.Tar.PaxTarEntry(System.Formats.Tar.TarEntryType.RegularFile, name)
+                    { DataStream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text)) });
+        using var jm = Manager();
+        jm.OpenSource = ArchiveSources.Open;
+        var r = new JobRequest { Kind = JobKind.Extract, Inputs = [tar], Output = _out, Include = [include], IncludeBase = includeBase };
+        var j = await Run(jm, r);
+        Assert.Equal(JobState.Completed, j.State);
+        Assert.Equal("b", File.ReadAllText(Path.Combine(_out, "sub", "b.txt")));
+        Assert.Single(Directory.GetFiles(_out, "*", SearchOption.AllDirectories));
+    }
+
     // ------------------------------------------------------------------ the queue, history and exit
 
     [Fact]

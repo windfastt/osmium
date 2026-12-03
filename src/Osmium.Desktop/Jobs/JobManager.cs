@@ -188,6 +188,10 @@ public sealed class JobManager : IDisposable
     /// any preset, or holds data outside its protected parts. True opens it with that one allowance; the default stops.</summary>
     public Func<string, string, bool>? ConfirmOpenAnyway { get; set; }
 
+    /// <summary>Asked from the job's thread: (archive, the question's body) — checking the password takes more work than
+    /// any preset. True checks it anyway for this archive; the default stops the job.</summary>
+    public Func<string, string, bool>? ConfirmSlowKeyDerivation { get; set; }
+
     /// <summary>Reads the index of a written archive (path, password): what it holds, for moving the originals. Its key
     /// derivation may use the Memory limit setting, as the compression did, and the job's key cache.</summary>
     internal Func<string, Func<string?>, IReadOnlyList<ArchiveEntry>> ReadIndex { get; set; }
@@ -863,7 +867,7 @@ public sealed class JobManager : IDisposable
         public string? FirstPassword;
         public int WrongPasswords;
         public long? MemoryBudget;
-        public bool AllowWeak, AllowLargeExpansion;
+        public bool AllowWeak, AllowLargeExpansion, AllowSlow;
     }
 
     private const int PasswordAttempts = 3;
@@ -893,6 +897,9 @@ public sealed class JobManager : IDisposable
                 AllowLargeExpansion = st.AllowLargeExpansion || limits.AllowLargeExpansion,
             },
             AllowWeakProtection = st.AllowWeak,
+            AllowSlowKdf = st.AllowSlow,
+            KeyCache = _jobKeys,
+            KdfProgress = new SyncProgress<double>(f => { j.Phase = "Checking the password…"; j.Detail = $"{f:P0}"; }),
             ListingProgress = new SyncProgress<long>(b => { read = b; j.In = b; j.Detail = $"{TrayTextBytes(b)} read"; }),
         }, ct);
     }
@@ -930,6 +937,12 @@ public sealed class JobManager : IDisposable
                 st.MemoryBudget = e.NeededBytes;
                 j.Add($"memory for the key raised to {TrayTextBytes(e.NeededBytes)} for this archive");
             }
+            catch (KdfCostException e) when (!st.AllowSlow && ConfirmSlowKeyDerivation is { } ask)
+            {
+                if (!ask(archive, CostQuestion(archive, e))) throw new JobStoppedException(e.Message);
+                st.AllowSlow = true;
+                j.Add("checking the password although it takes more work than any preset, as asked");
+            }
             catch (WeakProtectionException e) when (!st.AllowWeak && ConfirmOpenAnyway is { } ask)
             {
                 if (!ask(archive, WeakQuestion(archive, e))) throw new JobStoppedException(e.Message);
@@ -944,6 +957,21 @@ public sealed class JobManager : IDisposable
             }
         }
     }
+
+    /// <summary>F7's cost question.</summary>
+    public static string CostQuestion(string archive, KdfCostException e) =>
+        $"Checking the password of {DisplayText.Escape(Path.GetFileName(archive))} takes more work than any Osmium preset asks for ({CostText(e.Parameters)}). "
+        + "It can take a long time on this PC, and the archive may have been made by modified software. Check it anyway?";
+
+    /// <summary>F7's memory question.</summary>
+    public static string MemoryQuestion(string archive, long needed, long limit) =>
+        $"Checking the password of {DisplayText.Escape(Path.GetFileName(archive))} needs {SizeWords(needed)} of memory, more than the {SizeWords(limit)} Osmium may use on this PC "
+        + $"(Settings → Performance → Memory limit). Use {SizeWords(needed)} for this archive?";
+
+    /// <summary>"4 GiB", "1.8 GiB", "512 MiB".</summary>
+    public static string SizeWords(long bytes) => bytes >= 1L << 30
+        ? (bytes / (double)(1L << 30)).ToString(bytes % (1L << 30) == 0 ? "0" : "0.#", System.Globalization.CultureInfo.InvariantCulture) + " GiB"
+        : (bytes >> 20).ToString(System.Globalization.CultureInfo.InvariantCulture) + " MiB";
 
     /// <summary>F7's question for weak protection.</summary>
     public static string WeakQuestion(string archive, WeakProtectionException e) =>
@@ -1089,7 +1117,7 @@ public sealed class JobManager : IDisposable
         IProgress<ExtractProgress> progress, CancellationToken ct)
     {
         var r = j.Request;
-        var files = source.ItemsComplete ? source.Items.Where(i => !i.IsDirectory).Select(i => i.Path).ToHashSet(StringComparer.Ordinal) : null;
+        var files = source.ItemsComplete ? source.Items.Where(i => !i.IsDirectory).Select(i => ArchiveSources.CleanPath(i.Path)).ToHashSet(StringComparer.Ordinal) : null;
         Func<ArchiveItem, bool>? firstSelect = null;
         if (r.Include is { Count: > 0 })
         {
