@@ -243,6 +243,11 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   copies do not check out; such an archive is never kept.
 - **CI:** a compatibility check builds Osmium 0.1.1 from its tag and has it test and extract archives made by this
   version.
+- **Releases:** a release tag must be a SemVer `v` tag whose version matches the build's; every executable carries
+  that version and CI checks it, along with the .NET runtime versions the third-party notices name. A published
+  release is never changed: files are uploaded to a draft, files left over from an earlier run are removed, and the
+  release is published last. CI actions are pinned to commits, warnings fail CI builds and every package, transitive
+  ones included, is audited.
 - **Encrypted archives:** Osmium refuses archives that claim to be encrypted but are not, that hold unprotected data
   beside the encrypted parts, or that are protected more weakly than any Osmium preset. Encrypted archives no longer
   show the Osmium version in the clear. A change to an encrypted archive is reported as damage or a change, never as
