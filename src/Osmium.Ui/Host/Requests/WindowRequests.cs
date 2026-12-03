@@ -54,6 +54,9 @@ internal sealed class WindowRequests(HostLink host)
     {
         switch (request)
         {
+            case ShowPage { Page: "About" }:
+                host.ShowAbout();
+                return new Done();
             case ShowPage s:
                 host.ShowMain(s.Page);
                 return new Done();

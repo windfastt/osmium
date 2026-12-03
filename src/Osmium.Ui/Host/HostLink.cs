@@ -200,6 +200,17 @@ public sealed class HostLink
 
     private int _windowsShown;
 
+    private Dialogs.AboutDialog? _about;
+
+    /// <summary>About Osmium (the tray menu, the Settings page); one at a time, over the main window when it is open.</summary>
+    public void ShowAbout()
+    {
+        if (_about is { IsVisible: true } open) { Foreground.Bring(open); return; }
+        _about = new Dialogs.AboutDialog(this);
+        _about.Closed += (_, _) => _about = null;
+        _ = _about.ShowModalAsync();
+    }
+
     /// <summary>The application icon (the same file as the executables').</summary>
     public WindowIcon AppIcon => _appIcon ??= LoadIcon();
 

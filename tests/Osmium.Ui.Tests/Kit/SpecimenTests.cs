@@ -115,6 +115,31 @@ public class SpecimenTests
         }
     });
 
+    [Theory]
+    [MemberData(nameof(AllThemes))]
+    public Task AboutShowsTheVersionTheEngineAndTheLicenceAsBefore(string theme) => Headless.Run(async () =>
+    {
+        foreach (var scale in new[] { 1.0, 2.0 })
+        {
+            var d = new AboutDialog(HostLink.Offline()) { RequestedThemeVariant = Render.Variant(theme) };
+            Render.Show(d, scale);
+            for (int i = 0; i < 100 && d.Fingerprint is null; i++) { await Task.Delay(10); Avalonia.Threading.Dispatcher.UIThread.RunJobs(); }
+            Assert.Equal(Osmium.Desktop.AboutInfo.EngineFingerprint(), d.Fingerprint);
+            if (scale == 1.0) Render.Shoot(d, "dialog-about");
+            Clean(d);
+            var texts = d.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains(AboutDialog.LicenseText, texts);
+            Assert.Contains("MIT License — provided as is, without warranty of any kind.", texts); // word for word
+            Assert.Contains(texts, t => t == $"VERSION {d.Version.ToUpperInvariant()} · ENGINE {d.Fingerprint}");
+            Assert.Equal($"Osmium {d.Version} (engine {d.Fingerprint})", d.CopyText);
+            Assert.Equal(["Copy", "License", "Third-party notices", "Close"], d.Buttons.Select(b => b.Content));
+            var close = d.Buttons[^1];
+            Assert.True(close.IsDefault && close.IsCancel);
+            Assert.True(LayoutAudit.IsStrict(typeof(AboutDialog)));
+            d.Close();
+        }
+    });
+
     [Fact]
     public Task EscAnswersTheSafeWordAndCtrlCCopiesTheMessage() => Headless.Run(() =>
     {
