@@ -33,10 +33,10 @@ public sealed class TestPendingTests
             if (!damageBlock1) return (path, content);
         }
         // A byte of block 1's payload: its frame no longer verifies.
-        using (var r = OsaReader.Open(path))
+        long at;
+        using (var r = OsaReader.Open(path)) at = r.Blocks[1].Offset + r.Blocks[1].FrameLength - 100;
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite)) // the reader closed: Windows shares no write
         {
-            long at = r.Blocks[1].Offset + r.Blocks[1].FrameLength - 100;
-            using var fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite);
             fs.Position = at;
             int b = fs.ReadByte();
             fs.Position = at;
