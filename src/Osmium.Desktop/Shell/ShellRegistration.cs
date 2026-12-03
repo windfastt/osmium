@@ -144,8 +144,9 @@ public static class ShellPaths
 {
     /// <summary>
     /// The full path for <paramref name="raw"/>, or null for a path Osmium refuses: a device or volume path ("\\?\",
-    /// "\\.\"), a ':' after the drive (an alternate data stream on Windows), or anything that is not a path. Explorer's
-    /// "%V." on a drive root ("C:\." or the quoting accident "C:\"") gives the drive root.
+    /// "\\.\", in any mix of separators that Windows makes into one), a ':' after the drive (an alternate data stream
+    /// on Windows), or anything that is not a path. Explorer's "%V." on a drive root ("C:\." or the quoting accident
+    /// "C:\"") gives the drive root.
     /// </summary>
     public static string? Accept(string raw)
     {
@@ -158,6 +159,7 @@ public static class ShellPaths
         try
         {
             string full = Path.GetFullPath(a);
+            if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) return null;
             return full.EndsWith(Path.DirectorySeparatorChar + ".", StringComparison.Ordinal) ? full[..^1] : full;
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
