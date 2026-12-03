@@ -2,18 +2,6 @@
   "version": 1,
   "dependencies": {
     "net10.0": {
-      "Microsoft.DotNet.ILCompiler": {
-        "type": "Direct",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "v2Af++Hej0URUOq3llWEFj1vgs2j4eOFGQEypKz1gWs7TrUWONedRgi4ghp5+80SgmqOx1fNAvScrRFLCC5L+w=="
-      },
-      "Microsoft.NET.ILLink.Tasks": {
-        "type": "Direct",
-        "requested": "[10.0.15, )",
-        "resolved": "10.0.15",
-        "contentHash": "qEJwxr8bM3gwRwmEH1rnzeDfSu1LamhO/fickIUULUdBCpLhk16kIQhsaxPvSkXuwPceqrfLaOW/o4KGrGrk6Q=="
-      },
       "LZMA-SDK": {
         "type": "Transitive",
         "resolved": "22.1.1",
@@ -49,9 +37,6 @@
           "Osmium.Core": "[0.1.1, )"
         }
       }
-    },
-    "net10.0/linux-x64": {},
-    "net10.0/win-arm64": {},
-    "net10.0/win-x64": {}
+    }
   }
 }

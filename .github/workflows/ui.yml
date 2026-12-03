@@ -39,7 +39,8 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - run: dotnet restore Osmium.sln --locked-mode
+      # nuget.org only, so the locked restore checks the hashes of nuget.org's packages.
+      - run: dotnet restore Osmium.sln --locked-mode --source https://api.nuget.org/v3/index.json
       - run: dotnet build Osmium.sln -c Release --no-restore
       - name: Window and tray tests (headless renders in artifacts/ui-headless)
         env:
@@ -59,7 +60,10 @@ jobs:
         run: |
           set -euo pipefail
           for p in Osmium.Tray Osmium.Ui; do
-            dotnet publish src/$p -c Release -r linux-x64 -o artifacts/native-linux/$p 2>&1 | tee artifacts/native-linux-$p.log
+            # The native compiler's packages belong to the publish only (their version follows the SDK), so this restore
+            # writes its own lock file under obj; the packages it shares with the locked restore above were checked there.
+            dotnet publish src/$p -c Release -r linux-x64 -p:PublishAot=true -p:NuGetLockFilePath=obj/publish.packages.lock.json --source https://api.nuget.org/v3/index.json \
+              -o artifacts/native-linux/$p 2>&1 | tee artifacts/native-linux-$p.log
             if grep -q "warning IL" artifacts/native-linux-$p.log; then echo "::error::IL warnings in the native build of $p"; exit 1; fi
           done
           ./artifacts/native-linux/Osmium.Tray/Osmium.App --selftest-aot-parity artifacts/parity/tray-native.json
@@ -101,18 +105,21 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           global-json-file: global.json
-      - name: Restore (locked; the lock files cover win-x64, win-arm64 and linux-x64)
+      - name: Restore (locked, from nuget.org only)
         run: |
-          dotnet restore src/Osmium.Tray --locked-mode
-          dotnet restore src/Osmium.Ui --locked-mode
+          dotnet restore src/Osmium.Tray --locked-mode --source https://api.nuget.org/v3/index.json
+          dotnet restore src/Osmium.Ui --locked-mode --source https://api.nuget.org/v3/index.json
       - name: Publish both executables into one folder (fails on any IL warning)
         run: |
           $out = "artifacts/publish/${{ matrix.rid }}"
           New-Item -ItemType Directory -Force artifacts | Out-Null
-          $props = if ($env:MODE -eq 'fallback') { @('-p:PublishAot=false', '-p:PublishReadyToRun=true', '-p:SelfContained=true') } else { @() }
+          # The publish restores for its runtime and the native compiler, whose packages follow the SDK, so it does not use
+          # the committed lock file (it writes its own under obj); the packages it shares with the locked restore above were checked there.
+          $props = if ($env:MODE -eq 'fallback') { @('-p:PublishReadyToRun=true', '-p:SelfContained=true') } else { @('-p:PublishAot=true') }
+          $props += @('-p:NuGetLockFilePath=obj/publish.packages.lock.json', '--source', 'https://api.nuget.org/v3/index.json')
           foreach ($p in 'Osmium.Tray', 'Osmium.Ui') {
             $extra = if ($env:MODE -eq 'fallback' -and $p -eq 'Osmium.Ui') { @('-p:PublishReadyToRunComposite=true') } else { @() }
-            dotnet publish src/$p -c Release -r ${{ matrix.rid }} --no-restore -o $out @props @extra 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
+            dotnet publish src/$p -c Release -r ${{ matrix.rid }} -o $out @props @extra 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
             if ($LASTEXITCODE -ne 0) { throw "publish of $p failed" }
             if (Select-String -Path "artifacts/publish-$p.log" -Pattern 'warning IL' -Quiet) { throw "IL warnings in the publish of $p" }
           }
