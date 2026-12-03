@@ -17,9 +17,9 @@ public static class DisplayText
     /// <item>format characters (bidirectional controls, zero-width characters, tag characters and the like, read whole
     /// when outside the BMP), line and paragraph separators, default-ignorable code points (assigned or not) and lone
     /// surrogates become <c>&lt;U+202E&gt;</c>-style markers;</item>
-    /// <item>a variation selector becomes a marker unless it follows a symbol or emoji (or makes a keycap); a zero-width
-    /// joiner is kept only between two emoji or two letters of a script that joins (Arabic, Indic and the like), and a
-    /// zero-width non-joiner only between two such letters;</item>
+    /// <item>a variation selector becomes a marker unless it is the first one after a symbol or emoji (or makes a
+    /// keycap); a zero-width joiner is kept only between two emoji or two letters of a script that joins (Arabic, Indic
+    /// and the like), and a zero-width non-joiner only between two such letters;</item>
     /// <item>a combining mark becomes a marker when no visible character comes before it (at the start, after a space
     /// or after something escaped);</item>
     /// <item>a backslash before 'u' becomes <c>\</c> and a '&lt;' before "U+" becomes <c>&lt;U+003C&gt;</c>, so
@@ -105,7 +105,10 @@ public static class DisplayText
         if (IsVariationSelector(cp))
         {
             bool keycap = lastBase is >= '0' and <= '9' or '#' or '*' && RuneAt(s, next) == 0x20E3;
-            return IsSymbol(lastBase) || keycap ? null : Marker(cp, ref lastBase);
+            // Only the first selector after a symbol is kept: a kept one leaves lastBase as it is (a joiner or a
+            // keycap mark may follow), so a selector straight after another one is shown.
+            bool first = !IsVariationSelector(RuneBefore(s, next - (cp > 0xFFFF ? 2 : 1)));
+            return first && (IsSymbol(lastBase) || keycap) ? null : Marker(cp, ref lastBase);
         }
         if (cp is 0x200C or 0x200D)
         {
@@ -135,6 +138,11 @@ public static class DisplayText
         i >= s.Length ? -1
         : char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? char.ConvertToUtf32(s[i], s[i + 1])
         : s[i];
+
+    private static int RuneBefore(string s, int i) =>
+        i <= 0 ? -1
+        : char.IsLowSurrogate(s[i - 1]) && i >= 2 && char.IsHighSurrogate(s[i - 2]) ? char.ConvertToUtf32(s[i - 2], s[i - 1])
+        : s[i - 1];
 
     private static bool IsVariationSelector(int cp) => cp is (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0100 and <= 0xE01EF);
 

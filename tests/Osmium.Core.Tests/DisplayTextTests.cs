@@ -76,6 +76,18 @@ public class DisplayTextTests
         Assert.Equal(expected, DisplayText.Escape(input));
 
     [Theory]
+    [InlineData("\u263A\uFE0F\uFE0F", "\u263A\uFE0F<U+FE0F>")]                  // a second selector after a symbol
+    [InlineData("\u263A\uFE0F\uFE0F\uFE0F", "\u263A\uFE0F<U+FE0F><U+FE0F>")]   // three of them
+    [InlineData("\u263A\uFE0E\uFE0F", "\u263A\uFE0E<U+FE0F>")]                  // text then emoji presentation
+    [InlineData("1\uFE0F\uFE0F\u20E3", "1<U+FE0F><U+FE0F><U+20E3>")]            // a keycap with a doubled selector
+    [InlineData("1\uFE0F\u20E3\uFE0F", "1\uFE0F\u20E3<U+FE0F>")]                 // a selector after a keycap
+    public void OnlyTheFirstVariationSelectorAfterASymbolIsKept(string input, string expected)
+    {
+        Assert.Equal(expected, DisplayText.Escape(input));
+        Assert.NotEqual(DisplayText.Escape("\u263A\uFE0F"), DisplayText.Escape("\u263A\uFE0F\uFE0F"));
+    }
+
+    [Theory]
     [InlineData("\u2764\uFE0F.png")]                                  // heavy black heart + emoji presentation
     [InlineData("\u263A\uFE0E.txt")]                                  // text presentation
     [InlineData("\U0001F3F3\uFE0F\u200D\U0001F308.png")]              // rainbow flag
@@ -159,6 +171,7 @@ public class DisplayTextTests
         "a\u001b[31mred", "invoice\u202Efdp.exe", "pay\u200Bpal.exe", "a\\u001bb", "a<U+202E>b", "\\\u001b", "a\uD800b",
         "\u0301abc", "a\u202E\u0301b", "\u2764\uFE0F.png", "a\uFE0Fb", "\U0001F3F3\uFE0F\u200D\U0001F308", "<\uFE0F", "\\\uFE0F",
         "\u0915\u094D\u200D\u0937", "x\U000E0041", "line\u2028break", "C:\\Users\\me", "\U0001F469\u200D\U0001F469\u200D\U0001F467",
+        "\u263A\uFE0F\uFE0F", "1\uFE0F\uFE0F\u20E3",
     };
 
     [Theory]
