@@ -124,7 +124,7 @@ public class DetectionTests
         {
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "a.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "a.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         var bytes = File.ReadAllBytes(path);

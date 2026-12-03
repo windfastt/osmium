@@ -108,7 +108,7 @@ public class IndexValidationTests
         var e = Assert.Throws<InvalidOperationException>(() => w.Finish([new ArchiveEntry
         {
             Path = "a.txt", Kind = EntryKind.File, Size = length, Segments = [new Segment(frame, offset, length)],
-        }]));
+        }], ct: TestContext.Current.CancellationToken));
         Assert.Contains("invalid block region", e.Message);
     }
 

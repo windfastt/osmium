@@ -275,7 +275,7 @@ public class SpareCopyTests
         Assert.Null(SpareArchives.TailOf(SpareArchives.Write(t.Sub("never.osa"), big, new OsaWriterOptions { SpareCopies = SpareCopyPolicy.Never })).Trailer);
         Assert.NotNull(SpareArchives.TailOf(SpareArchives.Write(t.Sub("always.osa"), SpareArchives.Files(1, 10), Low())).Trailer);
         using var w = new OsaWriter(t.Sub("empty.osa"), Low());
-        w.Finish([new ArchiveEntry { Path = "only-a-folder", Kind = EntryKind.Directory }]);
+        w.Finish([new ArchiveEntry { Path = "only-a-folder", Kind = EntryKind.Directory }], ct: TestContext.Current.CancellationToken);
         Assert.False(w.HasSpareCopies); // no block: nothing to keep a spare file list for
     }
 
@@ -368,7 +368,7 @@ public class SpareCopyTests
             var data = new byte[5000];
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "x", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "x", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             Assert.True(w.HasSpareCopies);
             Assert.True(File.Exists(w.TempPath));
             Assert.False(File.Exists(path));

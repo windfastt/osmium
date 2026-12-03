@@ -29,7 +29,7 @@ public sealed class OsaWriterEndTests
             w.Finish([
                 new ArchiveEntry { Path = "a", Kind = EntryKind.Directory, ModifiedUtc = old, CreatedUtc = old },
                 new ArchiveEntry { Path = "b", Kind = EntryKind.Directory, ModifiedUtc = DateTime.MaxValue },
-            ]);
+            ], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         using var r = OsaReader.Open(path);
@@ -76,7 +76,7 @@ public sealed class OsaWriterEndTests
             Assert.False(finishing.IsCompleted, "Finish should wait while the job is paused");
             cts.Cancel();
             await Assert.ThrowsAnyAsync<OperationCanceledException>(() => finishing);
-            Assert.Throws<InvalidOperationException>(() => w.Finish([]));
+            Assert.Throws<InvalidOperationException>(() => w.Finish([], ct: TestContext.Current.CancellationToken));
         }
         finally { w.Dispose(); }
         Assert.False(File.Exists(temp));

@@ -640,7 +640,7 @@ public class SalvageTests
                 Path = p, Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data),
             };
             w.Finish([Entry("../evil.txt"), Entry("ok/../../evil2.txt"), Entry("/abs.txt"), Entry("ok.txt"), Entry("sub/CON"),
-                new ArchiveEntry { Path = "../evil-dir", Kind = EntryKind.Directory }]);
+                new ArchiveEntry { Path = "../evil-dir", Kind = EntryKind.Directory }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
 
@@ -826,7 +826,7 @@ public class SalvageTests
             {
                 Path = $"copy{i:D2}.bin", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)],
                 Hash = XxHash128.HashToUInt128(data),
-            }));
+            }), ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
 
