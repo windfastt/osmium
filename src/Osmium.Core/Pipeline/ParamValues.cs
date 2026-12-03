@@ -9,6 +9,9 @@ namespace Osmium.Core.Pipeline;
 /// Every parameter in Osmium is an integer (booleans are 0/1, enums are indices, sizes are bytes),
 /// which keeps serialization canonical and the tuner's search space simple.
 /// </summary>
+/// <summary>A number or size too large (or too small) for a value.</summary>
+public sealed class ValueOutOfRangeException(string text) : FormatException($"'{text}': value out of range.");
+
 public sealed class ParamValues : IEquatable<ParamValues>
 {
     public static readonly ParamValues Empty = new(new SortedDictionary<string, long>(StringComparer.Ordinal));
@@ -106,11 +109,14 @@ public sealed class ParamValues : IEquatable<ParamValues>
             int eq = part.IndexOf('=');
             if (eq <= 0) throw new FormatException($"Expected name=value but got '{part}'.");
             string name = part[..eq].Trim().ToLowerInvariant();
-            d[name] = ParseNumber(part[(eq + 1)..].Trim());
+            if (!d.TryAdd(name, ParseNumber(part[(eq + 1)..].Trim()))) throw new FormatException($"'{name}' is given twice.");
         }
         return new ParamValues(d);
     }
 
+    /// <summary>A whole number, a size with K, M or G (optionally followed by "iB" or "B"), a decimal with a dot, or
+    /// on/off. The same under every regional setting; a value too large for a number throws
+    /// <see cref="ValueOutOfRangeException"/>.</summary>
     public static long ParseNumber(string s)
     {
         if (s.Length == 0) throw new FormatException("Empty value.");
@@ -119,7 +125,7 @@ public sealed class ParamValues : IEquatable<ParamValues>
         if (lower is "false" or "off" or "no") return 0;
         long mul = 1;
         string num = lower;
-        if (num.EndsWith("ib")) num = num[..^2];
+        if (num.EndsWith("ib", StringComparison.Ordinal)) num = num[..^2];
         else if (num.EndsWith('b')) num = num[..^1];
         char last = num.Length > 0 ? num[^1] : ' ';
         switch (last)
@@ -128,9 +134,19 @@ public sealed class ParamValues : IEquatable<ParamValues>
             case 'm': mul = 1L << 20; num = num[..^1]; break;
             case 'g': mul = 1L << 30; num = num[..^1]; break;
         }
-        if (num.Contains('.'))
-            return checked((long)Math.Round(double.Parse(num, CultureInfo.InvariantCulture) * mul));
-        return checked(long.Parse(num, NumberStyles.Integer, CultureInfo.InvariantCulture) * mul);
+        if (num.Length == 0 || !char.IsAsciiDigit(num[0]) && !(num.Length > 1 && num[0] is '-' or '.' && char.IsAsciiDigit(num[1])))
+            throw new FormatException($"'{s}' is not a number or a size.");
+        try
+        {
+            if (num.Contains('.'))
+            {
+                double v = double.Parse(num, NumberStyles.Float, CultureInfo.InvariantCulture) * mul;
+                if (!double.IsFinite(v) || Math.Abs(v) >= 9.2e18) throw new ValueOutOfRangeException(s);
+                return (long)Math.Round(v);
+            }
+            return checked(long.Parse(num, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) * mul);
+        }
+        catch (OverflowException) { throw new ValueOutOfRangeException(s); }
     }
 
     public static string FormatSize(long v)

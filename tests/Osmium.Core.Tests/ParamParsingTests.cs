@@ -1,0 +1,54 @@
+using Osmium.Core.Pipeline;
+using Osmium.Core.Planning;
+
+namespace Osmium.Core.Tests;
+
+/// <summary>Parameter values and rules read the same under every regional setting, and say what is wrong.</summary>
+public class ParamParsingTests
+{
+    [Theory]
+    [InlineData("64M", 64L << 20)]
+    [InlineData("64MiB", 64L << 20)]
+    [InlineData("64mb", 64L << 20)]
+    [InlineData("1.5k", 1536)]
+    [InlineData("on", 1)]
+    public void SizesAndSwitchesParseUnderEveryRegionalSetting(string text, long expected)
+    {
+        foreach (var culture in Cultures.Hard)
+            Cultures.Under(culture, () => Assert.Equal(expected, ParamValues.ParseNumber(text)));
+    }
+
+    [Theory]
+    [InlineData("99999999999G")]
+    [InlineData("9223372036854775808")]
+    [InlineData("99999999999999999999.5")]
+    public void AValueOutOfRangeSaysSo(string text)
+    {
+        var e = Assert.ThrowsAny<FormatException>(() => ParamValues.ParseNumber(text));
+        Assert.Contains("value out of range", e.Message, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("NaN.")]
+    [InlineData("Infinity.")]
+    [InlineData("-Infinity.")]
+    [InlineData("k")]
+    [InlineData("MiB")]
+    [InlineData("b")]
+    [InlineData("1,000.5")]
+    public void NotANumberIsRefused(string text) => Assert.ThrowsAny<FormatException>(() => ParamValues.ParseNumber(text));
+
+    [Fact]
+    public void ARepeatedParameterNameIsRefused()
+    {
+        var e = Assert.ThrowsAny<FormatException>(() => ParamValues.Parse("dict=16M, Dict=32M"));
+        Assert.Contains("dict", e.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void ARuleRegexIgnoresCaseTheSameUnderTurkish()
+    {
+        var rule = new Rule { Id = "r", Match = new RuleMatch { Regex = "file" }, Actions = new RuleActions() };
+        Cultures.Under("tr-TR", () => Assert.True(rule.Matches("in/FILE.TXT", 1, null)));
+    }
+}

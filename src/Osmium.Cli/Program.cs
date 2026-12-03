@@ -78,7 +78,7 @@ namespace Osmium.Cli
         /// <summary>The first option, by name, that <paramref name="known"/> does not hold, or null.</summary>
         public string? FirstOutside(IReadOnlySet<string> known) => Names.FirstOrDefault(n => !known.Contains(n));
 
-        private static bool IsOption(string a) => a.StartsWith("--") || (a.StartsWith('-') && a.Length == 2 && !char.IsDigit(a[1]));
+        private static bool IsOption(string a) => a.StartsWith("--", StringComparison.Ordinal) || (a.StartsWith('-') && a.Length == 2 && !char.IsAsciiDigit(a[1]));
 
         /// <summary>The options the running command declares (its row of <see cref="Cli.CommandOptions"/>); null before
         /// the command starts.</summary>
@@ -110,7 +110,7 @@ namespace Osmium.Cli
         {
             if (!Has(n)) return d;
             try { return ParamValues.ParseNumber(Get(n)!); }
-            catch (OverflowException) { throw new ArgumentException($"--{n} is too large: give a size such as 8G or 512M."); }
+            catch (ValueOutOfRangeException) { throw new ArgumentException($"--{n} is too large: give a size such as 8G or 512M."); }
         }
 
         /// <summary>A whole number; anything else, or one too large, is an error that names the option.</summary>
