@@ -38,4 +38,10 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Osmium.Ui.Tests" />
   </ItemGroup>
+  <!-- SkiaSharp and HarfBuzzSharp put their native debug symbols beside the libraries; they are not shipped. -->
+  <Target Name="DropPackageDebugSymbols" AfterTargets="ComputeResolvedFilesToPublishList">
+    <ItemGroup>
+      <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' and '%(ResolvedFileToPublish.NuGetPackageId)' != ''" />
+    </ItemGroup>
+  </Target>
 </Project>

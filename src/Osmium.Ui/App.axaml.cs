@@ -17,6 +17,9 @@ public sealed class App : Application
     /// <summary>The link to the tray process; an offline link until <see cref="Program"/> connects one.</summary>
     public HostLink Host { get; internal set; } = HostLink.Offline();
 
+    /// <summary>What the process does once Avalonia has started (set by <see cref="Program"/> before it starts).</summary>
+    internal static Action<IClassicDesktopStyleApplicationLifetime>? Startup { get; set; }
+
     /// <summary>The running application (null before Avalonia has started).</summary>
     public static App? Instance => Current as App;
 
@@ -29,7 +32,10 @@ public sealed class App : Application
     public override void OnFrameworkInitializationCompleted()
     {
         if (ApplicationLifetime is IClassicDesktopStyleApplicationLifetime desktop)
+        {
             desktop.ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            Startup?.Invoke(desktop);
+        }
         base.OnFrameworkInitializationCompleted();
     }
 }

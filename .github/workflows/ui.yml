@@ -1,0 +1,184 @@
+name: UI
+
+# The window (src/Osmium.Ui, Osmium.Window.exe) and the tray process (src/Osmium.Tray, Osmium.App.exe): headless tests
+# and a native build on Linux, and on Windows x64 and ARM64 a native publish of both executables into one folder,
+# its import tables, a smoke run and the parity check against the JIT build on the same runner.
+
+on:
+  pull_request:
+    paths:
+      - 'src/Osmium.Ui/**'
+      - 'src/Osmium.Tray/**'
+      - 'src/Osmium.Desktop/**'
+      - 'src/Osmium.Core/**'
+      - 'tests/Osmium.Ui*/**'
+      - 'tests/Osmium.Tray.Tests/**'
+      - '.github/workflows/ui.yml'
+  workflow_dispatch:
+    inputs:
+      publish-mode:
+        description: 'aot: native code (the default); fallback: ReadyToRun (the tray process) and composite ReadyToRun (the window)'
+        type: choice
+        options: [aot, fallback]
+        default: aot
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: 1
+  DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
+
+jobs:
+  linux:
+    name: Headless tests and native build (Linux)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - run: dotnet restore Osmium.sln --locked-mode
+      - run: dotnet build Osmium.sln -c Release --no-restore
+      - name: Window and tray tests (headless renders in artifacts/ui-headless)
+        env:
+          OSMIUM_UI_SHOTS: ${{ github.workspace }}/artifacts/ui-headless
+        run: |
+          dotnet test -c Release --no-build --project tests/Osmium.Ui.Tests
+          dotnet test -c Release --no-build --project tests/Osmium.Tray.Tests
+      - name: Parity documents of the JIT build (the Linux baseline)
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/parity
+          dotnet test -c Release --no-build --project tests/Osmium.Core.Tests -- --filter-class Osmium.Core.Tests.Serialization.CoreParityTests
+          dotnet test -c Release --no-build --project tests/Osmium.Desktop.Tests -- --filter-class Osmium.Desktop.Tests.Serialization.DesktopParityTests
+          dotnet src/Osmium.Ui/bin/Release/net10.0/Osmium.Window.dll --selftest-aot-parity artifacts/parity/window-jit.json
+          dotnet src/Osmium.Tray/bin/Release/net10.0/Osmium.App.dll --selftest-aot-parity artifacts/parity/tray-jit.json
+      - name: Native build of both executables (fails on any IL warning)
+        run: |
+          set -euo pipefail
+          for p in Osmium.Tray Osmium.Ui; do
+            dotnet publish src/$p -c Release -r linux-x64 -o artifacts/native-linux/$p 2>&1 | tee artifacts/native-linux-$p.log
+            if grep -q "warning IL" artifacts/native-linux-$p.log; then echo "::error::IL warnings in the native build of $p"; exit 1; fi
+          done
+          ./artifacts/native-linux/Osmium.Tray/Osmium.App --selftest-aot-parity artifacts/parity/tray-native.json
+          cmp artifacts/parity/tray-jit.json artifacts/parity/tray-native.json
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ui-headless-renders
+          path: artifacts/ui-headless
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: aot-parity-reference
+          path: |
+            artifacts/parity
+            tests/Osmium.Core.Tests/bin/Release/net10.0/core-parity.json
+            tests/Osmium.Desktop.Tests/bin/Release/net10.0/desktop-parity.json
+          if-no-files-found: ignore
+
+  windows:
+    name: Native publish and smoke (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            rid: win-x64
+          - os: windows-11-arm
+            rid: win-arm64
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      MODE: ${{ github.event.inputs.publish-mode || 'aot' }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-dotnet@v5
+        with:
+          global-json-file: global.json
+      - name: Restore (locked; the lock files cover win-x64, win-arm64 and linux-x64)
+        run: |
+          dotnet restore src/Osmium.Tray --locked-mode
+          dotnet restore src/Osmium.Ui --locked-mode
+      - name: Publish both executables into one folder (fails on any IL warning)
+        run: |
+          $out = "artifacts/publish/${{ matrix.rid }}"
+          New-Item -ItemType Directory -Force artifacts | Out-Null
+          $props = if ($env:MODE -eq 'fallback') { @('-p:PublishAot=false', '-p:PublishReadyToRun=true', '-p:SelfContained=true') } else { @() }
+          foreach ($p in 'Osmium.Tray', 'Osmium.Ui') {
+            $extra = if ($env:MODE -eq 'fallback' -and $p -eq 'Osmium.Ui') { @('-p:PublishReadyToRunComposite=true') } else { @() }
+            dotnet publish src/$p -c Release -r ${{ matrix.rid }} --no-restore -o $out @props @extra 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
+            if ($LASTEXITCODE -ne 0) { throw "publish of $p failed" }
+            if (Select-String -Path "artifacts/publish-$p.log" -Pattern 'warning IL' -Quiet) { throw "IL warnings in the publish of $p" }
+          }
+          Get-ChildItem $out | Sort-Object Name | Format-Table Name, Length
+      - name: Static imports are KnownDLLs or API sets only
+        if: env.MODE == 'aot'
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Host*\*\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw 'dumpbin was not found' }
+          $known = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs').PSObject.Properties |
+            Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Value)".ToLowerInvariant() }
+          $bad = @()
+          foreach ($exe in 'Osmium.App.exe', 'Osmium.Window.exe') {
+            $lines = & $dumpbin /nologo /imports "artifacts/publish/${{ matrix.rid }}/$exe"
+            $lines | Out-File -Append artifacts/imports.txt
+            $dlls = $lines | Where-Object { $_ -match '^\s{4}(\S+\.dll)\s*$' } | ForEach-Object { $Matches[1].ToLowerInvariant() } | Sort-Object -Unique
+            foreach ($d in $dlls) {
+              if ($known -contains $d -or $d -like 'api-ms-win-*' -or $d -like 'ext-ms-win-*') { Write-Host "ok    $exe imports $d" }
+              else { Write-Host "FAIL  $exe imports $d statically (neither a KnownDLL nor an API set)"; $bad += "$exe -> $d" }
+            }
+          }
+          if ($bad.Count -gt 0) { throw "static imports outside KnownDLLs and API sets: $($bad -join ', ')" }
+      - name: "Smoke — the window alone, and the tray process starting and quitting"
+        run: |
+          $dir = Resolve-Path "artifacts/publish/${{ matrix.rid }}"
+          $log = Join-Path $PWD 'artifacts/smoke-alone.log'
+          $p = Start-Process -FilePath "$dir/Osmium.Window.exe" -ArgumentList '--smoke-alone', "`"$log`"" -Wait -PassThru
+          Get-Content $log
+          if ($p.ExitCode -ne 0) { throw "--smoke-alone ended with $($p.ExitCode)" }
+          foreach ($a in '--tray', '--quit') {
+            $t = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList $a -Wait -PassThru
+            if ($t.ExitCode -ne 0) { throw "Osmium.App.exe $a ended with $($t.ExitCode)" }
+          }
+          Start-Sleep -Seconds 2
+          $left = Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue
+          if ($left) { throw "Osmium processes left: $($left.Id -join ', ')" }
+      - name: Parity with the JIT build on this runner (byte for byte)
+        run: |
+          $dir = Resolve-Path "artifacts/publish/${{ matrix.rid }}"
+          dotnet build src/Osmium.Ui -c Release
+          dotnet build src/Osmium.Tray -c Release
+          New-Item -ItemType Directory -Force artifacts/parity | Out-Null
+          $runs = @(
+            @{ Name = 'window'; Jit = 'src/Osmium.Ui/bin/Release/net10.0/Osmium.Window.dll'; Native = "$dir/Osmium.Window.exe" },
+            @{ Name = 'tray'; Jit = 'src/Osmium.Tray/bin/Release/net10.0/Osmium.App.dll'; Native = "$dir/Osmium.App.exe" })
+          $failed = @()
+          foreach ($r in $runs) {
+            $jit = Join-Path $PWD "artifacts/parity/$($r.Name)-jit.json"
+            $native = Join-Path $PWD "artifacts/parity/$($r.Name)-native.json"
+            dotnet $r.Jit --selftest-aot-parity $jit
+            $p = Start-Process -FilePath $r.Native -ArgumentList '--selftest-aot-parity', "`"$native`"" -Wait -PassThru
+            if ($p.ExitCode -ne 0) { $failed += "$($r.Name): exit $($p.ExitCode)"; continue }
+            $a = Get-FileHash $jit; $b = Get-FileHash $native
+            if ($a.Hash -ne $b.Hash) {
+              $failed += "$($r.Name): the documents differ"
+              fc.exe /n $jit $native | Select-Object -First 40
+            } else { Write-Host "ok    $($r.Name): the native document equals the JIT document ($($a.Hash))" }
+          }
+          if ($failed.Count -gt 0) { throw ($failed -join '; ') }
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ui-windows-${{ matrix.rid }}
+          path: |
+            artifacts/*.log
+            artifacts/imports.txt
+            artifacts/parity
+          if-no-files-found: ignore
