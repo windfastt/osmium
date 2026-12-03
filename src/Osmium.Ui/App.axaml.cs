@@ -27,6 +27,8 @@ public sealed class App : Application
     {
         AvaloniaXamlLoader.Load(this);
         Tokens.Install(Resources);
+        foreach (var fluent in Styles.OfType<Avalonia.Themes.Fluent.FluentTheme>()) Tokens.Apply(fluent);
+        ThemeFollower.Start(this);
     }
 
     public override void OnFrameworkInitializationCompleted()

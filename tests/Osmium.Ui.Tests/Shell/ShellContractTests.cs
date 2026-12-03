@@ -32,6 +32,19 @@ public class ShellContractTests
     });
 
     [Fact]
+    public Task TheShellRendersInBothThemes() => Headless.Run(() =>
+    {
+        foreach (var theme in new[] { Avalonia.Styling.ThemeVariant.Light, Avalonia.Styling.ThemeVariant.Dark })
+        {
+            var w = new MainWindow(HostLink.Offline()) { Width = 1040, Height = 760, RequestedThemeVariant = theme };
+            w.Show();
+            Render.Shoot(w, "shell-pages-compress");
+            Assert.NotNull(w.CaptureRenderedFrame());
+            w.Close();
+        }
+    });
+
+    [Fact]
     public Task MessageDialogsDefaultToTheAnswerThatWritesNothing() => Headless.Run(() =>
     {
         var confirm = Ui.BuildMessage(MessageKind.Question, "Delete it?", "Osmium", "Yes", "No");
