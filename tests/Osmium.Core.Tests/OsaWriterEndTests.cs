@@ -16,6 +16,22 @@ public sealed class OsaWriterEndTests
         Assert.Equal([Path.GetFullPath(path)], Directory.GetFiles(t.Path).Select(Path.GetFullPath));
     }
 
+    [Fact]
+    public void AShortenedTemporaryNameStillMatchesTheDefaultExclude()
+    {
+        using var t = new TempDir();
+        string dir = t.Sub("out");
+        Directory.CreateDirectory(dir);
+        File.WriteAllText(Path.Combine(dir, "keep.txt"), "x");
+        using var w = new OsaWriter(Path.Combine(dir, new string('z', 250) + ".osa"));
+        Assert.True(File.Exists(w.TempPath));
+        Assert.True(Path.GetFileName(w.TempPath).Length <= 255);
+        // Another job packing the same folder meanwhile leaves the half-written archive out.
+        var scan = Osmium.Core.Planning.Scanner.Scan([dir], new Osmium.Core.Planning.ScanOptions { Excludes = ["*.osa.partial-*"] },
+            TestContext.Current.CancellationToken);
+        Assert.Equal(["out/keep.txt"], scan.Files.Select(f => f.RelPath));
+    }
+
     private static readonly DateTime Earliest = new(1601, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
     [Fact]

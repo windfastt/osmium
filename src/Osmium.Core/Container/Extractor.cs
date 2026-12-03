@@ -798,7 +798,8 @@ public static class Extractor
     /// <summary>
     /// The temporary name a file is written under next to <paramref name="target"/>: its name, <paramref name="marker"/>
     /// and <paramref name="randomBytes"/> random bytes in hex. The name is cut short (whole characters) where the whole
-    /// would pass 255 characters, so that a file whose own name has 237 to 255 characters, which is legal, still gets one.
+    /// would pass 255 characters, so that a file whose own name has 237 to 255 characters, which is legal, still gets one;
+    /// its extension is kept, so that a pattern such as "*.osa.partial-*" still matches.
     /// </summary>
     internal static string PartName(string target, string marker = ".osmium-part-", int randomBytes = 3) =>
         PartPrefix(target, marker, randomBytes * 2)
@@ -808,10 +809,15 @@ public static class Extractor
     /// <paramref name="hexDigits"/> random digits starts with.</summary>
     internal static string PartPrefix(string target, string marker, int hexDigits)
     {
-        string file = Path.GetFileName(target);
+        string file = Path.GetFileName(target), dir = target[..(target.Length - file.Length)];
         int keep = Math.Clamp(MaxNameLength - marker.Length - hexDigits, 1, file.Length);
-        if (keep < file.Length && keep > 1 && char.IsHighSurrogate(file[keep - 1])) keep--; // never half a character
-        return target[..(target.Length - file.Length + keep)] + marker;
+        if (keep == file.Length) return target + marker;
+        // Cut before the extension when the extension leaves room for some of the name.
+        string extension = Path.GetExtension(file);
+        int stem = keep - extension.Length;
+        if (extension.Length == 0 || stem < 1) (stem, extension) = (keep, "");
+        if (stem > 1 && char.IsHighSurrogate(file[stem - 1])) stem--; // never half a character
+        return dir + file[..stem] + extension + marker;
     }
 
 
