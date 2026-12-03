@@ -145,7 +145,7 @@ public sealed class StrictArgumentTests : IDisposable
         {
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "s.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "s.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: true);
         }
         var r = await CliRunner.RunAsync(["t", path, "--password="]);

@@ -271,8 +271,12 @@ public sealed class OsaWriter : IDisposable
     /// Writes the index frame and footer and flushes to disk. With spare copies (<see cref="OsaWriterOptions.SpareCopies"/>)
     /// the index frame is written twice, with the header copy between the two (FORMAT §4.1): the first copy's offset is
     /// in the index (<see cref="ArchiveIndex.SparesKey"/>), so the index is sealed once and both copies are the same bytes.
+    /// <paramref name="ct"/> and <paramref name="gate"/> are the job's: compressing a large file list takes a while, and
+    /// Pause and Cancel work during it as they do while blocks are compressed. A cancelled Finish throws
+    /// <see cref="OperationCanceledException"/> and the writer fails, as after any other error.
     /// </summary>
-    public void Finish(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata = null, MethodRegistry? registry = null)
+    public void Finish(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata = null, MethodRegistry? registry = null,
+        CancellationToken ct = default, PauseGate? gate = null)
     {
         registry ??= MethodRegistry.Default;
         lock (_lock)
@@ -281,7 +285,7 @@ public sealed class OsaWriter : IDisposable
             if (_finished) throw new InvalidOperationException("Archive already finished.");
             try
             {
-                FinishLocked(entries, metadata, registry);
+                FinishLocked(entries, metadata, registry, new CodecContext { Token = ct, Gate = gate });
             }
             catch
             {
@@ -291,8 +295,9 @@ public sealed class OsaWriter : IDisposable
         }
     }
 
-    private void FinishLocked(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata, MethodRegistry registry)
+    private void FinishLocked(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata, MethodRegistry registry, CodecContext ctx)
     {
+        ctx.Checkpoint(0);
         var index = new ArchiveIndex();
         index.Blocks.AddRange(_blocks);
         index.Entries.AddRange(entries);
@@ -317,7 +322,7 @@ public sealed class OsaWriter : IDisposable
             if (withSpares) index.Metadata[ArchiveIndex.SparesKey] = SpareCopies.OffsetValue(spareOffset);
             else index.Metadata.Remove(ArchiveIndex.SparesKey);
             var raw = index.Serialize();
-            var (desc, payload) = PipelineExecutor.Encode(spec, raw, CodecContext.None);
+            var (desc, payload) = PipelineExecutor.Encode(spec, raw, ctx);
             return (new BlockBody(desc, BlockBody.Hash128(raw), payload).SerializePrefix(), payload);
         }
         // The plaintext body of the index frame: exact, or padded to the Padmé length in Argon2id archives.
@@ -338,6 +343,7 @@ public sealed class OsaWriter : IDisposable
         long maxIndexFrame = PadsIndex ? _options.MaxIndexFrame : Osa.MaxFrameBytes;
         if (frameLength > maxIndexFrame)
             throw new IOException($"The file list of this archive is too large (more than {SizeText.Format(maxIndexFrame)} compressed).");
+        ctx.Checkpoint(0); // the last moment to stop: nothing of the end of the archive is written yet
         // Sealed once: the spare copy repeats the same ciphertext, so no plaintext is encrypted twice.
         var (fh, sealedBody, bodyLen) = BuildFrame(Osa.IndexFrameNumber, Osa.FrameFlagIndex, prefix, payload, PlainLength(prefix, payload));
         void WriteIndexFrame()

@@ -333,7 +333,7 @@ public static class ArchiveBuilder
         };
         if (o.StorePlanLog) meta["plan"] = JsonSerializer.SerializeToUtf8Bytes(planLog, CoreJson.Default.ListString);
         Report("Writing index");
-        writer.Finish(entries, meta);
+        writer.Finish(entries, meta, ct: jobCt, gate: o.Gate);
         o.TestBeforeCheck?.Invoke(writer.TempPath);
 
         // Structural re-read of the written file (CRCs, payload hashes, index, spare copies) before it replaces

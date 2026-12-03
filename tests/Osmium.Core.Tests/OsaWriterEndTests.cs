@@ -57,4 +57,29 @@ public sealed class OsaWriterEndTests
         using var reader = OsaReader.Open(r.Path);
         Assert.Equal(Earliest, reader.Entries.Single(e => e.Name == "ancient").ModifiedUtc);
     }
+
+    [Fact]
+    public async Task CancellingWhileFinishIsPausedStopsItAndLeavesNothing()
+    {
+        using var t = new TempDir();
+        string path = t.Sub("a.osa");
+        var gate = new Pipeline.PauseGate();
+        using var cts = new CancellationTokenSource();
+        var w = new OsaWriter(path);
+        string temp = w.TempPath;
+        try
+        {
+            gate.Pause();
+            var finishing = Task.Run(() => w.Finish([new ArchiveEntry { Path = "a", Kind = EntryKind.Directory }], ct: cts.Token, gate: gate),
+                TestContext.Current.CancellationToken);
+            await Task.Delay(300, TestContext.Current.CancellationToken);
+            Assert.False(finishing.IsCompleted, "Finish should wait while the job is paused");
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => finishing);
+            Assert.Throws<InvalidOperationException>(() => w.Finish([]));
+        }
+        finally { w.Dispose(); }
+        Assert.False(File.Exists(temp));
+        Assert.False(File.Exists(path));
+    }
 }
