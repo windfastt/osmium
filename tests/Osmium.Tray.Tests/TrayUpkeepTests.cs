@@ -49,6 +49,50 @@ public class TrayUpkeepTests
     }
 
     [Fact]
+    public void BackOnACPowerAfterPauseAllNothingResumes()
+    {
+        var running = Job("running", JobState.Paused);
+        var (pause, resume) = Host.BatteryRule.Step(onBattery: false, pausedAll: true, [running], new HashSet<Guid> { running.Id }, new HashSet<Guid>());
+        Assert.Empty(pause);
+        Assert.Empty(resume);
+    }
+
+    [Fact]
+    public void AJobTheUserResumesOnBatteryIsNotPausedAgain()
+    {
+        var a = Job("a", JobState.Running);
+        var b = Job("b", JobState.Running);
+        var pauses = new Host.BatteryPauses();
+        Assert.Equal(["a", "b"], pauses.Step(onBattery: true, pausedAll: false, [a, b]).Pause.Select(j => j.Name));
+        a = a with { State = JobState.Paused };
+        b = b with { State = JobState.Paused };
+        pauses.Resumed(a.Id, onBattery: true);
+        a = a with { State = JobState.Running };
+        Assert.Empty(pauses.Step(true, false, [a, b]).Pause); // a runs as the user asked; b stays paused
+        pauses.ResumedAll([a.Id, b.Id], onBattery: true);
+        b = b with { State = JobState.Running };
+        Assert.Empty(pauses.Step(true, false, [a, b]).Pause);
+        // On AC power the choice is forgotten: the next time on battery both pause again.
+        Assert.Empty(pauses.Step(false, false, [a, b]).Resume);
+        Assert.Equal(["a", "b"], pauses.Step(true, false, [a, b]).Pause.Select(j => j.Name));
+        // Back on AC power, the battery's pauses are undone.
+        Assert.Equal([a.Id, b.Id], pauses.Step(false, false, [a with { State = JobState.Paused }, b with { State = JobState.Paused }]).Resume);
+    }
+
+    [Fact]
+    public void JobsThatEndedAreForgotten()
+    {
+        var a = Job("a", JobState.Running);
+        var b = Job("b", JobState.Queued);
+        var pauses = new Host.BatteryPauses();
+        pauses.Step(true, false, [a, b]);
+        pauses.Paused(b.Id);
+        Assert.Equal(2, pauses.Count);
+        pauses.Step(true, false, [a with { State = JobState.Canceled }, b with { State = JobState.Completed }]);
+        Assert.Equal(0, pauses.Count);
+    }
+
+    [Fact]
     public void TheWatchFoldersItemCanBeTurnedOffEvenWithNoFolderListed()
     {
         using var rig = new TrayRig(s => s.Watch.Enabled = true, window: new RecordingWindow());

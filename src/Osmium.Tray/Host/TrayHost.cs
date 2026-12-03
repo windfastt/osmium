@@ -729,11 +729,14 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         switch (action)
         {
-            case JobAction.Pause when job is { } id: Jobs.Pause(id); _batteryPaused.Remove(id); _userPaused.Add(id); break; // stays paused on AC
-            case JobAction.Resume when job is { } id: Jobs.Resume(id); _batteryPaused.Remove(id); _userPaused.Remove(id); break;
+            case JobAction.Pause when job is { } id: Jobs.Pause(id); _pauses.Paused(id); break; // stays paused on AC
+            case JobAction.Resume when job is { } id: Jobs.Resume(id); _pauses.Resumed(id, OnBatteryNow); break; // and stays running on battery
             case JobAction.Cancel when job is { } id: Jobs.Cancel(id); break;
             case JobAction.PauseAll: Jobs.PauseAll(); break;
-            case JobAction.ResumeAll: Jobs.ResumeAll(); _batteryPaused.Clear(); _userPaused.Clear(); break;
+            case JobAction.ResumeAll:
+                Jobs.ResumeAll();
+                _pauses.ResumedAll(Jobs.Snapshot().Where(j => j.IsActive).Select(j => j.Id), OnBatteryNow);
+                break;
             case JobAction.ClearFinished:
                 Jobs.ClearFinished();
                 foreach (var page in JobPages()) Pushed?.Invoke(page);
@@ -1007,14 +1010,13 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private void Refresh()
     {
         RefreshNow();
-        if (!Jobs.AnyActive && _watch.PendingCount == 0 && _batteryPaused.Count == 0) { _slow?.Dispose(); _slow = null; }
+        if (!Jobs.AnyActive && _watch.PendingCount == 0 && !_pauses.AnyBatteryPaused) { _slow?.Dispose(); _slow = null; }
     }
 
-    /// <summary>Jobs paused because the PC runs on battery; only these resume on AC power (a job the user paused stays).</summary>
-    private readonly HashSet<Guid> _batteryPaused = [];
+    /// <summary>Which jobs the battery paused, and which the user paused or resumed (<see cref="BatteryPauses"/>).</summary>
+    private readonly BatteryPauses _pauses = new();
 
-    /// <summary>Jobs the user paused one by one (a queued job paused stays "queued", so the state cannot tell).</summary>
-    private readonly HashSet<Guid> _userPaused = [];
+    private bool OnBatteryNow => Settings.Performance.PauseOnBattery && _platform.OnBattery;
 
     private void RefreshNow()
     {
@@ -1028,19 +1030,16 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (!status.SequenceEqual(_lastStatus)) { _lastStatus = status; Pushed?.Invoke(new StatusLine(status)); }
 
         // Pause on battery: each job that runs or waits is paused and remembered; on AC power only those resume.
-        bool onBattery = Settings.Performance.PauseOnBattery && _platform.OnBattery;
-        var (pause, resume) = BatteryRule.Step(onBattery, Jobs.PausedAll, jobs, _batteryPaused, _userPaused);
+        var (pause, resume) = _pauses.Step(OnBatteryNow, Jobs.PausedAll, jobs);
         foreach (var j in pause)
         {
             Jobs.Pause(j.Id);
-            _batteryPaused.Add(j.Id);
             AppLog.Info($"paused on battery: {j.Name}");
         }
         if (resume.Count > 0)
         {
             foreach (var id in resume) Jobs.Resume(id);
             AppLog.Info($"resumed on AC power: {resume.Count} job(s)");
-            _batteryPaused.Clear();
         }
 
         // settled watch-folder files become jobs
@@ -1188,46 +1187,75 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 }
 
 /// <summary>
-/// Pause on battery, decided per job: on battery every job that runs or waits is paused (unless the user paused it, or
-/// paused everything); back on AC power exactly the jobs paused for the battery resume, never one the user paused.
+/// Pause on battery, decided per job: on battery every job that runs or waits is paused (unless the user paused it,
+/// resumed it on battery, or paused everything); back on AC power exactly the jobs paused for the battery resume, never
+/// one the user paused, and none while everything is paused.
 /// </summary>
 public static class BatteryRule
 {
     public static (IReadOnlyList<JobSnapshot> Pause, IReadOnlyList<Guid> Resume) Step(bool onBattery, bool pausedAll,
-        IReadOnlyList<JobSnapshot> jobs, IReadOnlySet<Guid> batteryPaused, IReadOnlySet<Guid> userPaused)
+        IReadOnlyList<JobSnapshot> jobs, IReadOnlySet<Guid> batteryPaused, IReadOnlySet<Guid> userPaused, IReadOnlySet<Guid>? userResumed = null)
     {
         if (onBattery)
-            return (pausedAll ? [] : jobs.Where(j => j.State is JobState.Running or JobState.Queued && !batteryPaused.Contains(j.Id) && !userPaused.Contains(j.Id)).ToList(), []);
+            return (pausedAll ? [] : jobs.Where(j => j.State is JobState.Running or JobState.Queued && !batteryPaused.Contains(j.Id)
+                && !userPaused.Contains(j.Id) && userResumed?.Contains(j.Id) != true).ToList(), []);
+        if (pausedAll) return ([], []); // the user's Pause all wins; Resume all resumes them
         return ([], batteryPaused.Where(id => !userPaused.Contains(id)).ToList());
     }
 }
 
-/// <summary>The tray's bookkeeping for pause on battery.</summary>
+/// <summary>
+/// The tray's bookkeeping for pause on battery: the jobs the battery paused (only these resume on AC power), the jobs
+/// the user paused one by one (a queued job paused stays "queued", so the state cannot tell), and the jobs the user
+/// resumed while on battery (not paused again until the PC has been on AC power). A job that ended is forgotten.
+/// </summary>
 public sealed class BatteryPauses
 {
     private readonly HashSet<Guid> _battery = [];
     private readonly HashSet<Guid> _userPaused = [];
+    private readonly HashSet<Guid> _userResumed = [];
 
     /// <summary>The jobs remembered.</summary>
-    public int Count => _battery.Count + _userPaused.Count;
+    public int Count => _battery.Count + _userPaused.Count + _userResumed.Count;
 
+    /// <summary>Some job waits for AC power.</summary>
     public bool AnyBatteryPaused => _battery.Count > 0;
 
-    /// <summary>The user paused <paramref name="id"/>.</summary>
-    public void Paused(Guid id) { _battery.Remove(id); _userPaused.Add(id); }
+    /// <summary>The user paused <paramref name="id"/>: it stays paused on AC power.</summary>
+    public void Paused(Guid id)
+    {
+        _battery.Remove(id);
+        _userResumed.Remove(id);
+        _userPaused.Add(id);
+    }
 
-    /// <summary>The user resumed <paramref name="id"/>.</summary>
-    public void Resumed(Guid id, bool onBattery) { _battery.Remove(id); _userPaused.Remove(id); }
+    /// <summary>The user resumed <paramref name="id"/>; on battery it is then left running.</summary>
+    public void Resumed(Guid id, bool onBattery)
+    {
+        _battery.Remove(id);
+        _userPaused.Remove(id);
+        if (onBattery) _userResumed.Add(id);
+    }
 
-    /// <summary>The user resumed everything.</summary>
-    public void ResumedAll(IEnumerable<Guid> jobs, bool onBattery) { _battery.Clear(); _userPaused.Clear(); }
+    /// <summary>The user resumed every job (<paramref name="jobs"/>: those not ended); on battery they are left running.</summary>
+    public void ResumedAll(IEnumerable<Guid> jobs, bool onBattery)
+    {
+        _battery.Clear();
+        _userPaused.Clear();
+        if (onBattery) _userResumed.UnionWith(jobs);
+    }
 
-    /// <summary>One refresh: the jobs to pause and to resume; both are remembered.</summary>
+    /// <summary>One refresh: the jobs to pause and to resume, remembered; jobs that ended are forgotten first.</summary>
     public (IReadOnlyList<JobSnapshot> Pause, IReadOnlyList<Guid> Resume) Step(bool onBattery, bool pausedAll, IReadOnlyList<JobSnapshot> jobs)
     {
-        var (pause, resume) = BatteryRule.Step(onBattery, pausedAll, jobs, _battery, _userPaused);
-        foreach (var j in pause) _battery.Add(j.Id);
-        if (resume.Count > 0) _battery.Clear();
+        var live = jobs.Where(j => j.IsActive).Select(j => j.Id).ToHashSet();
+        _battery.IntersectWith(live);
+        _userPaused.IntersectWith(live);
+        _userResumed.IntersectWith(live);
+        if (!onBattery) _userResumed.Clear();
+        var (pause, resume) = BatteryRule.Step(onBattery, pausedAll, jobs, _battery, _userPaused, _userResumed);
+        _battery.UnionWith(pause.Select(j => j.Id));
+        _battery.ExceptWith(resume);
         return (pause, resume);
     }
 }
