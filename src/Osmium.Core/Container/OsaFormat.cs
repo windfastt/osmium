@@ -207,14 +207,20 @@ public sealed class ArchiveHeader
         return buf;
     }
 
+    /// <summary>The magic and the major version at the start of a header (its first 36 bytes).</summary>
+    internal static void CheckStart(ReadOnlySpan<byte> fixedPart)
+    {
+        if (!fixedPart[..8].SequenceEqual(Osa.Magic)) throw new CorruptDataException("Not an Osmium archive (bad magic).");
+        ushort major = BinaryPrimitives.ReadUInt16LittleEndian(fixedPart[8..]);
+        if (major != Osa.Major) throw new CorruptDataException($"Unsupported archive format version {major}.x.");
+    }
+
     public static ArchiveHeader Read(Stream s)
     {
         var fixedPart = new byte[36];
         s.Position = 0;
         s.ReadExactly(fixedPart);
-        if (!fixedPart.AsSpan(0, 8).SequenceEqual(Osa.Magic)) throw new CorruptDataException("Not an Osmium archive (bad magic).");
-        ushort major = BinaryPrimitives.ReadUInt16LittleEndian(fixedPart.AsSpan(8));
-        if (major != Osa.Major) throw new CorruptDataException($"Unsupported archive format version {major}.x.");
+        CheckStart(fixedPart);
         ushort minor = BinaryPrimitives.ReadUInt16LittleEndian(fixedPart.AsSpan(10));
         uint flags = BinaryPrimitives.ReadUInt32LittleEndian(fixedPart.AsSpan(12));
         uint extLen = BinaryPrimitives.ReadUInt32LittleEndian(fixedPart.AsSpan(32));

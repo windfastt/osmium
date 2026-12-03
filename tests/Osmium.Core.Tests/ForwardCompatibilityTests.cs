@@ -120,6 +120,9 @@ public class ForwardCompatibilityTests
         ("e.txt", "store", "stored as is"u8.ToArray()),
     ];
 
+    /// <summary>A line about a block, not one of the lines that name each file it held.</summary>
+    private static bool BlockLine(string error) => !error.Contains(": not verified: ", StringComparison.Ordinal) && !error.Contains(": not extracted: ", StringComparison.Ordinal);
+
     private static readonly string[] NewerErrors =
     [
         $"{Newer}block 1 uses method id {FutureId}.",
@@ -170,10 +173,11 @@ public class ForwardCompatibilityTests
 
         // test and extract report exactly those messages, no corruption errors, and extract the rest
         var test = Extractor.Test(r, null, Ct);
-        Assert.Equal(NewerErrors, test.Errors.Order(StringComparer.Ordinal));
+        Assert.Equal(NewerErrors, test.Errors.Where(BlockLine).Order(StringComparer.Ordinal));
+        Assert.Equal(["b.bin: not verified: block 1 needs a newer version of Osmium", "c.bin: not verified: block 2 needs a newer version of Osmium", "d.bin: not verified: block 3 needs a newer version of Osmium"], test.Errors.Where(e => !BlockLine(e)).Order(StringComparer.Ordinal));
         Assert.Equal((2, 3, 3), (test.FilesOk, test.FilesFailed, test.FilesNeedingNewerVersion));
         var x = Extractor.Extract(r, t.Sub("out"), null, null, null, Ct);
-        Assert.Equal(NewerErrors, x.Errors.Order(StringComparer.Ordinal));
+        Assert.Equal(NewerErrors, x.Errors.Where(BlockLine).Order(StringComparer.Ordinal));
         Assert.Equal((2, 3, 3), (x.FilesOk, x.FilesFailed, x.FilesNeedingNewerVersion));
         Assert.Equal(["a.txt", "e.txt"], Directory.GetFiles(t.Sub("out")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
         Assert.Equal(Files[0].Data, File.ReadAllBytes(t.Sub("out/a.txt")));
@@ -205,7 +209,7 @@ public class ForwardCompatibilityTests
         using var reader = OsaReader.Open(path);
         Assert.Equal($"{Newer}block 4 uses frame flag 0x4.", Assert.ThrowsAny<NewerVersionException>(() => reader.ReadBlock(4)).Message);
         var test = Extractor.Test(reader, null, Ct);
-        Assert.Equal([.. NewerErrors, $"{Newer}block 4 uses frame flag 0x4."], test.Errors.Order(StringComparer.Ordinal));
+        Assert.Equal([.. NewerErrors, $"{Newer}block 4 uses frame flag 0x4."], test.Errors.Where(BlockLine).Order(StringComparer.Ordinal));
         Assert.Equal((1, 4, 4), (test.FilesOk, test.FilesFailed, test.FilesNeedingNewerVersion)); // blocks 1-3 need it too
     }
 

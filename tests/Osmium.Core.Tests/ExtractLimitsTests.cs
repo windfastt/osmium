@@ -1,0 +1,268 @@
+using System.IO.Hashing;
+using Osmium.Core.Archives;
+using Osmium.Core.Archives.Foreign;
+using Osmium.Core.Container;
+using Osmium.Core.Pipeline;
+using Osmium.Core.Tests.Foreign;
+using static Osmium.Core.Tests.ExtractSafetyTests;
+
+namespace Osmium.Core.Tests;
+
+/// <summary>
+/// The checks before and while extracting count what is really written: the blocks that must be decoded, the space
+/// files take on the volume, and only entries that will be written; a folder that cannot be made, and every file of a
+/// damaged block, is reported as left out.
+/// </summary>
+public class ExtractLimitsTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static string P(TempDir t, params string[] parts) => Path.Combine([t.Path, .. parts]);
+
+    private static ImportLimits NoReserve => new() { FreeSpaceReserveBytes = 0, FreeSpaceReserveFraction = 0 };
+
+    private static readonly (string Path, byte[]? Data)[] Tree =
+    [
+        ("in", null), ("in/docs", null), ("in/docs/a.txt", Data("a")), ("in/docs/b.txt", Data("b")), ("in/empty", null), ("in/notes.txt", Data("notes")),
+    ];
+
+    private static string Make(TempDir t, string kind)
+    {
+        string path = P(t, "archive." + kind);
+        var named = Tree.Select(e => (Name: e.Data is null ? e.Path + "/" : e.Path, Data: e.Data ?? [])).ToList();
+        switch (kind)
+        {
+            case "osa": Write(path, Tree); break;
+            case "zip": File.WriteAllBytes(path, ForeignData.Zip(named)); break;
+            default: File.WriteAllBytes(path, ForeignData.Tar(named)); break;
+        }
+        return path;
+    }
+
+    private static List<string> FilesUnder(string root) => !Directory.Exists(root) ? []
+        : Directory.GetFiles(root, "*", SearchOption.AllDirectories).Select(f => Path.GetRelativePath(root, f).Replace('\\', '/')).Order(StringComparer.Ordinal).ToList();
+
+    [Theory]
+    [InlineData("osa")]
+    [InlineData("zip")]
+    [InlineData("tar")]
+    public void ExtractsExactlyTheEntriesItsIndicesName(string kind)
+    {
+        using var t = new TempDir();
+        using var s = ArchiveSources.Open(Make(t, kind), ct: Ct);
+        int Index(string path) => s.Items.Single(i => i.Path.TrimEnd('/') == path).Index;
+        // Select is ignored when Indices is set; a folder index selects that folder alone; unknown indices are ignored.
+        var res = s.Extract(P(t, "out"), new ArchiveExtractRequest
+        {
+            Indices = new HashSet<int> { Index("in/docs/a.txt"), Index("in/notes.txt"), Index("in/empty"), -1, 9999 },
+            Select = _ => false,
+        }, null, Ct);
+        Assert.Equal(2, res.FilesOk);
+        Assert.Equal(["in/docs/a.txt", "in/notes.txt"], FilesUnder(P(t, "out")));
+        Assert.True(Directory.Exists(P(t, "out", "in", "empty")));
+
+        var none = s.Extract(P(t, "none"), new ArchiveExtractRequest { Indices = new HashSet<int>() }, null, Ct);
+        Assert.Equal((0, 0), (none.FilesOk, none.LeftOut));
+        Assert.Empty(FilesUnder(P(t, "none")));
+    }
+
+    [Theory]
+    [InlineData("/")]
+    [InlineData("in//docs")]
+    [InlineData("/in")]
+    public void AStripPrefixWithAnEmptyPartIsRefused(string prefix)
+    {
+        using var t = new TempDir();
+        foreach (var kind in new[] { "osa", "zip" })
+        {
+            using var s = ArchiveSources.Open(Make(t, kind), ct: Ct);
+            Assert.Throws<ArgumentException>(() => s.Extract(P(t, "out-" + kind), new ArchiveExtractRequest { StripPrefix = prefix }, null, Ct));
+            Assert.False(Directory.Exists(P(t, "out-" + kind)));
+        }
+    }
+
+    [Fact]
+    public void EveryFileOfADamagedBlockIsReportedByItsPath()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("one.txt", Data("the first file's bytes")), ("two.txt", Data("the second file's bytes"))]);
+        var bytes = File.ReadAllBytes(archive);
+        bytes[bytes.AsSpan().IndexOf("first file"u8)] ^= 1;
+        File.WriteAllBytes(archive, bytes);
+        using var r = OsaReader.Open(archive);
+        var x = Extractor.Extract(r, P(t, "out"), null, null, null, Ct);
+        Assert.Contains("one.txt: not extracted: block 0 is damaged", x.Errors);
+        Assert.Contains("two.txt: not extracted: block 0 is damaged", x.Errors);
+        var test = Extractor.Test(r, null, Ct);
+        Assert.Contains("one.txt: not verified: block 0 is damaged", test.Errors);
+    }
+
+    [Fact]
+    public void AFolderEntryThatCannotBeMadeCountsAsLeftOut()
+    {
+        using var t = new TempDir();
+        string tooLong = new('f', 256); // a name no file system takes
+        string archive = Write(P(t, "a.osa"), [(tooLong, null), ("ok.txt", Data("ok"))]);
+        using var s = ArchiveSources.Open(archive, ct: Ct);
+        var res = s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal(1, res.FilesOk);
+        Assert.Equal(1, res.FoldersFailed);
+        Assert.Equal(1, res.LeftOut);
+    }
+
+    [Fact]
+    public void AFolderEntryOfAnotherFormatThatCannotBeMadeCountsAsLeftOut()
+    {
+        using var s = new GuardedExtractorTests.Setup();
+        // A file appears where the folder goes after the destination was planned.
+        var first = MemoryEntry.File("first.txt", "first") with { OnRead = _ => File.WriteAllText(s.At("later"), "in the way") };
+        var r = s.Extract([first, MemoryEntry.Folder("later/")]);
+        Assert.Equal(1, r.FoldersFailed);
+        Assert.Equal(1, r.LeftOut);
+    }
+
+    /// <summary>An .osa whose one zstd block decodes to <paramref name="zeros"/> bytes, holding a 1-byte file and the rest.</summary>
+    private static string Bomb(TempDir t, int zeros)
+    {
+        string path = P(t, "bomb.osa");
+        var raw = new byte[zeros];
+        using var w = new OsaWriter(path, new OsaWriterOptions { SpareThreshold = long.MaxValue });
+        var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("zstd(level=3)", MethodRegistry.Default), raw, CodecContext.None);
+        int frame = w.WriteBlock(desc, BlockBody.Hash128(raw), payload, raw.Length);
+        w.Finish(
+        [
+            new ArchiveEntry { Path = "tiny.bin", Kind = EntryKind.File, Size = 1, Segments = [new Segment(frame, 0, 1)], Hash = XxHash128.HashToUInt128(raw.AsSpan(0, 1)) },
+            new ArchiveEntry { Path = "rest.bin", Kind = EntryKind.File, Size = zeros - 1, Segments = [new Segment(frame, 1, zeros - 1)], Hash = XxHash128.HashToUInt128(raw.AsSpan(1)) },
+        ]);
+        w.Commit(overwrite: false);
+        return path;
+    }
+
+    [Fact]
+    public void TheExpansionRuleCountsTheBlocksThatMustBeDecoded()
+    {
+        using var t = new TempDir();
+        string bomb = Bomb(t, 8 << 20);
+        var limits = NoReserve with { ExpansionFloorBytes = 1 << 20, MaxExpansionRatio = 10 };
+        using var s = ArchiveSources.Open(bomb, new ArchiveOpenOptions { Limits = limits }, Ct);
+        int tiny = s.Items.Single(i => i.Path == "tiny.bin").Index;
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(P(t, "out"), new ArchiveExtractRequest { Indices = new HashSet<int> { tiny } }, null, Ct));
+        Assert.Throws<ExpansionLimitException>(() => s.Test(i => i.Index == tiny, null, Ct));
+        Assert.False(Directory.Exists(P(t, "out")));
+    }
+
+    [Fact]
+    public void TheFreeSpaceCheckCountsWholeClustersAndOnlyWhatWillBeWritten()
+    {
+        using var t = new TempDir();
+        var items = Enumerable.Range(0, 300).Select(i => ($"f{i:D3}.txt", (byte[]?)Data("x"))).ToList();
+        items.Add(("CON.txt", new byte[2 << 20])); // refused: never written, never counted
+        string archive = Write(P(t, "a.osa"), items);
+        using var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Limits = NoReserve }, Ct);
+        // 300 bytes of files take 300 clusters; the refused 2 MiB entry is not counted.
+        using (FreeSpace.Simulate(_ => (300 * 4096 - 1, 1L << 40)))
+            Assert.Throws<FreeSpaceException>(() => s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct));
+        using (FreeSpace.Simulate(_ => (300 * 4096 + 1, 1L << 40)))
+            Assert.Equal(300, s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct).FilesOk);
+        // Again with Skip: nothing is left to write, so no space is needed.
+        using (FreeSpace.Simulate(_ => (0, 1L << 40)))
+            Assert.Equal(300, s.Extract(P(t, "out"), new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct).SkippedExisting);
+    }
+
+    [Fact]
+    public void AnUnsafeEntryOfAnotherFormatIsNotCountedForSpace()
+    {
+        using var t = new TempDir();
+        string zip = P(t, "a.zip");
+        File.WriteAllBytes(zip, ForeignData.Zip([("ok.txt", Data("ok")), ("../evil.bin", new byte[2 << 20])]));
+        using var s = ArchiveSources.Open(zip, new ArchiveOpenOptions { Limits = NoReserve }, Ct);
+        using (FreeSpace.Simulate(_ => (1 << 20, 1L << 40)))
+        {
+            var res = s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct);
+            Assert.Equal((1, 1), (res.FilesOk, res.SkippedUnsafe));
+        }
+    }
+
+    [Fact]
+    public void OsaExtractionKeepsTheReserveWhileWriting()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), Enumerable.Range(0, 5).Select(i => ($"f{i}.bin", (byte[]?)new byte[1000])), blockSize: 1000);
+        using var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Limits = NoReserve with { FreeSpaceReserveBytes = 1 << 20 } }, Ct);
+        int calls = 0;
+        GuardedExtractor.FreeSpaceIntervalOverride = 1;
+        try
+        {
+            // Room before the start; then another program fills the drive.
+            using var _ = FreeSpace.Simulate(_ => Interlocked.Increment(ref calls) == 1 ? (1L << 30, 1L << 40) : (1000, 1L << 40));
+            Assert.Throws<FreeSpaceException>(() => s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct));
+        }
+        finally
+        {
+            GuardedExtractor.FreeSpaceIntervalOverride = null;
+        }
+        Assert.True(calls >= 2);
+        Assert.DoesNotContain(FilesUnder(P(t, "out")), f => f.Contains(".osmium-part-", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void TheVolumeIsTheOneThatHoldsTheNearestExistingFolder()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() && Directory.Exists("/dev/shm"), "Needs a volume mounted in a folder (/dev/shm on Linux).");
+        var shm = new DriveInfo("/dev/shm");
+        var root = new DriveInfo("/");
+        Assert.SkipWhen(shm.TotalSize == root.TotalSize, "/dev/shm is the same size as /.");
+        var probe = FreeSpace.Probe(Path.Combine("/dev/shm", "not", "made", "yet"));
+        Assert.Equal(shm.TotalSize, probe?.Total);
+    }
+
+    [Fact]
+    public void AFileIsListedWithEveryPipelineItsPiecesUse()
+    {
+        using var t = new TempDir();
+        string path = P(t, "two.osa");
+        var one = Data("first piece ");
+        var two = new byte[4096];
+        using (var w = new OsaWriter(path, new OsaWriterOptions { SpareThreshold = long.MaxValue }))
+        {
+            var (d1, p1) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), one, CodecContext.None);
+            int f1 = w.WriteBlock(d1, BlockBody.Hash128(one), p1, one.Length);
+            var (d2, p2) = PipelineExecutor.Encode(PipelineSpec.Parse("zstd(level=3)", MethodRegistry.Default), two, CodecContext.None);
+            int f2 = w.WriteBlock(d2, BlockBody.Hash128(two), p2, two.Length);
+            w.Finish([new ArchiveEntry
+            {
+                Path = "f.bin", Kind = EntryKind.File, Size = one.Length + two.Length, Hash = XxHash128.HashToUInt128([.. one, .. two]),
+                Segments = [new Segment(f1, 0, one.Length), new Segment(f2, 0, two.Length)],
+            }]);
+            w.Commit(overwrite: false);
+        }
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        Assert.StartsWith("store, zstd(", s.Items.Single().Method);
+    }
+
+    [Fact]
+    public void AHeaderWhoseExtensionRunsPastTheEndSaysSoInOsmiumsWords()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("f"))]);
+        var bytes = File.ReadAllBytes(archive);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(32), 500_000);
+        File.WriteAllBytes(archive, bytes);
+        var e = Assert.ThrowsAny<CorruptDataException>(() => OsaReader.Open(archive).Dispose());
+        Assert.StartsWith("Unexpected end of archive", e.Message);
+    }
+
+    [Fact]
+    public void ADamagedIndexFrameHeaderIsCalledTheIndex()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("f"))]);
+        var bytes = File.ReadAllBytes(archive);
+        int index = bytes.AsSpan().LastIndexOf(Osa.FrameMagic);
+        bytes[index + 9] ^= 0x40; // in its frame number, covered by the header CRC
+        File.WriteAllBytes(archive, bytes);
+        var e = Assert.ThrowsAny<CorruptDataException>(() => OsaReader.Open(archive).Dispose());
+        Assert.DoesNotContain("18446744073709551615", e.Message);
+        Assert.Contains("index", e.Message);
+    }
+}

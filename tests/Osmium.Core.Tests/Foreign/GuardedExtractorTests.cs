@@ -534,7 +534,7 @@ public class GuardedExtractorTests
         foreach (var destination in new[] { s.T.Sub(new string('n', 300)), Path.Combine(s.T.Path, "missing", "x.txt") })
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            Assert.ThrowsAny<IOException>(() => Osmium.Core.IO.FileRetry.Move(source, destination, overwrite: false));
+            Assert.ThrowsAny<IOException>(() => Osmium.Core.IO.FileRetry.Move(source, destination, overwrite: false, TestContext.Current.CancellationToken));
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"{destination.Length} characters: took {sw.Elapsed.TotalSeconds:F1} s");
             Assert.True(File.Exists(source));
         }
@@ -555,7 +555,7 @@ public class GuardedExtractorTests
         string emoji = char.ConvertFromUtf32(0x1F600);
         foreach (var file in new[] { "short.txt", new string('n', 255), new string('x', 235) + emoji + new string('y', 18) })
         {
-            string part = GuardedExtractor.PartName(Path.Combine(dir, file));
+            string part = Extractor.PartName(Path.Combine(dir, file));
             string name = Path.GetFileName(part);
             Assert.Equal(dir, Path.GetDirectoryName(part));
             Assert.True(name.Length <= 255);

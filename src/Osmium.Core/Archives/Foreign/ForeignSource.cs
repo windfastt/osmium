@@ -35,9 +35,26 @@ internal abstract class ForeignSource : IArchiveSource
     {
         Path = System.IO.Path.GetFullPath(path);
         Options = options;
-        FileLength = new FileInfo(Path).Length;
         _passwordCallback = options.Password;
+        Zone = Extractor.ReadZone(Path);
     }
+
+    /// <summary>Opens the archive for reading (Explorer can still rename or delete it) and takes its length from the
+    /// open handle, so that a file put in its place meanwhile is never measured instead.</summary>
+    protected Microsoft.Win32.SafeHandles.SafeFileHandle OpenArchive()
+    {
+        var handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        try { FileLength = RandomAccess.GetLength(handle); }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+        return handle;
+    }
+
+    /// <summary>The archive's Mark-of-the-Web, read when it was opened.</summary>
+    internal ZoneMark Zone { get; }
 
     protected ArchiveOpenOptions Options { get; }
     protected List<ForeignEntry> Entries { get; private set; } = [];
@@ -51,7 +68,7 @@ internal abstract class ForeignSource : IArchiveSource
     public abstract ArchiveKind Kind { get; }
     public abstract string FormatName { get; }
     public virtual bool IsEncrypted => Entries.Any(e => e.Encrypted);
-    public long FileLength { get; }
+    public long FileLength { get; private set; }
     public bool ItemsComplete { get; protected set; } = true;
     public IReadOnlyList<ArchiveItem> Items => _items;
     public IReadOnlyList<ArchiveDetail> Details => _details ??= Describe();
@@ -124,21 +141,21 @@ internal abstract class ForeignSource : IArchiveSource
     public ArchiveExtractResult Extract(string destination, ArchiveExtractRequest request, IProgress<ExtractProgress>? progress, CancellationToken ct)
     {
         var limits = request.Limits ?? Options.Limits;
-        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination,
-            (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, reserved, ct));
+        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite,
+            (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, ct));
     }
 
     public ArchiveExtractResult Test(Func<ArchiveItem, bool>? select, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
-        Execute(Options.Limits, null, select, null, progress, ct, null, (op, _) => new EntryTester(op.Progress));
+        Execute(Options.Limits, null, select, null, progress, ct, null, OverwriteMode.Rename, (op, _) => new EntryTester(op.Progress));
 
     private ArchiveExtractResult Execute(ImportLimits limits, IReadOnlySet<int>? indices, Func<ArchiveItem, bool>? select,
-        string? stripPrefix, IProgress<ExtractProgress>? progress, CancellationToken ct, string? destination,
+        string? stripPrefix, IProgress<ExtractProgress>? progress, CancellationToken ct, string? destination, OverwriteMode overwrite,
         Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
     {
         ct.ThrowIfCancellationRequested();
         var guard = new LimitGuard(limits, FileLength, ct);
-        // Compared as cleaned paths on both sides: TAR names often start with "./".
-        string? prefix = stripPrefix is null ? null : ArchiveSources.CleanPath(stripPrefix);
+        // Checked for empty parts, then compared as cleaned paths on both sides: TAR names often start with "./".
+        string? prefix = StripPrefixRule.Normalize(stripPrefix) is { } valid ? ArchiveSources.CleanPath(valid) : null;
         if (string.IsNullOrEmpty(prefix)) prefix = null;
         string? Selected(ForeignEntry e)
         {
@@ -152,16 +169,34 @@ internal abstract class ForeignSource : IArchiveSource
         }
 
         // What the listing tells before anything is decoded: the declared output, and which file needs the password.
+        // Entries whose names will be refused are left out of it, and when extracting with Skip, files already there.
         List<ForeignEntry>? chosen = ItemsComplete ? Entries.Where(e => Selected(e) is not null).ToList() : null;
         long declared = 0;
-        int files = 0;
+        int files = 0, folders = 0;
         bool sizesKnown = chosen is not null;
+        var toWrite = new List<long>();
+        var refused = new HashSet<ForeignEntry>();
         foreach (var e in chosen ?? [])
         {
-            if (!e.HasData || e.Unsafe is not null || e.Unsupported is not null) continue;
+            if (e.Unsafe is not null || e.Unsupported is not null || Target(e) is not { } target) { refused.Add(e); continue; }
+            if (e.Type == EntryType.Directory) folders++;
+            if (!e.HasData) continue;
             files++;
-            if (e.Size is { } s) declared = LimitGuard.Add(declared, s);
+            if (e.Size is { } s)
+            {
+                declared = LimitGuard.Add(declared, s);
+                if (destination is null || overwrite != OverwriteMode.Skip || !File.Exists(target)) toWrite.Add(s);
+            }
             else sizesKnown = false;
+        }
+
+        // Where the entry goes below the destination by the extraction's name rules; null when they refuse it.
+        string? Target(ForeignEntry e)
+        {
+            if (EntryNames.Normalize(Selected(e)!, limits.MaxPathDepth, out var n) is not null) return null;
+            EntryNames.MapForWindows(n!, out var mapped);
+            if (PathSafety.Validate(mapped) is not null) return null;
+            return destination is null ? mapped : System.IO.Path.Combine(System.IO.Path.GetFullPath(destination), mapped.Replace('/', System.IO.Path.DirectorySeparatorChar));
         }
         guard.CheckDeclared(declared);
         Operation? op = null;
@@ -169,19 +204,19 @@ internal abstract class ForeignSource : IArchiveSource
         op = new Operation(guard, Selected, reporter, ct);
 
         // Rule 1: the password is asked lazily and checked before anything is created.
-        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && e.Unsafe is null && e.Unsupported is null).ToList() ?? [];
+        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && !refused.Contains(e)).ToList() ?? [];
         if (encrypted.Count > 0)
         {
             string password = ObtainPassword();
             if (!PasswordProven)
             {
-                reporter.Current("Checking the password");
+                reporter.PasswordCheck(true);
                 try { PasswordProven = VerifyPassword(encrypted, password, op); }
                 catch (WrongPasswordException) { throw SpendPassword(); }
-                reporter.Current(null);
+                reporter.PasswordCheck(false);
             }
         }
-        if (destination is not null) FreeSpace.CheckBefore(destination, declared, limits);
+        if (destination is not null) FreeSpace.CheckBefore(destination, FreeSpace.Allocation(toWrite, folders), limits);
 
         var reserved = chosen?.Where(e => e.Type is EntryType.File or EntryType.Directory or EntryType.HardLink).Select(e => Selected(e)!);
         var sink = makeSink(op, reserved);

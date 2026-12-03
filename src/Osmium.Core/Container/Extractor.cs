@@ -31,10 +31,17 @@ public static class PathSafety
             if (part.Length == 0) return "empty path component";
             if (part is "." or "..") return "relative component '" + part + "'";
             if (part.EndsWith('.') || part.EndsWith(' ')) return "component ends with dot or space";
-            string stem = part.Contains('.') ? part[..part.IndexOf('.')] : part;
-            if (Reserved.Contains(stem.TrimEnd(' '))) return "reserved device name '" + stem + "'";
+            if (IsDeviceName(part)) return "reserved device name '" + (part.Contains('.') ? part[..part.IndexOf('.')] : part) + "'";
         }
         return null;
+    }
+
+    /// <summary>Whether Windows takes the name <paramref name="part"/> for a device ("CON", "nul.txt", "COM1 .c").</summary>
+    internal static bool IsDeviceName(ReadOnlySpan<char> part)
+    {
+        int dot = part.IndexOf('.');
+        var stem = (dot < 0 ? part : part[..dot]).TrimEnd(' ');
+        return Reserved.GetAlternateLookup<ReadOnlySpan<char>>().Contains(stem);
     }
 
     /// <summary>Resolves an archive path under <paramref name="root"/>, guaranteeing containment.</summary>
@@ -84,6 +91,9 @@ public sealed record ExtractOptions
     /// count as written by this run, so a target equal to one of them gets a free name in every overwrite mode and is
     /// never replaced or skipped as existing.</summary>
     internal IReadOnlyCollection<string>? WrittenEarlier { get; init; }
+    /// <summary>Called with the bytes of each piece of a file written (from several threads at once); an exception from
+    /// it (a free-space check) stops the extraction.</summary>
+    internal Action<long>? OnWritten { get; init; }
     /// <summary>Called with a block's frame number and the memory reserved for decoding it (tests).</summary>
     internal Action<int, long>? OnReserve { get; init; }
 }
@@ -93,8 +103,10 @@ public sealed record ExtractOptions
 /// counts the output bytes written or checked; .osa archives always know their sizes, so for them BytesTotal is the
 /// selection's total and the last report has BytesDone equal to it. When a source does not know the total, BytesTotal
 /// and FilesTotal are 0 and BytesDone counts archive bytes read so far. An empty selection reports (0, 0) once.
+/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null).
 /// </summary>
-public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current);
+public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current,
+    bool CheckingPassword = false);
 
 /// <param name="FilesFailed">Files not written because of damage, an I/O error, a replacement that was refused or a
 /// name that was taken in <see cref="OverwriteMode.Fail"/>; unsafe paths are not among them (<see cref="SkippedUnsafe"/>).</param>
@@ -113,6 +125,8 @@ public sealed record ExtractResult(int FilesOk, int FilesFailed, int FilesSkippe
     /// archive (<see cref="OsaReader.Warnings"/>, such as a spare copy that stood in for the file list; Test adds the
     /// comparison of the spare copies), then problems of single files, such as a Mark-of-the-Web that could not be written.</summary>
     public IReadOnlyList<string> Warnings { get; init; } = [];
+    /// <summary>Folder entries that could not be created; each is also in <see cref="Errors"/>.</summary>
+    public int FoldersFailed { get; init; }
     /// <summary>Entries (files and folders) not extracted because their path is unsafe (<see cref="PathSafety"/>);
     /// each is also in <see cref="Errors"/>, and none is in <see cref="FilesFailed"/>.</summary>
     public int SkippedUnsafe { get; init; }
@@ -150,6 +164,7 @@ public static class Extractor
         public int Remaining = entry.Segments.Count;
         public long[] SegmentFileOffsets { get; } = Offsets(entry);
         public bool Failed;
+        public bool WriteFailed;                           // failed writing, not because of damage
         public bool Written;                               // verified and in place at Target
         public bool Done;                                  // completed: written, or failed and cleaned up
         public bool Replaces;                              // planned to replace a file that is in the destination
@@ -205,7 +220,7 @@ public static class Extractor
             entries = kept;
         }
         var files = new List<FileState>();
-        int skipped = 0, unsafePaths = 0, failedEarly = 0;
+        int skipped = 0, unsafePaths = 0, failedEarly = 0, foldersFailed = 0;
         var folders = new List<(ArchiveEntry Entry, string Path)>();
         var created = new List<string>(); // folders this run created, each after the folder it is in
         var names = options.NameComparer ?? TargetNames.DefaultComparer;
@@ -248,11 +263,20 @@ public static class Extractor
                 }
             }
             // Nothing is written before this point. Folders: the destination, the folder entries, the files' folders.
-            CreateFolder(root!, created);
+            try { CreateFolder(root!, created); }
+            catch
+            {
+                RemoveEmptyFolders(created); // the levels made before one failed
+                throw;
+            }
             foreach (var (e, path) in folders)
             {
                 try { CreateFolder(path, created); }
-                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { errors.Enqueue($"{e.Path}: {ex.Message}"); }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    foldersFailed++;
+                    errors.Enqueue($"{e.Path}: {ex.Message}");
+                }
             }
             files.RemoveAll(f =>
             {
@@ -266,9 +290,11 @@ public static class Extractor
             });
         }
 
-        string? zone = test ? null : options.Zone ?? ReadZoneIdentifier(reader.Path);
+        // The archive's zone, read when it was opened (a rename of the open archive since does not lose it).
+        string? zone = test ? null : options.Zone ?? reader.Zone.Text;
         var writeZone = options.ZoneWriter ?? WriteZoneIdentifier;
         var warnings = new ConcurrentQueue<string>();
+        if (!test && options.Zone is null && reader.Zone.Warning is { } zoneWarning) warnings.Enqueue(zoneWarning);
         long total = files.Sum(f => f.Entry.Size);
         long done = 0;
         int filesDone = 0, ok = 0, failed = 0;
@@ -344,8 +370,17 @@ public static class Extractor
                             var seg = f.Entry.Segments[segIdx];
                             lock (fileLocks.GetOrAdd(f, _ => new object()))
                             {
-                                if (raw is null) f.Failed = true;
-                                else if (!f.Failed) WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root);
+                                if (raw is null)
+                                {
+                                    // Once per file, by its path: the block's line above says why.
+                                    if (!f.Failed) errors.Enqueue($"{f.Entry.Path}: not {(test ? "verified" : "extracted")}: {BlockProblem(frame)}");
+                                    f.Failed = true;
+                                }
+                                else if (!f.Failed)
+                                {
+                                    WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root);
+                                    if (!test) options.OnWritten?.Invoke(seg.Length);
+                                }
                                 f.Remaining--;
                                 Interlocked.Add(ref done, seg.Length);
                                 if (f.Remaining == 0)
@@ -362,6 +397,10 @@ public static class Extractor
             catch (AggregateException ae) when (ae.InnerExceptions.OfType<ModifiedArchiveException>().FirstOrDefault() is { } modified)
             {
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(modified); // never damage of one block
+            }
+            catch (AggregateException ae) when (ae.InnerExceptions.OfType<Osmium.Core.Archives.FreeSpaceException>().FirstOrDefault() is { } full)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(full); // the reserve must stay free: stop
             }
             if (encrypted && attempted > 0 && unauthenticated.Count == attempted) throw new ModifiedArchiveException();
             if (encrypted) CompleteEmptyFiles();
@@ -389,6 +428,7 @@ public static class Extractor
         var renamed = files.Where(f => f.Written && f.Renamed).ToList();
         return new ExtractResult(ok, failed + failedEarly, skipped, errors.ToList())
         {
+            FoldersFailed = foldersFailed,
             FilesNeedingNewerVersion = newerFrames.IsEmpty ? 0 : files.Count(f => f.Entry.Segments.Any(s => newerFrames.ContainsKey(s.Frame))),
             NewerVersionErrors = newerFrames.Count,
             // What the reader found when opening (a spare copy that stood in for the file list…) comes first, so that
@@ -401,6 +441,11 @@ public static class Extractor
         };
 
         string OutPath(ArchiveEntry e) => mapped.TryGetValue(e, out var p) ? p : e.Path;
+
+        string BlockProblem(int frame) =>
+            newerFrames.ContainsKey(frame) ? $"block {frame} needs a newer version of Osmium"
+            : unauthenticated.ContainsKey(frame) ? $"block {frame} failed authentication (damaged or changed)"
+            : $"block {frame} is damaged";
 
         bool Complete(FileState f, byte[]? _)
         {
@@ -416,7 +461,7 @@ public static class Extractor
                 }
                 else
                 {
-                    if (f.Failed) { Cleanup(f); return false; }
+                    if (f.Failed) { Cleanup(f, keep: !f.WriteFailed); return false; }
                     if (f.Part is null) (f.PartPath, f.Part) = CreatePart(root!, f.Target!); // an empty file
                     hash = HashFile(f.Part);
                     f.Part.Dispose(); // verified: closed before the mark and the rename
@@ -425,7 +470,7 @@ public static class Extractor
                 if (hash != f.Entry.Hash)
                 {
                     errors.Enqueue($"{f.Entry.Path}: content hash mismatch");
-                    if (!test) Cleanup(f);
+                    if (!test) Cleanup(f, keep: true);
                     return false;
                 }
                 if (!test)
@@ -435,6 +480,11 @@ public static class Extractor
                     if (f.Replaces && options.BeforeReplace is { } beforeReplace && File.Exists(f.Target!))
                     {
                         try { beforeReplace(f.Target!); }
+                        catch (OperationCanceledException)
+                        {
+                            Cleanup(f);
+                            throw;
+                        }
                         catch (Exception ex)
                         {
                             errors.Enqueue($"{f.Entry.Path}: {ex.Message}");
@@ -448,7 +498,12 @@ public static class Extractor
                     // The plan checked the folders for links; checked again now, as they may have changed since.
                     if (new FileInfo(f.PartPath!).LinkTarget is not null) throw new IOException("its part file was replaced by a link while it was written");
                     if (TargetNames.LinkOnTheWay(root!, f.Target!) is { } link) throw new IOException(link);
-                    Osmium.Core.IO.FileRetry.Move(f.PartPath!, f.Target!, overwrite: f.Replaces);
+                    if (f.Replaces)
+                    {
+                        if (new FileInfo(f.Target!).LinkTarget is not null) warnings.Enqueue(LinkReplaced(f.Entry.Path));
+                        Osmium.Core.IO.FileRetry.AllowReplace(f.Target!);
+                    }
+                    Osmium.Core.IO.FileRetry.Move(f.PartPath!, f.Target!, overwrite: f.Replaces, ct);
                     f.PartPath = null;
                     ApplyFileMetadata(f.Target!, f.Entry, options);
                     f.Written = true;
@@ -467,12 +522,19 @@ public static class Extractor
             }
         }
 
-        // Deletes the part file of an entry that did not complete; only ever one this run created.
-        void Cleanup(FileState f)
+        // Deletes the part file of an entry that did not complete; only ever one this run created. With KeepBroken, the
+        // part of a file that failed verification (damage) stays.
+        void Cleanup(FileState f, bool keep = false)
         {
             f.Part?.Dispose();
             f.Part = null;
-            if (f.PartPath is null || options.KeepBroken) return;
+            if (f.PartPath is null) return;
+            if (keep && options.KeepBroken)
+            {
+                // A broken file that is kept holds bytes the archive chose, as a finished one does: it gets the mark too.
+                if (zone is not null && writeZone(f.PartPath, zone) is { } why) warnings.Enqueue(ZoneWarning(f.Entry.Path, why));
+                return;
+            }
             try { File.Delete(f.PartPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             f.PartPath = null;
         }
@@ -508,15 +570,19 @@ public static class Extractor
         return h.GetCurrentHashAsUInt128();
     }
 
-    /// <summary>Creates <paramref name="folder"/> and the folders above it that are missing, adding each one this call
-    /// created to <paramref name="created"/>, outermost first.</summary>
+    /// <summary>Creates <paramref name="folder"/> and the folders above it that are missing, one level at a time,
+    /// adding each one this call created to <paramref name="created"/> as soon as it is made, outermost first (so that
+    /// a failure part of the way still leaves the levels made before it on the list).</summary>
     internal static void CreateFolder(string folder, List<string> created)
     {
         var missing = new List<string>();
         for (string? d = folder; d is not null && !Directory.Exists(d); d = Path.GetDirectoryName(d)) missing.Add(d);
-        if (missing.Count == 0) return;
-        Directory.CreateDirectory(folder);
-        for (int i = missing.Count - 1; i >= 0; i--) created.Add(missing[i]);
+        for (int i = missing.Count - 1; i >= 0; i--)
+        {
+            if (Directory.Exists(missing[i])) continue; // made by someone else meanwhile: not this run's
+            Directory.CreateDirectory(missing[i]);
+            created.Add(missing[i]);
+        }
     }
 
     /// <summary>Deletes the folders this run created that are empty, deepest first.</summary>
@@ -539,9 +605,11 @@ public static class Extractor
         var ours = new HashSet<string>(created, names);
         foreach (var (e, path) in folders.Where(f => ours.Contains(f.Path)).OrderByDescending(f => f.Path.Length))
         {
+            // Each on its own: a time the file system refuses does not keep the attributes from being set.
+            try { if (o.RestoreTimes && e.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(path, m); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
             try
             {
-                if (o.RestoreTimes && e.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(path, m);
                 if (o.RestoreAttributes && e.Attributes is { } a && OperatingSystem.IsWindows())
                     File.SetAttributes(path, (a & ~(FileAttributes.System | FileAttributes.ReadOnly)) | FileAttributes.Directory);
             }
@@ -579,21 +647,76 @@ public static class Extractor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            f.Failed = true;
+            f.Failed = f.WriteFailed = true;
             errors.Enqueue($"{f.Entry.Path}: {ex.Message}");
         }
     }
 
-    internal static string PartName(string target) =>
-        target + ".osmium-part-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3)).ToLowerInvariant();
+    /// <summary>The longest file name the file systems take (UTF-16 units).</summary>
+    internal const int MaxNameLength = 255;
 
+    /// <summary>
+    /// The temporary name a file is written under next to <paramref name="target"/>: its name, <paramref name="marker"/>
+    /// and <paramref name="randomBytes"/> random bytes in hex. The name is cut short (whole characters) where the whole
+    /// would pass 255 characters, so that a file whose own name has 237 to 255 characters, which is legal, still gets one.
+    /// </summary>
+    internal static string PartName(string target, string marker = ".osmium-part-", int randomBytes = 3) =>
+        PartPrefix(target, marker, randomBytes * 2)
+        + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(randomBytes)).ToLowerInvariant();
 
-    /// <summary>Mark-of-the-Web: files extracted from a downloaded archive inherit its zone (Windows only).</summary>
-    internal static string? ReadZoneIdentifier(string archivePath)
+    /// <summary>What every <see cref="PartName"/> of <paramref name="target"/> with this marker and
+    /// <paramref name="hexDigits"/> random digits starts with.</summary>
+    internal static string PartPrefix(string target, string marker, int hexDigits)
     {
-        if (!OperatingSystem.IsWindows()) return null;
-        try { return File.ReadAllText(archivePath + ":Zone.Identifier"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return null; }
+        string file = Path.GetFileName(target);
+        int keep = Math.Clamp(MaxNameLength - marker.Length - hexDigits, 1, file.Length);
+        if (keep < file.Length && keep > 1 && char.IsHighSurrogate(file[keep - 1])) keep--; // never half a character
+        return target[..(target.Length - file.Length + keep)] + marker;
+    }
+
+
+    /// <summary>The Mark-of-the-Web of the Internet zone, given when the archive's own cannot be read or used.</summary>
+    internal const string InternetZone = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    /// <summary>The most of an archive's Zone.Identifier that is copied; a longer one is replaced by <see cref="InternetZone"/>.</summary>
+    internal const int MaxZoneBytes = 4096;
+
+    /// <summary>
+    /// Mark-of-the-Web: files extracted from a downloaded archive inherit its zone (Windows only). Read once, when the
+    /// archive is opened, so a later rename or move of the open archive does not lose it. No stream (or a file system
+    /// without streams): no mark. A stream that cannot be read (locked, access denied): <see cref="InternetZone"/> and a
+    /// warning, never no mark. A stream longer than <see cref="MaxZoneBytes"/>, or without a [ZoneTransfer] ZoneId:
+    /// <see cref="InternetZone"/>.
+    /// </summary>
+    internal static ZoneMark ReadZone(string archivePath) => OperatingSystem.IsWindows() ? ReadZone(archivePath + ":Zone.Identifier", null) : default;
+
+    /// <summary><see cref="ReadZone(string)"/> from <paramref name="streamPath"/>, or by <paramref name="open"/> (tests).</summary>
+    internal static ZoneMark ReadZone(string streamPath, Func<Stream>? open)
+    {
+        byte[] buffer = new byte[MaxZoneBytes + 1];
+        int n = 0;
+        try
+        {
+            using var s = open?.Invoke() ?? new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+            for (int k; n < buffer.Length && (k = s.Read(buffer, n, buffer.Length - n)) > 0;) n += k;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or NotSupportedException || NoStreams(ex))
+        {
+            return default;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new ZoneMark(InternetZone,
+                $"the archive's mark that it came from the internet could not be read ({ex.Message.TrimEnd('.')}), so every extracted file gets the Internet-zone mark");
+        }
+        if (n > MaxZoneBytes) return new ZoneMark(InternetZone, null);
+        string text = System.Text.Encoding.UTF8.GetString(buffer, 0, n);
+        return System.Text.RegularExpressions.Regex.IsMatch(text, @"(?ms)^\s*\[ZoneTransfer\]\s*$.*^\s*ZoneId\s*=\s*\d+\s*$")
+            ? new ZoneMark(text, null) : new ZoneMark(InternetZone, null);
+
+        // A file system without alternate streams (FAT, some network shares): ERROR_INVALID_FUNCTION or _PARAMETER, or
+        // ERROR_INVALID_NAME for the ':' in the name.
+        static bool NoStreams(Exception e) => (unchecked((uint)e.HResult) & 0xFFFF0000u) == 0x80070000u && (e.HResult & 0xFFFF) is 1 or 87 or 123;
     }
 
     /// <summary>
@@ -623,6 +746,10 @@ public static class Extractor
         }
     }
 
+    /// <summary>The warning for a file written in Overwrite mode where a link was: the link was replaced, not its target.</summary>
+    internal static string LinkReplaced(string path) =>
+        $"{path}: a link was in its place; the link itself was replaced, not the file it points to";
+
     /// <summary>The warning for a file that came from a downloaded archive but could not be marked as such.</summary>
     internal static string ZoneWarning(string path, string why) =>
         $"{path}: the mark that it came from the internet (Mark-of-the-Web) could not be written ({why.TrimEnd('.')}); treat it as downloaded";
@@ -637,36 +764,35 @@ public static class Extractor
         }
     }
 
+    /// <summary>
+    /// The stored times and attributes of an extracted file, each on its own (a time the file system refuses does not
+    /// keep ReadOnly or Hidden from being set). Never System: with Hidden it makes a file Explorer hides even from
+    /// those who show hidden files, and in a folder Explorer customises it is how a desktop.ini is read.
+    /// </summary>
     internal static void ApplyFileMetadata(string path, ArchiveEntry e, ExtractOptions o)
     {
+        if (o.RestoreTimes)
+        {
+            try { if (e.ModifiedUtc is { } m) File.SetLastWriteTimeUtc(path, m); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            try { if (e.CreatedUtc is { } c && OperatingSystem.IsWindows()) File.SetCreationTimeUtc(path, c); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
         try
         {
-            if (o.RestoreTimes)
-            {
-                if (e.ModifiedUtc is { } m) File.SetLastWriteTimeUtc(path, m);
-                if (e.CreatedUtc is { } c && OperatingSystem.IsWindows()) File.SetCreationTimeUtc(path, c);
-            }
             if (o.RestoreAttributes && e.Attributes is { } a && OperatingSystem.IsWindows())
+            {
+                a &= ~FileAttributes.System;
                 File.SetAttributes(path, a == 0 ? FileAttributes.Normal : a);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
-
-    /// <param name="outPath">The output path of each folder relative to <paramref name="root"/> (null: its archive path).</param>
-    internal static void ApplyDirectoryMetadata(IEnumerable<ArchiveEntry> dirs, string root, ExtractOptions o, Func<ArchiveEntry, string>? outPath = null)
-    {
-        foreach (var d in dirs.OrderByDescending(d => d.Path.Count(c => c == '/')))
-        {
-            try
-            {
-                var p = PathSafety.Resolve(root, outPath?.Invoke(d) ?? d.Path);
-                if (o.RestoreTimes && d.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(p, m);
-                if (o.RestoreAttributes && d.Attributes is { } a && OperatingSystem.IsWindows()) File.SetAttributes(p, a | FileAttributes.Directory);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CorruptDataException) { }
-        }
-    }
 }
+
+/// <summary>The Mark-of-the-Web extracted files get: its text (null: none) and why it is not the archive's own, when
+/// that could not be read.</summary>
+internal readonly record struct ZoneMark(string? Text, string? Warning);
 
 /// <summary>A byte-weighted semaphore. A single request larger than the capacity is admitted alone.</summary>
 public sealed class MemoryGate(long capacity)

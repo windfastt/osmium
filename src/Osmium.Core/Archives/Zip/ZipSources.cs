@@ -16,9 +16,9 @@ internal static partial class ZipSources
 
     /// <summary>
     /// Why <paramref name="name"/> (parts separated by '/', no final '/') cannot be an entry name: a part that is empty,
-    /// "." or "..", or that holds a control character, '\' or ':' (which extract outside the destination, or to a
-    /// drive or a stream, on Windows), text that is not valid Unicode, or a name too long for a ZIP header. Null when
-    /// it can be one.
+    /// "." or "..", that ends with a dot or a space or is a device name ("CON", "nul.txt"), or that holds a control
+    /// character, '\' or ':' (which extract outside the destination, or to a drive or a stream, on Windows), text that
+    /// is not valid Unicode, or a name too long for a ZIP header. Null when it can be one.
     /// </summary>
     public static NameProblem? CheckName(string name, bool folder)
     {
@@ -41,6 +41,8 @@ internal static partial class ZipSources
     {
         if (part.IsEmpty) return "a part of it is empty";
         if (part is "." or "..") return $"a part of it is '{part}'";
+        if (part[^1] is '.' or ' ') return "it ends with a dot or a space, which Windows drops";
+        if (Container.PathSafety.IsDeviceName(part)) return "it is a device name on Windows";
         for (int i = 0; i < part.Length; i++)
         {
             char c = part[i];

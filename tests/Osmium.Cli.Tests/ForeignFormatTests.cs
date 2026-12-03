@@ -182,7 +182,7 @@ public sealed class ForeignFormatTests : IDisposable
         var r = await CliRunner.RunAsync(["x", path, P("out")]);
         Assert.Contains("error: ddd", r.Error);
         Assert.Equal(2, r.ExitCode);
-        Assert.Contains("1 error(s) above", r.Output);
+        Assert.Contains("1 item(s) were not extracted", r.Output);
         Assert.Equal("fine", File.ReadAllText(P("out", "ok.txt")));
     }
 
@@ -295,5 +295,23 @@ public sealed class ForeignFormatTests : IDisposable
         Assert.Equal(File.ReadAllText(P("in", "a.txt")), reader.ReadToEnd());
         var t = await CliRunner.RunAsync(["t", P("x.zip")]);
         Assert.Equal(0, t.ExitCode);
+    }
+
+    [Fact]
+    public async Task AZipWithAnInputLeftOutKeepsTheOldFileUnlessForced()
+    {
+        Directory.CreateDirectory(P("in"));
+        File.WriteAllText(P("in", "a.txt"), "a");
+        File.WriteAllText(P("x.zip"), "the old ZIP");
+        var kept = await CliRunner.RunAsync(["a", P("x.zip"), P("in"), P("missing"), "--overwrite"]);
+        Assert.NotEqual(0, kept.ExitCode);
+        Assert.Contains("was kept: 1 file would be left out", kept.Error);
+        Assert.Equal("the old ZIP", File.ReadAllText(P("x.zip")));
+
+        var forced = await CliRunner.RunAsync(["a", P("x.zip"), P("in"), P("missing"), "--overwrite", "--force"]);
+        Assert.True(forced.ExitCode == 2, forced.Error);
+        Assert.Contains("1 item(s) were left out of the ZIP file", forced.Error);
+        using var zip = ZipFile.OpenRead(P("x.zip"));
+        Assert.Contains(zip.Entries, e => e.FullName == "in/a.txt");
     }
 }

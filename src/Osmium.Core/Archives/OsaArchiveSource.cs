@@ -1,3 +1,4 @@
+using Osmium.Core.Archives.Foreign;
 using Osmium.Core.Container;
 using Osmium.Core.Crypto;
 using Osmium.Core.Pipeline;
@@ -23,7 +24,10 @@ public sealed class OsaArchiveSource : IArchiveSource
         {
             var e = reader.Entries[i];
             _indexOf[e] = i;
-            string? method = e.Segments.Count > 0 ? reader.Blocks[e.Segments[0].Frame].Descriptor.Spec.ToString() : null;
+            // Every pipeline the file's pieces were written with, in the order they first appear.
+            string? method = e.Segments.Count > 0
+                ? string.Join(", ", e.Segments.Select(s => reader.Blocks[s.Frame].Descriptor.Spec.ToString()).Distinct())
+                : null;
             items.Add(new ArchiveItem(i, e.Path, e.IsDirectory, e.IsDirectory ? null : e.Size, null, e.ModifiedUtc, reader.Header.Encrypted, method));
         }
         Items = items;
@@ -82,12 +86,30 @@ public sealed class OsaArchiveSource : IArchiveSource
         var limits = request.Limits ?? _limits;
         var selection = Selection(request.Indices, request.Select);
         var map = PrefixMap(request.StripPrefix);
-        var chosen = Reader.Entries.Where(e => !e.IsDirectory && (selection?.Invoke(e) ?? true) && (map is null || map(e.Path) is not null)).ToList();
-        long output = chosen.Sum(e => e.Size);
-        CheckExpansion(output, limits);
-        CheckFreeSpace(destination, output, limits);
+        // What will be written: an entry whose path is refused, and with Skip a file already there, is not counted.
+        string root = System.IO.Path.GetFullPath(destination);
+        var chosen = new List<ArchiveEntry>();
+        int folders = 0;
+        foreach (var e in Reader.Entries)
+        {
+            if (!(selection?.Invoke(e) ?? true) || (map is null ? e.Path : map(e.Path)) is not { } relative || PathSafety.Validate(relative) is not null) continue;
+            if (e.IsDirectory) folders++;
+            else if (request.Overwrite != OverwriteMode.Skip || !File.Exists(System.IO.Path.Combine(root, relative.Replace('/', System.IO.Path.DirectorySeparatorChar))))
+                chosen.Add(e);
+        }
+        CheckExpansion(chosen, limits);
+        FreeSpace.CheckBefore(destination, FreeSpace.Allocation(chosen.Select(e => e.Size), folders), limits);
+        // And while writing, as the other formats do: the reserve must stay free.
+        long interval = Archives.Foreign.GuardedExtractor.FreeSpaceIntervalOverride ?? FreeSpaceInterval, sinceCheck = 0;
+        void Written(long bytes)
+        {
+            if (Interlocked.Add(ref sinceCheck, bytes) < interval) return;
+            Interlocked.Exchange(ref sinceCheck, 0);
+            FreeSpace.CheckWhileWriting(destination, limits);
+        }
         var result = Extractor.Extract(Reader, destination, selection, new ExtractOptions
         {
+            OnWritten = Written,
             Overwrite = request.Overwrite,
             RestoreTimes = request.RestoreTimes,
             RestoreAttributes = request.RestoreAttributes,
@@ -104,7 +126,7 @@ public sealed class OsaArchiveSource : IArchiveSource
     {
         var selection = Selection(null, select);
         var chosen = Reader.Entries.Where(e => !e.IsDirectory && (selection?.Invoke(e) ?? true)).ToList();
-        CheckExpansion(chosen.Sum(e => e.Size), _limits);
+        CheckExpansion(chosen, _limits);
         var result = Extractor.Test(Reader, selection, new ExtractOptions { MemoryBudget = _limits.MemoryBudgetBytes }, progress, ct);
         return Map(result);
     }
@@ -123,6 +145,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             SkippedUnsafe = r.SkippedUnsafe,
             Renamed = r.Renamed,
             NeedNewerVersion = newer,
+            FoldersFailed = r.FoldersFailed,
             Errors = r.Errors,
             Warnings = r.Warnings,
             Written = [.. r.Written.Select(w => new ExtractedFile(_indexOf[w.Entry], w.Path))],
@@ -137,33 +160,27 @@ public sealed class OsaArchiveSource : IArchiveSource
     /// <summary>"docs/img": "docs/img/a.png" → "a.png"; entries outside the folder, and the folder itself, map to null.</summary>
     private static Func<string, string?>? PrefixMap(string? prefix)
     {
-        prefix = prefix?.TrimEnd('/');
-        if (string.IsNullOrEmpty(prefix)) return null;
+        prefix = StripPrefixRule.Normalize(prefix);
+        if (prefix is null) return null;
         string folder = prefix + "/";
         return p => p.Length > folder.Length && p.StartsWith(folder, StringComparison.Ordinal) ? p[folder.Length..] : null;
     }
 
-    private void CheckExpansion(long output, ImportLimits limits)
-    {
-        if (!limits.AllowLargeExpansion && output > limits.ExpansionFloorBytes && output > limits.MaxExpansionRatio * FileLength)
-            throw new ExpansionLimitException(limits.MaxExpansionRatio, output);
-    }
+    private const long FreeSpaceInterval = 64L << 20;
 
-    private static void CheckFreeSpace(string destination, long output, ImportLimits limits)
+    /// <summary>
+    /// The expansion rule, on the files' sizes and on the work to get them: every block a chosen file has a piece in is
+    /// decoded whole, so a crafted archive cannot make a tiny file cost gigabytes of decoding.
+    /// </summary>
+    private void CheckExpansion(List<ArchiveEntry> chosen, ImportLimits limits)
     {
-        if (output <= 0) return;
-        long free, size;
-        try
-        {
-            var drive = new DriveInfo(System.IO.Path.GetPathRoot(System.IO.Path.GetFullPath(destination))!);
-            if (!drive.IsReady) return;
-            free = drive.AvailableFreeSpace;
-            size = drive.TotalSize;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return; } // a volume that does not say
-        double reserve = Math.Max(limits.FreeSpaceReserveBytes, limits.FreeSpaceReserveFraction * size);
-        if ((double)free - output < reserve)
-            throw new FreeSpaceException($"Not enough free space: the files need {Bytes(output)} and {Bytes(reserve >= long.MaxValue ? long.MaxValue : (long)reserve)} must stay free, but the drive has {Bytes(free)} free.");
+        long output = chosen.Sum(e => e.Size);
+        long work = 0;
+        foreach (int frame in chosen.SelectMany(e => e.Segments.Select(s => s.Frame)).Distinct())
+            work = LimitGuard.Add(work, Math.Max(0, Reader.Blocks[frame].RawSize));
+        long most = Math.Max(output, work);
+        if (!limits.AllowLargeExpansion && most > limits.ExpansionFloorBytes && most > limits.MaxExpansionRatio * FileLength)
+            throw new ExpansionLimitException(limits.MaxExpansionRatio, most);
     }
 
     /// <summary>The archive's properties, as the Archives page shows them. "Spare copy of the file list" is there for

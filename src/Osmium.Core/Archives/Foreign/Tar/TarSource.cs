@@ -20,7 +20,7 @@ internal sealed class TarSource : ForeignSource
 
     private TarSource(string path, StreamCompression compression, ArchiveOpenOptions options) : base(path, options)
     {
-        _handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        _handle = OpenArchive();
         _compression = compression;
     }
 

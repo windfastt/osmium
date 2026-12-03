@@ -79,6 +79,8 @@ public sealed class OsaReader : IDisposable
     public bool HasSpareCopies => _spares is not null;
     /// <summary>Whether the archive has spare copies, and what state they are in (a newer writer's are not damage).</summary>
     public SpareCopyStatus SpareCopyStatus { get; private init; }
+    /// <summary>The archive's Mark-of-the-Web, read when it was opened (<see cref="Extractor.ReadZone(string)"/>).</summary>
+    internal ZoneMark Zone { get; private init; }
 
     internal const string SpareDamaged = "The spare copy of the file list is damaged; the archive is complete. Copy it to a healthy disk.";
     internal const string SpareHeaderDamaged = "The spare copy of the header is damaged; the archive is complete. Copy it to a healthy disk.";
@@ -203,6 +205,7 @@ public sealed class OsaReader : IDisposable
             return new OsaReader(System.IO.Path.GetFullPath(path), handle, header, key, index, length, registry, ft, spares, warnings,
                 usedSpareHeader, usedSpareIndex)
             {
+                Zone = Extractor.ReadZone(path),
                 // The trailer is not authenticated: in an encrypted archive it cannot say that a newer version made it.
                 SpareCopyStatus = spares is not null ? SpareCopyStatus.Present : newer && !header.Encrypted ? SpareCopyStatus.Newer
                     : damaged || newer ? SpareCopyStatus.Damaged : SpareCopyStatus.None,
@@ -487,7 +490,12 @@ public sealed class OsaReader : IDisposable
         if (offset + 36 > length || !TryRead(handle, offset, fixedPart)) throw new CorruptDataException("Unexpected end of archive.");
         long extLen = BinaryPrimitives.ReadUInt32LittleEndian(fixedPart.AsSpan(32));
         // Checked by ArchiveHeader.Read as well; here so that a damaged length never sizes a buffer.
-        if (extLen > 1 << 20 || offset + 40 + extLen > length) return ArchiveHeader.Read(new MemoryStream(fixedPart));
+        if (extLen > 1 << 20) return ArchiveHeader.Read(new MemoryStream(fixedPart));
+        if (offset + 40 + extLen > length)
+        {
+            ArchiveHeader.CheckStart(fixedPart); // another kind of file still gets 'bad magic'
+            throw new CorruptDataException("Unexpected end of archive: the header's extension area runs past the end of the file.");
+        }
         var all = new byte[40 + extLen];
         if (!TryRead(handle, offset, all)) throw new CorruptDataException("Unexpected end of archive.");
         return ArchiveHeader.Read(new MemoryStream(all, writable: false));
@@ -702,14 +710,16 @@ public sealed class OsaReader : IDisposable
             throw new CorruptDataException("Invalid frame length.");
         var fh = new byte[Osa.FrameHeaderSize];
         if (h.Read(fh, offset) != fh.Length) throw new CorruptDataException("Unexpected end of archive.");
-        if (!fh.AsSpan(0, 4).SequenceEqual(Osa.FrameMagic)) throw new CorruptDataException($"Frame {expectedFrame} has no frame marker.");
+        string frameName = isIndex ? "The index frame" : $"Frame {expectedFrame}";
+        if (!fh.AsSpan(0, 4).SequenceEqual(Osa.FrameMagic)) throw new CorruptDataException($"{frameName} has no frame marker.");
         if (Osa.Crc(fh.AsSpan(0, 24)) != BinaryPrimitives.ReadUInt32LittleEndian(fh.AsSpan(24)))
-            throw new CorruptDataException($"Frame {expectedFrame} header is corrupt.");
+            throw new CorruptDataException($"{frameName} header is corrupt.");
         uint flags = BinaryPrimitives.ReadUInt32LittleEndian(fh.AsSpan(4));
         ulong number = BinaryPrimitives.ReadUInt64LittleEndian(fh.AsSpan(8));
         long bodyLen = BinaryPrimitives.ReadInt64LittleEndian(fh.AsSpan(16));
         string location = isIndex ? "the index" : $"block {expectedFrame}";
-        if (number != expectedFrame) throw new CorruptDataException($"Expected frame {expectedFrame} but found {number}.");
+        if (number != expectedFrame)
+            throw new CorruptDataException(isIndex ? $"The index frame is numbered {number}." : $"Expected frame {expectedFrame} but found {number}.");
         // A frame that is not encrypted in an archive that says it is: made that way (its header CRC checks out).
         if (header.Encrypted && (flags & Osa.FrameFlagEncrypted) == 0) throw new ModifiedArchiveException();
         if (((flags & Osa.FrameFlagEncrypted) != 0) != header.Encrypted) throw new CorruptDataException("Frame encryption flag mismatch.");

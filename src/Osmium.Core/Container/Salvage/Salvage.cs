@@ -57,6 +57,7 @@ internal sealed class SalvageRun : IDisposable
     private long _bytesRecovered;
     private int _recovered, _skipped, _filesTotal;
     private string? _zone, _refused;
+    private readonly ZoneMark _zoneMark;
 
     public SalvageRun(string archive, string dest, SalvageOptions o, CancellationToken ct)
     {
@@ -65,6 +66,7 @@ internal sealed class SalvageRun : IDisposable
         _o = o;
         _ct = ct;
         _src = new SalvageSource(archive);
+        _zoneMark = Extractor.ReadZone(archive); // once, with the archive open
         _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct);
     }
 
@@ -173,27 +175,8 @@ internal sealed class SalvageRun : IDisposable
         return true;
     }
 
-    /// <summary>Free bytes on the volume that holds <paramref name="path"/> (the mount with the longest matching root).</summary>
-    private static long? FreeSpace(string path)
-    {
-        var comparison = OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-        try
-        {
-            DriveInfo? best = null;
-            foreach (var d in DriveInfo.GetDrives())
-            {
-                string root = d.RootDirectory.FullName;
-                bool under = path.StartsWith(root, comparison)
-                    && (root.EndsWith(Path.DirectorySeparatorChar) || path.Length == root.Length || path[root.Length] == Path.DirectorySeparatorChar);
-                if (under && (best is null || root.Length > best.RootDirectory.FullName.Length)) best = d;
-            }
-            return best is { IsReady: true } ? best.AvailableFreeSpace : null;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
+    /// <summary>Free bytes on the volume that holds <paramref name="path"/>, by the rule extraction uses.</summary>
+    private static long? FreeSpace(string path) => Archives.Foreign.FreeSpace.Probe(path)?.Free;
 
     /// <summary>
     /// Without the header, the index frame that the footer at the end of the file points to, whose frame header checks
@@ -767,8 +750,13 @@ internal sealed class SalvageRun : IDisposable
         if (NoRoom(planned.Sum(j => j.Entry.Size))) return [];
 
         var created = new List<string>(); // folders this run created
-        Extractor.CreateFolder(_dest, created);
-        _zone = _o.Zone ?? Extractor.ReadZoneIdentifier(_archive);
+        try { Extractor.CreateFolder(_dest, created); }
+        catch
+        {
+            Extractor.RemoveEmptyFolders(created);
+            throw;
+        }
+        UseZone();
         var eo = new ExtractOptions { Overwrite = _o.Overwrite, RestoreTimes = _o.RestoreTimes, RestoreAttributes = _o.RestoreAttributes };
         foreach (var (e, path) in folders)
         {
@@ -856,7 +844,8 @@ internal sealed class SalvageRun : IDisposable
                 // The plan checked the folders for links; checked again now, as they may have changed since.
                 if (new FileInfo(j.PartPath!).LinkTarget is not null) throw new IOException("its part file was replaced by a link while it was written");
                 if (TargetNames.LinkOnTheWay(_dest, j.Target) is { } link) throw new IOException(link);
-                FileRetry.Move(j.PartPath!, j.Target, overwrite: j.Replaces);
+                if (j.Replaces) FileRetry.AllowReplace(j.Target);
+                FileRetry.Move(j.PartPath!, j.Target, overwrite: j.Replaces, _ct);
                 j.PartPath = null;
                 Extractor.ApplyFileMetadata(j.Target, j.Entry, eo);
                 Interlocked.Increment(ref _recovered);
@@ -951,6 +940,13 @@ internal sealed class SalvageRun : IDisposable
         }
     }
 
+    /// <summary>The zone written files get: the archive's, or the Internet zone with a warning when it could not be read.</summary>
+    private void UseZone()
+    {
+        _zone = _o.Zone ?? _zoneMark.Text;
+        if (_o.Zone is null && _zoneMark.Warning is { } why) _warnings.Enqueue(why);
+    }
+
     /// <summary>Gives a written file the archive's Mark-of-the-Web, and warns when that fails instead of staying silent.</summary>
     private void MarkAsDownloaded(string path, string shownAs)
     {
@@ -1015,7 +1011,7 @@ internal sealed class SalvageRun : IDisposable
         if (NoRoom(total)) return [];
 
         Directory.CreateDirectory(_dest);
-        _zone = _o.Zone ?? Extractor.ReadZoneIdentifier(_archive);
+        UseZone();
         var parts = new ConcurrentDictionary<SalvageFrame, string>();
         var gate = new MemoryGate(_o.MemoryBudget);
         long done = 0;
@@ -1073,7 +1069,8 @@ internal sealed class SalvageRun : IDisposable
                             if (_o.Overwrite == OverwriteMode.Fail) throw new IOException($"'{Path.GetFileName(target)}' is already in the destination.");
                             if (_o.Overwrite == OverwriteMode.Rename) target = Extractor.UniqueName(target);
                         }
-                        FileRetry.Move(part, target, overwrite: _o.Overwrite == OverwriteMode.Overwrite);
+                        if (_o.Overwrite == OverwriteMode.Overwrite) FileRetry.AllowReplace(target);
+                        FileRetry.Move(part, target, overwrite: _o.Overwrite == OverwriteMode.Overwrite, _ct);
                         f.Output = Relative(target);
                         _written.Enqueue(f.Output);
                         _bytesRecovered += f.RawSize;

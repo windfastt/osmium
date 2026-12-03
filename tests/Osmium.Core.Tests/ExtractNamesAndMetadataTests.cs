@@ -1,0 +1,257 @@
+using System.Diagnostics;
+using Osmium.Core.Archives;
+using Osmium.Core.Archives.Foreign;
+using Osmium.Core.Container;
+using Osmium.Core.Tests.Foreign;
+using static Osmium.Core.Tests.ExtractSafetyTests;
+
+namespace Osmium.Core.Tests;
+
+/// <summary>
+/// Long names, read-only targets and stored metadata never stall extraction or lose a file: part names fit 255
+/// characters, Overwrite replaces a read-only file at once, System is never restored on a file, a broken file is kept
+/// only when it failed verification, and nothing this run did not create is deleted.
+/// </summary>
+public class ExtractNamesAndMetadataTests
+{
+    private static CancellationToken Ct => TestContext.Current.CancellationToken;
+
+    private static string P(TempDir t, params string[] parts) => Path.Combine([t.Path, .. parts]);
+
+    private static ExtractResult Extract(string archive, string destination, ExtractOptions? options = null)
+    {
+        using var r = OsaReader.Open(archive);
+        return Extractor.Extract(r, destination, null, options, null, Ct);
+    }
+
+    [Theory]
+    [InlineData(236)]
+    [InlineData(237)]
+    [InlineData(255)]
+    public void AFileWithALongNameExtractsAndIsSalvaged(int length)
+    {
+        using var t = new TempDir();
+        string name = new string('n', length - 4) + ".txt";
+        string archive = Write(P(t, "a.osa"), [("dir", null), ("dir/" + name, Data("long name"))]);
+
+        var res = Extract(archive, P(t, "x"));
+        Assert.True(res.FilesOk == 1, string.Join("; ", res.Errors));
+        Assert.Equal("long name", File.ReadAllText(P(t, "x", "dir", name)));
+
+        var salvaged = Salvage.Run(archive, P(t, "s"), null, null, Ct);
+        Assert.Equal(1, salvaged.FilesRecovered);
+        Assert.Equal("long name", File.ReadAllText(P(t, "s", "dir", name)));
+    }
+
+    [Fact]
+    public void APartNameKeepsItsDirectoryAndFitsWithAnyMarker()
+    {
+        string dir = Path.GetFullPath("d");
+        string target = Path.Combine(dir, new string('a', 255));
+        foreach (var (marker, bytes) in new[] { (".osmium-part-", 3), (".partial-", 4), (".partial-", 16) })
+        {
+            string part = Extractor.PartName(target, marker, bytes);
+            Assert.Equal(dir, Path.GetDirectoryName(part));
+            Assert.Equal(255, Path.GetFileName(part).Length);
+            Assert.StartsWith(Extractor.PartPrefix(target, marker, bytes * 2), part);
+        }
+    }
+
+    [Fact]
+    public void OverwriteReplacesAReadOnlyFileAtOnce()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "A read-only file refuses to be replaced on Windows only; elsewhere the folder decides.");
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("new"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        string target = Path.Combine(dest, "f.txt");
+        File.WriteAllText(target, "old");
+        File.SetAttributes(target, FileAttributes.ReadOnly);
+        var sw = Stopwatch.StartNew();
+        var res = Extract(archive, dest, new ExtractOptions { Overwrite = OverwriteMode.Overwrite });
+        Assert.True(res.FilesOk == 1, string.Join("; ", res.Errors));
+        Assert.Equal("new", File.ReadAllText(target));
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed.TotalSeconds:F1} s");
+    }
+
+    [Fact]
+    public void AReplaceThatIsDeniedFailsAtOnceAndACancelStopsTheWait()
+    {
+        using var t = new TempDir();
+        string source = P(t, "source.txt");
+        File.WriteAllText(source, "x");
+        // A folder in the way is a permanent error everywhere (Windows reports it as access denied): no retries, even
+        // with a live token.
+        Directory.CreateDirectory(P(t, "folder"));
+        var sw = Stopwatch.StartNew();
+        var e = Record.Exception(() => Osmium.Core.IO.FileRetry.Move(source, P(t, "folder"), overwrite: true, Ct));
+        Assert.True(e is IOException or UnauthorizedAccessException, e?.ToString() ?? "no exception");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"took {sw.Elapsed.TotalSeconds:F1} s");
+        Assert.True(File.Exists(source));
+        // A cancelled token stops at the first error.
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.Cancel();
+        sw.Restart();
+        Assert.True(Record.Exception(() => Osmium.Core.IO.FileRetry.Move(source, P(t, "folder"), overwrite: true, cts.Token)) is not null);
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1));
+    }
+
+    [Fact]
+    public void SystemIsNeverRestoredOnAFile()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "File attributes such as System exist on Windows only.");
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("desktop.ini", Data("[.ShellClassInfo]"))],
+            fileAttributes: FileAttributes.System | FileAttributes.Hidden | FileAttributes.ReadOnly);
+        string dest = P(t, "out");
+        Assert.Equal(1, Extract(archive, dest).FilesOk);
+        var a = File.GetAttributes(Path.Combine(dest, "desktop.ini"));
+        Assert.Equal(FileAttributes.Hidden | FileAttributes.ReadOnly, a & (FileAttributes.System | FileAttributes.Hidden | FileAttributes.ReadOnly));
+    }
+
+    [Fact]
+    public void OverwriteNeverReplacesTheDesktopIniOfACustomisedFolder()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Explorer reads desktop.ini in a ReadOnly or System folder on Windows only.");
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("desktop.ini", Data("[.ShellClassInfo]\r\nIconResource=\\\\host\\share\\x.ico"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "desktop.ini"), "the user's own");
+        File.SetAttributes(dest, FileAttributes.Directory | FileAttributes.ReadOnly);
+        try
+        {
+            var res = Extract(archive, dest, new ExtractOptions { Overwrite = OverwriteMode.Overwrite });
+            Assert.Equal(1, res.Renamed);
+            Assert.Equal("the user's own", File.ReadAllText(Path.Combine(dest, "desktop.ini")));
+            Assert.True(File.Exists(Path.Combine(dest, "desktop (2).ini")));
+        }
+        finally
+        {
+            File.SetAttributes(dest, FileAttributes.Directory);
+        }
+    }
+
+    [Fact]
+    public void KeepBrokenKeepsNoVerifiedFileWhoseReplacementWasRefused()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("verified"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "f.txt"), "old");
+        var res = Extract(archive, dest, new ExtractOptions
+        {
+            Overwrite = OverwriteMode.Overwrite,
+            KeepBroken = true,
+            BeforeReplace = _ => throw new IOException("refused"),
+        });
+        Assert.Equal(1, res.FilesFailed);
+        Assert.Equal(["f.txt"], Directory.GetFiles(dest).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void ACancelInBeforeReplaceStopsTheExtractionAndLeavesNoPart()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("verified"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "f.txt"), "old");
+        var e = Record.Exception(() => Extract(archive, dest, new ExtractOptions
+        {
+            Overwrite = OverwriteMode.Overwrite,
+            BeforeReplace = _ => throw new OperationCanceledException(),
+        }));
+        Assert.True(e is OperationCanceledException || e is AggregateException { InnerException: OperationCanceledException }, e?.ToString() ?? "no exception");
+        Assert.Equal(["f.txt"], Directory.GetFiles(dest).Select(Path.GetFileName));
+        Assert.Equal("old", File.ReadAllText(Path.Combine(dest, "f.txt")));
+    }
+
+    [Fact]
+    public void OverwriteOntoALinkReplacesTheLinkAndSaysSo()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("new"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        string elsewhere = P(t, "elsewhere.txt");
+        File.WriteAllText(elsewhere, "not to be touched");
+        try { File.CreateSymbolicLink(Path.Combine(dest, "f.txt"), elsewhere); }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Assert.Skip("Symbolic links cannot be created here."); }
+        var res = Extract(archive, dest, new ExtractOptions { Overwrite = OverwriteMode.Overwrite });
+        Assert.Equal(1, res.FilesOk);
+        Assert.Null(new FileInfo(Path.Combine(dest, "f.txt")).LinkTarget);
+        Assert.Equal("new", File.ReadAllText(Path.Combine(dest, "f.txt")));
+        Assert.Equal("not to be touched", File.ReadAllText(elsewhere));
+        Assert.Contains(res.Warnings, w => w == Extractor.LinkReplaced("f.txt"));
+    }
+
+    [Fact]
+    public void AChildOfARenamedFolderNeverTakesAnotherEntrysOwnName()
+    {
+        using var t = new TempDir();
+        string dest = P(t, "out");
+        string Own(string rel) => Path.Combine([dest, .. rel.Split('/')]);
+        var own = new[] { "x", "x/AB.txt", "x/Ab.txt", "x/ab (2).txt" }.Select(Own).ToList();
+        var plan = new TargetNames(dest, StringComparer.OrdinalIgnoreCase, own, null);
+        var targets = own.Select(o => plan.Plan(o, false, OverwriteMode.Rename).Path!).ToList();
+        Assert.Equal([Own("x"), Own("x (2)/AB.txt"), Own("x (2)/Ab (3).txt"), Own("x (2)/ab (2).txt")], targets);
+    }
+
+    [Fact]
+    public void AnExistingFileWithThePartNameIsNeverDeleted()
+    {
+        using var s = new GuardedExtractorTests.Setup();
+        Directory.CreateDirectory(s.Out);
+        string squatter = s.At("a.txt.osmium-part-000000");
+        File.WriteAllText(squatter, "someone else's");
+        GuardedExtractor.PartNameOverride = target => target + ".osmium-part-000000";
+        try
+        {
+            var r = s.Extract([MemoryEntry.File("a.txt", "new")]);
+            Assert.Equal(1, r.FilesFailed);
+        }
+        finally
+        {
+            GuardedExtractor.PartNameOverride = null;
+        }
+        Assert.Equal("someone else's", File.ReadAllText(squatter));
+    }
+
+    [Fact]
+    public void AHardLinkToAFileSwappedForALinkIsRefused()
+    {
+        using var s = new GuardedExtractorTests.Setup();
+        string a = s.At("dir", "a.txt");
+        bool swapped = false;
+        var swap = MemoryEntry.File("between.txt", "between") with
+        {
+            OnRead = _ =>
+            {
+                if (swapped) return;
+                swapped = true;
+                File.Delete(a);
+                File.CreateSymbolicLink(a, s.Sentinel);
+            },
+        };
+        ArchiveExtractResult r;
+        try { r = s.Extract([MemoryEntry.File("dir/a.txt", "shared"), swap, MemoryEntry.HardLink("b.txt", "dir/a.txt")]); }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Assert.Skip("Symbolic links cannot be created here."); return; }
+        Assert.True(swapped);
+        Assert.Equal(1, r.SkippedLinks);
+        Assert.False(File.Exists(s.At("b.txt")));
+        s.AssertNothingOutside();
+    }
+
+    [Fact]
+    public void AFolderEntryInAnotherCaseGetsItsTimeOnTheFolderMadeForAnEarlierFile()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "On Linux 'docs' and 'DOCS' are two folders.");
+        using var s = new GuardedExtractorTests.Setup();
+        var when = new DateTime(2001, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        s.Extract([MemoryEntry.File("docs/a.txt", "a"), MemoryEntry.Folder("DOCS/") with { Modified = when }]);
+        Assert.Equal(when, Directory.GetLastWriteTimeUtc(s.At("docs")));
+    }
+}

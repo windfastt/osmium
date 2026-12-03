@@ -104,7 +104,7 @@ public class SevenZipTests
             Assert.Equal((3, 0), (r.FilesOk, r.LeftOut));
             AssertFixtureTree(t.Sub("out"));
             // The check stopped at the end of the first file with a stored CRC, before the end of the solid block.
-            var check = reports.Where(p => p.Current == "Checking the password").ToList();
+            var check = reports.Where(p => p.CheckingPassword).ToList();
             Assert.NotEmpty(check);
             long folder = s.Items.Where(i => !i.IsDirectory).Sum(i => i.Size ?? 0);
             Assert.All(check, p => Assert.True(p.BytesDone < folder));

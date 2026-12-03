@@ -83,8 +83,8 @@ public sealed record ArchiveExtractRequest
     public Func<ArchiveItem, bool>? Select { get; init; }
     /// <summary>An archive folder ("docs/img") whose contents go to the destination root; entries outside it are not
     /// extracted. Used by "Extract selected" from a subfolder and by drag-out.</summary>
-    /// <remarks>'/'-separated, compared ordinally with the stored paths, a trailing '/' ignored; null or empty: no
-    /// prefix. The folder itself is not created again. The remaining relative paths still pass every path rule, so a
+    /// <remarks>'/'-separated, compared ordinally with the stored paths, one trailing '/' ignored; null or empty: no
+    /// prefix; one that is only slashes or has an empty part is refused (ArgumentException). The folder itself is not created again. The remaining relative paths still pass every path rule, so a
     /// prefix can never lead outside the destination.</remarks>
     public string? StripPrefix { get; init; }
     public OverwriteMode Overwrite { get; init; } = OverwriteMode.Rename;
@@ -136,6 +136,8 @@ public sealed record ArchiveExtractResult
     public int Unverified { get; init; }
     /// <summary>Blocks from a newer Osmium.</summary>
     public int NeedNewerVersion { get; init; }
+    /// <summary>Folder entries that could not be created (each also has a line in <see cref="Errors"/>).</summary>
+    public int FoldersFailed { get; init; }
     /// <summary>One line per problem, naming the entry as stored (escape before showing).</summary>
     public IReadOnlyList<string> Errors { get; init; } = [];
     /// <summary>Problems that did not stop a file from being written (a Mark-of-the-Web that could not be set…).</summary>
@@ -143,7 +145,7 @@ public sealed record ArchiveExtractResult
     /// <summary>Every file Extract wrote and kept, in archive order (empty for Test).</summary>
     public IReadOnlyList<ExtractedFile> Written { get; init; } = [];
     /// <summary>Entries the user asked for that are not on disk afterwards for a reason other than their choice.</summary>
-    public int LeftOut => FilesFailed + SkippedUnsafe + SkippedLinks + SkippedUnsupported + NeedNewerVersion;
+    public int LeftOut => FilesFailed + SkippedUnsafe + SkippedLinks + SkippedUnsupported + NeedNewerVersion + FoldersFailed;
 }
 
 /// <summary>
@@ -226,3 +228,18 @@ public sealed class FreeSpaceException(string message) : IOException(message);
 /// <summary>More entries than <see cref="ImportLimits.MaxEntries"/>, or a path deeper than
 /// <see cref="ImportLimits.MaxPathDepth"/>.</summary>
 public sealed class EntryLimitException(string message) : IOException(message);
+
+/// <summary>The rules every source applies to <see cref="ArchiveExtractRequest.StripPrefix"/>.</summary>
+internal static class StripPrefixRule
+{
+    /// <summary>The prefix without its one trailing '/'; null for null or empty. A prefix that is only slashes or
+    /// holds an empty part ("docs//img", "/docs") names no folder of an archive: ArgumentException.</summary>
+    public static string? Normalize(string? prefix)
+    {
+        if (string.IsNullOrEmpty(prefix)) return null;
+        string p = prefix.EndsWith('/') ? prefix[..^1] : prefix;
+        if (p.Length == 0 || p.Split('/').Any(part => part.Length == 0))
+            throw new ArgumentException($"'{prefix}' is not a folder of an archive: it has an empty part.", nameof(prefix));
+        return p;
+    }
+}

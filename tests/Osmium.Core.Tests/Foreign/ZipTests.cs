@@ -336,7 +336,7 @@ public class ZipTests
             Assert.True(GC.GetAllocatedBytesForCurrentThread() - allocated < 16 << 20, "the check buffered the entry");
         }
         Assert.False(Directory.Exists(t.Sub("out")));
-        Assert.Contains(reports, p => p.Current == "Checking the password");
+        Assert.Contains(reports, p => p.CheckingPassword);
 
     }
 
