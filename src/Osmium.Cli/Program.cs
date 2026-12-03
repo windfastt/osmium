@@ -479,7 +479,11 @@ namespace Osmium.Cli
         internal static PlanOptions PlanOptionsFrom(Args a, Profile profile, Action<string> log, Action<string, double>? progress = null, bool tuning = false)
         {
             var rules = RuleSet.BuiltIn();
-            if (!tuning && a.Get("rules") is { } rf) rules = RuleSet.Combine(rules, RuleSet.Load(rf, RuleSet.LayerJob));
+            if (!tuning && a.Get("rules") is { } rf)
+            {
+                rules = RuleSet.Combine(rules, RuleSet.Load(rf, RuleSet.LayerJob).WithoutInvalid(MethodRegistry.Default, out var leftOut));
+                foreach (var problem in leftOut) Console.Error.WriteLine($"rules: {problem}");
+            }
             var dedup = tuning ? DedupMode.Off : a.Get("dedup")?.ToLowerInvariant() switch
             {
                 "off" => DedupMode.Off, "files" => DedupMode.Files, "chunks" => DedupMode.Chunks, null => (DedupMode?)null,

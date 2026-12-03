@@ -293,20 +293,45 @@ public sealed class RuleSet
         foreach (var r in Rules)
         {
             if (!ids.Add(r.Id)) problems.Add($"{r.Id}: duplicate rule id");
-            try { if (r.Actions.Pipeline is { } p) PipelineSpec.Parse(p, registry); }
-            catch (Exception e) { problems.Add($"{r.Id}: pipeline: {e.Message}"); }
-            try { if (r.Match.Regex is { } rx) _ = new Regex(rx, RegexOptions.NonBacktracking); }
-            catch (Exception e) { problems.Add($"{r.Id}: regex: {e.Message}"); }
-            try { foreach (var g in r.Match.Globs ?? []) Glob.ToRegex(g); }
-            catch (Exception e) { problems.Add($"{r.Id}: glob: {e.Message}"); }
-            foreach (var kv in r.Actions.Params ?? [])
-            {
-                try { ParamValues.ParseNumber(kv.Value); }
-                catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
-                if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
-            }
+            problems.AddRange(Errors(r, registry));
             if (r.Match is { Path: null, Globs: null or [], Regex: null, Extensions: null or [], MinSize: null, MaxSize: null, Kinds: null or [] })
                 problems.Add($"{r.Id}: matches every file");
+        }
+        return problems;
+    }
+
+    /// <summary>
+    /// These rules without the ones that would fail when a file is matched or planned (a pipeline, regex, glob or
+    /// parameter that does not parse), each named in <paramref name="leftOut"/> with why: rules loaded for a job are
+    /// checked once, so one bad rule is reported instead of failing every job.
+    /// </summary>
+    public RuleSet WithoutInvalid(MethodRegistry registry, out List<string> leftOut)
+    {
+        leftOut = [];
+        var kept = new RuleSet { Version = Version };
+        foreach (var r in Rules)
+        {
+            var errors = Errors(r, registry);
+            if (errors.Count == 0) kept.Rules.Add(r);
+            else leftOut.Add(string.Join("; ", errors) + " (rule left out)");
+        }
+        return kept;
+    }
+
+    private static List<string> Errors(Rule r, MethodRegistry registry)
+    {
+        var problems = new List<string>();
+        try { if (r.Actions.Pipeline is { } p) PipelineSpec.Parse(p, registry); }
+        catch (Exception e) { problems.Add($"{r.Id}: pipeline: {e.Message}"); }
+        try { if (r.Match.Regex is { } rx) _ = new Regex(rx, RegexOptions.NonBacktracking); }
+        catch (Exception e) { problems.Add($"{r.Id}: regex: {e.Message}"); }
+        try { foreach (var g in r.Match.Globs ?? []) Glob.ToRegex(g); }
+        catch (Exception e) { problems.Add($"{r.Id}: glob: {e.Message}"); }
+        foreach (var kv in r.Actions.Params ?? [])
+        {
+            try { ParamValues.ParseNumber(kv.Value); }
+            catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
+            if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
         }
         return problems;
     }
