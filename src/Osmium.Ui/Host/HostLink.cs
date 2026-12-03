@@ -75,6 +75,10 @@ public sealed class HostLink
     /// <summary>Whether the tray process is connected. While false, pages disable what needs it and say why.</summary>
     public bool Connected { get; private set; }
 
+    /// <summary>The link to a tray process existed and broke: the shell shows the disconnected banner. (An offline host,
+    /// used by <c>--smoke-alone</c> and tests, is not disconnected.)</summary>
+    public bool Disconnected => _transport is not null && !Connected;
+
     /// <summary>Raised on the UI thread when <see cref="Connected"/> changes.</summary>
     public event Action? ConnectionChanged;
 

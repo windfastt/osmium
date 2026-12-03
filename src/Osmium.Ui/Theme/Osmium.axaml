@@ -47,6 +47,12 @@
     <Setter Property="FontSize" Value="{StaticResource SizeCardHeading}" />
     <Setter Property="Foreground" Value="{DynamicResource Text}" />
   </Style>
+  <!-- .brand: Anybody 19 px -->
+  <Style Selector="TextBlock.brand">
+    <Setter Property="FontFamily" Value="{StaticResource FontBrand}" />
+    <Setter Property="FontSize" Value="{StaticResource SizeBrand}" />
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+  </Style>
   <Style Selector="TextBlock.body">
     <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
     <Setter Property="FontSize" Value="{StaticResource SizeBody}" />
@@ -306,6 +312,57 @@
   </Style>
   <Style Selector="RadioButton.segment:focus-visible /template/ Border#ring">
     <Setter Property="IsVisible" Value="True" />
+  </Style>
+
+  <!-- ================================================================ navigation rail -->
+  <!-- Items 36 high, radius 6, inset 4: hover Subtle; selected = Card fill, 1-px Line border, SemiBold in Text and a
+       3 × 16 Mark pill on the left; others TextSecondary; the focus ring as for buttons. -->
+  <Style Selector="ListBox.rail">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem">
+    <Setter Property="Margin" Value="{StaticResource RailInset}" />
+    <Setter Property="Padding" Value="12,0" />
+    <Setter Property="MinHeight" Value="0" />
+    <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
+    <Setter Property="FocusAdorner" Value="{x:Null}" />
+    <Setter Property="Template">
+      <ControlTemplate>
+        <Border Name="bg" CornerRadius="{StaticResource ControlRadius}" Height="{StaticResource RailItemHeight}"
+                Background="Transparent" BorderBrush="Transparent" BorderThickness="1" Padding="{TemplateBinding Padding}">
+          <Panel>
+            <Border Name="pill" Width="3" Height="16" CornerRadius="2" Margin="-12,0,0,0" HorizontalAlignment="Left"
+                    Background="{DynamicResource Mark}" IsVisible="False" />
+            <ContentPresenter Name="content" Content="{TemplateBinding Content}" VerticalAlignment="Center"
+                              Foreground="{TemplateBinding Foreground}" />
+          </Panel>
+        </Border>
+      </ControlTemplate>
+    </Setter>
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:pointerover /template/ Border#bg">
+    <Setter Property="Background" Value="{DynamicResource Subtle}" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:selected /template/ Border#bg">
+    <Setter Property="Background" Value="{DynamicResource Card}" />
+    <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:selected /template/ Border#pill">
+    <Setter Property="IsVisible" Value="True" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:selected">
+    <Setter Property="Foreground" Value="{DynamicResource Text}" />
+    <Setter Property="FontWeight" Value="SemiBold" />
+  </Style>
+  <Style Selector="ListBox.rail ListBoxItem:focus-visible /template/ Border#bg">
+    <Setter Property="BorderBrush" Value="{DynamicResource Focus}" />
+  </Style>
+  <Style Selector="ListBox.rail.compact ListBoxItem">
+    <Setter Property="Padding" Value="0" />
+  </Style>
+  <Style Selector="ListBox.rail.compact ListBoxItem /template/ Border#pill">
+    <Setter Property="Margin" Value="0" />
   </Style>
 
   <!-- ================================================================ tags (.tag) -->
