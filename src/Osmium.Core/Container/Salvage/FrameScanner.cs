@@ -501,7 +501,6 @@ internal sealed class FrameScanner
 
     private void Accept(SalvageFrame f, in BodyPrefix p)
     {
-        f.Intact = true;
         f.RawHash = p.RawHash;
         f.PayloadHash = p.PayloadHash;
         f.PayloadLength = p.PayloadLength;
@@ -517,6 +516,8 @@ internal sealed class FrameScanner
             f.Reject(SalvageFrameState.Damaged, "invalid pipeline descriptor: " + ex.Message.TrimEnd('.'));
             return;
         }
+        // Intact only now: a frame whose descriptor cannot be read is damaged, and the scan looks for frames inside it.
+        f.Intact = true;
         f.Descriptor = d;
         f.RawSize = d.RawSize;
         if (d.NewerVersion is { } newer)

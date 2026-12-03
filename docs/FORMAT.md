@@ -364,10 +364,12 @@ index's offsets:
    file follows wins. Without footers, an index is set aside when it lies inside a damaged frame, within the bytes the
    blocks of another index occupy, or before intact frames it does not list (an archive has one index, after all its
    frames); of the rest, the one that lists the most frames found wins. The frames a set-aside index lists belong to
-   another archive. Copies of one index frame are decoded once, and at most 16 different index frames are decoded,
-   those a footer follows first (the one at the end of the file before all); the report says when others were not
-   checked. Each block of the chosen index is matched to a found frame by frame number, frame length, raw size
-   and descriptor, and a file is written (§7) only when all its blocks verified and its XxHash128 matches.
+   another archive, except those the chosen index places where its own blocks belong (two archives can hold the same
+   blocks). A frame counts as intact only once its descriptor can be read. Copies of one index frame are decoded
+   once, and at most 16 different index frames are decoded, those a footer follows first (the one at the end of the
+   file before all); the report says when others were not checked. Each block of the chosen index is matched to a
+   found frame by frame number, frame length, raw size and descriptor, and a file is written (§7) only when all its
+   blocks verified and its XxHash128 matches.
 5. Without an intact index, each verified block is written as `block-<frame number>.bin`, with a `salvage-report.txt`
    giving its pipeline, sizes and hashes; file names, folders and times are lost. A frame that may belong to another
    archive is written as `block-<frame number>-at-<offset>.bin` and never stands for this archive's block. An

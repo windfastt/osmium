@@ -846,7 +846,7 @@ public class SpareCopyTests
 
     /// <summary>The same archive with <paramref name="extra"/> more bytes of padding in its header copy (as a writer that
     /// aligns the index frame might write it): the index frame moves, the footer follows.</summary>
-    private static string WithMorePadding(string path, string output, int extra)
+    internal static string WithMorePadding(string path, string output, int extra)
     {
         var b = File.ReadAllBytes(path);
         var tail = SpareArchives.TailOf(path);

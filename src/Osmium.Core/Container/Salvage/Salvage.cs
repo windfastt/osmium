@@ -519,11 +519,24 @@ internal sealed class SalvageRun : IDisposable
         ulong? idPrefix = probe.IdPrefix;
         var candidates = new List<IndexCandidate>();
         // The frames that another archive's index lists are that archive's: they never stand for this archive's blocks.
-        void Disown(IndexCandidate c)
+        // Which frames those are is settled once this archive's index is chosen: a frame it places where its block
+        // belongs is its own, whatever another index in the file lists (two archives can hold the same blocks).
+        var disowning = new List<IndexCandidate>();
+        void Disown(IndexCandidate c) => disowning.Add(c);
+        void SettleDisowned(IndexCandidate? claimant)
         {
-            foreach (var b in frames)
-                if (b.Intact && b.ForeignIndexOffset is null && b.Offset >= c.BlocksEnd - c.Span && b.Offset < c.BlocksEnd && Lists(c.Index, b))
-                    b.ForeignIndexOffset = c.Frame.Offset;
+            // Where the index places its blocks, as RecoverFiles matches them: from the header's start.
+            long baseOffset = probe.Header is not null ? probe.Offset : 0;
+            var placed = new HashSet<SalvageFrame>();
+            if (claimant is not null)
+                foreach (var b in frames)
+                    if (b.Intact && Lists(claimant.Index, b) && b.Offset == baseOffset + claimant.Index.Blocks[(int)b.Number].Offset)
+                        placed.Add(b);
+            foreach (var c in disowning)
+                foreach (var b in frames)
+                    if (b.Intact && b.ForeignIndexOffset is null && !placed.Contains(b) && b.Offset >= c.BlocksEnd - c.Span && b.Offset < c.BlocksEnd
+                        && Lists(c.Index, b))
+                        b.ForeignIndexOffset = c.Frame.Offset;
         }
         var foreignIndexes = new List<IndexCandidate>();
         // Copies of one index frame are decoded once, and at most MaxIndexCandidates different ones are: a crafted file
@@ -637,6 +650,7 @@ internal sealed class SalvageRun : IDisposable
         }
         var best = eligible.OrderByDescending(c => c.AtEnd).ThenByDescending(c => c.Vouched)
             .ThenByDescending(c => outside.Count(b => Lists(c.Index, b))).ThenByDescending(c => c.Frame.Offset).FirstOrDefault();
+        SettleDisowned(best);
         if (best is not null)
         {
             foreach (var c in eligible.Where(c => c != best)) c.Frame.Reject(SalvageFrameState.Ignored, $"the index at offset {best.Frame.Offset:N0} was used");
@@ -1248,14 +1262,17 @@ internal sealed class SalvageRun : IDisposable
         if (offset >= SpareCopies.TrailerSize && SpareTrailer.Read(_src.Read(offset - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { Newer: false } t
             && IsHeaderCopy(offset - t.CopyLength, t))
             found.Add((offset - t.CopyLength, t));
-        // After it: a header, then the padding a writer puts after one of that length, then the trailer.
+        // After it: a header, then zero padding (a writer may pad more than the least), then the trailer, which starts at
+        // the first byte after the header that is not zero.
         long start = offset + frameLength;
         if (start + 40 > _src.Length) return found;
         long headerLength = 40 + BinaryPrimitives.ReadUInt32LittleEndian(_src.Read(start + 32, 4));
-        long length = Math.Max(SpareCopies.MinHeaderCopyLength, headerLength + SpareCopies.TrailerSize);
-        if (headerLength > SpareCopies.MaxHeaderLength || start + length > _src.Length) return found;
-        if (SpareTrailer.Read(_src.Read(start + length - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { Newer: false } after
-            && after.HeaderLength == headerLength && after.CopyLength == length && IsHeaderCopy(start, after))
+        if (headerLength > SpareCopies.MaxHeaderLength || start + headerLength + SpareCopies.TrailerSize > _src.Length) return found;
+        var window = _src.Read(start + headerLength, (int)Math.Min(SpareCopies.MaxPadding + SpareCopies.TrailerSize, _src.Length - start - headerLength));
+        int padding = window.AsSpan().IndexOfAnyExcept((byte)0);
+        if (padding < 0 || padding + SpareCopies.TrailerSize > window.Length) return found;
+        if (SpareTrailer.Read(window.AsSpan(padding, SpareCopies.TrailerSize)) is { Newer: false } after
+            && after.HeaderLength == headerLength && after.PaddingLength == padding && IsHeaderCopy(start, after))
             found.Add((start, after));
         return found;
     }
