@@ -406,7 +406,7 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
         p.EnterFolder(p.Shown!.Tree.Find("docs")!);
         Pump();
         var tree = Render.Automation(p);
-        Assert.Contains(tree, a => a.Role == AutomationControlType.List && a.Name == "Folders in the archive");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.Tree && a.Name == "Folders in the archive");
         Assert.Contains(tree, a => a.Role == AutomationControlType.TreeItem && a.Name == "docs");
         Assert.Contains(tree, a => a.Role == AutomationControlType.List && a.Name == "Files in docs");
         Assert.Contains(tree, a => a.Role == AutomationControlType.ListItem && a.Name.StartsWith("readme.txt, 15 bytes", StringComparison.Ordinal));
