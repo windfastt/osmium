@@ -136,6 +136,19 @@ public class DetectionTests
         Assert.Null(ArchiveSources.Detect(path));
     }
 
+    public static TheoryData<string> OtherHeads() => ["zip", "tar", "tar.gz", "gz", "7z"];
+
+    [Theory]
+    [MemberData(nameof(OtherHeads))]
+    public void AnotherFormatFollowedByAnOsaIsTheOtherFormat(string kind)
+    {
+        using var t = new TempDir();
+        string osa = SpareArchives.Write(t.Sub("a.osa"), SpareArchives.Files(2, 500));
+        byte[] head = kind == "7z" ? File.ReadAllBytes(ForeignData.Fixture("7z", "copy.7z")) : Make(kind);
+        string path = ForeignData.Write(t, "joined.bin", [.. head, .. File.ReadAllBytes(osa)]);
+        Assert.NotEqual(ArchiveKind.Osa, ArchiveSources.Detect(path));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

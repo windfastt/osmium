@@ -94,6 +94,16 @@ public sealed class ArchiveOpenFlow
         }
     }
 
+    private bool Unrecognised
+    {
+        get
+        {
+            if (!_path.EndsWith(".osa", StringComparison.OrdinalIgnoreCase)) return false;
+            try { return ArchiveSources.Detect(_path) is null; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { return false; }
+        }
+    }
+
     public OpenOutcome Run(CancellationToken ct)
     {
         var allow = OpenAllowances.None;
@@ -166,7 +176,11 @@ public sealed class ArchiveOpenFlow
                 if (!Ask(ExpansionQuestion(Name, e, "Keep reading it?", "Keep reading"))) return Cancelled;
                 allow = allow with { AllowLargeExpansion = true };
             }
-            catch (NotSupportedException e) { return Error(Escape(e.Message)); }
+            catch (NotSupportedException e)
+            {
+                // A file named .osa that no format recognises may be one whose magic and footer are both damaged.
+                return new OpenOutcome(null, null, new OpenBanner(BannerTone.Error, Escape(e.Message), OfferRecover: Unrecognised), false);
+            }
             catch (Exception e) when (e is CorruptDataException or IOException or InvalidDataException or UnauthorizedAccessException
                 or EntryLimitException or FreeSpaceException)
             {
