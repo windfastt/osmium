@@ -1,6 +1,5 @@
 using System.Runtime.InteropServices;
 using Avalonia;
-using Avalonia.Markup.Xaml.Styling;
 using Avalonia.Platform;
 using Avalonia.Styling;
 
@@ -12,8 +11,7 @@ namespace Osmium.Ui.Theming;
 /// </summary>
 public static partial class ThemeFollower
 {
-    private static readonly Uri MotionStyles = new("avares://Osmium.Window/Theme/Motion.axaml");
-    private static StyleInclude? _motion;
+    private static MotionStyles? _motion;
 
     /// <summary>Tests: forces the contrast and motion settings instead of asking the platform (null: ask it).</summary>
     internal static bool? HighContrastOverride { get; set; }
@@ -63,7 +61,7 @@ public static partial class ThemeFollower
         bool motion = MotionOn();
         if (motion && _motion is null)
         {
-            _motion = new StyleInclude(MotionStyles) { Source = MotionStyles };
+            _motion = new MotionStyles();
             app.Styles.Add(_motion);
         }
         else if (!motion && _motion is not null)

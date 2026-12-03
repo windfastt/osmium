@@ -1,5 +1,6 @@
 <Styles xmlns="https://github.com/avaloniaui"
-        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        x:Class="Osmium.Ui.Theming.MotionStyles">
   <!-- The site's short colour transitions (0.12 s). Added only while Windows' animation effects are on. -->
   <Style Selector="Button /template/ Border#face">
     <Setter Property="Transitions">
