@@ -6,6 +6,16 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 ## [0.2.0] — unreleased
 
 ### Fixed
+- **Extraction:** names up to 255 characters extract and are salvaged; Overwrite replaces a read-only file at once
+  instead of retrying; the System attribute is never restored on a file; an archive's `desktop.ini` never replaces the
+  one of a customised folder; replacing a link replaces the link itself and says so; a file already there with a
+  temporary file's name is never deleted; TAR hard links to a file that was swapped since are refused. The expansion
+  and free-space checks count the blocks that must really be decoded and whole clusters, and results count what was
+  really written. Mark of the Web reaches every extracted file, including from other formats and salvage.
+- **ZIP files:** a ZIP that lacks some of the asked-for files never replaces an existing one (the CLI's `--force`
+  allows it); the ZIP being written is never put inside itself; files of exactly 4 GiB − 1 byte are left out with a
+  plain reason; device names and trailing dots are refused in entry names; already-compressed files (.osa, .txz and
+  similar) are stored; skipped inputs are counted once.
 - **Excludes and rules:** `build/**` and `node_modules/**` now exclude those folders under a chosen project folder,
   and `/name` anchors at that folder; rule paths match however they are written; a rule's own pipeline keeps its
   values and the parameter search leaves values that rules set alone; identical files under different rules are each
