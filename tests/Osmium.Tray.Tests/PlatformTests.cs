@@ -109,4 +109,23 @@ public class ProgramArgsTests
         var compress = Program.ForwardMessage(AppCommand.Parse([Path.Combine("x", "b.txt")]));
         Assert.Equal("compress-dialog", compress.Verb);
     }
+
+    [Fact]
+    public void ASingleInstanceLockLeftByACrashedOsmiumIsTakenOver()
+    {
+        string name = "Osmium.Test." + Guid.NewGuid().ToString("N");
+        var crashed = new Thread(() => new Mutex(true, name, out _)); // owns it and ends without releasing it
+        crashed.Start();
+        crashed.Join();
+        using var mine = new Mutex(true, name, out bool created);
+        Assert.False(created);
+        Assert.True(Program.TakeAbandoned(mine));
+
+        using var held = new Mutex(true, name + ".held", out _);
+        bool otherTook = true;
+        var other = new Thread(() => { using var m = new Mutex(false, name + ".held"); otherTook = Program.TakeAbandoned(m); });
+        other.Start();
+        other.Join();
+        Assert.False(otherTook); // a running owner keeps it
+    }
 }

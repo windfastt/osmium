@@ -169,6 +169,7 @@ internal static partial class FileStat
 
     private const uint FileTypeDisk = 0x0001;
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     private static partial uint GetFileType(SafeFileHandle file);
 

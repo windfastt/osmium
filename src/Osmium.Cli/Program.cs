@@ -6,6 +6,10 @@ using Osmium.Core.Container;
 using Osmium.Core.Pipeline;
 using Osmium.Core.Planning;
 
+[assembly: System.Runtime.InteropServices.DefaultDllImportSearchPaths(
+    System.Runtime.InteropServices.DllImportSearchPath.ApplicationDirectory | System.Runtime.InteropServices.DllImportSearchPath.System32)]
+// First of all: system libraries from System32 only, Osmium's own from the program folder.
+Osmium.Desktop.NativeLoading.Restrict();
 return await Cli.RunAsync(args);
 
 namespace Osmium.Cli

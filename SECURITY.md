@@ -69,6 +69,9 @@ Documented behavior, not a vulnerability:
   portable copy. Treat that file like the key itself: anyone who can read it can join the cluster. It is not
   encrypted with the Windows account (DPAPI): a portable copy moves between PCs, and a program running as the same
   user could decrypt it anyway. In memory the key bytes are zeroed once a job no longer needs them.
+- A portable copy loads its own libraries from its folder. Keep it in a folder of its own (the ZIP unpacks into one,
+  `Osmium`), not in Downloads or a folder other programs or users can write to: a library planted there is loaded
+  only if it has the name of one Osmium ships, and Osmium's start-up check then reports it.
 - The builds are not code-signed yet, so Windows SmartScreen may warn.
 - Problems in third-party components belong with their maintainers (see
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)); please tell us if Osmium is affected.

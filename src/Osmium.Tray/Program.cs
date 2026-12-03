@@ -94,12 +94,13 @@ internal static class Program
             link = LinkProtocol.PipeName(user, session);
             Step("single-instance mutex");
             single = new Mutex(true, $@"Local\Osmium.App.{user}", out bool primary);
+            if (!primary) primary = TakeAbandoned(single);
             if (!primary)
             {
-                // Explorer started this process with the right to take the foreground: hand it to the running instance,
-                // or the window or password prompt it opens stays behind Explorer and typing goes there.
-                try { Native.AllowSetForegroundWindow(Native.AsfwAny); } catch (EntryPointNotFoundException) { }
-                bool ok = IpcProtocol.ForwardAsync(pipe, ForwardMessage(cmd), TimeSpan.FromSeconds(10)).GetAwaiter().GetResult();
+                // Explorer started this process with the right to take the foreground: hand it to the running instance
+                // (and only to it), or the window or password prompt it opens stays behind Explorer.
+                bool ok = IpcProtocol.ForwardAsync(pipe, ForwardMessage(cmd), TimeSpan.FromSeconds(10),
+                    connected: pid => { if (pid != 0) Native.AllowSetForegroundWindow(pid); }).GetAwaiter().GetResult();
                 single.Dispose();
                 return ok ? 0 : 2;
             }
@@ -156,6 +157,20 @@ internal static class Program
         running?.Dispose();
         single?.Dispose();
         return 0;
+    }
+
+    /// <summary>
+    /// The single-instance mutex exists but its owner may have ended without releasing it (a crash): then this process
+    /// takes it and runs, instead of forwarding to nobody. True when this process now owns it.
+    /// </summary>
+    internal static bool TakeAbandoned(Mutex single)
+    {
+        try { return single.WaitOne(0); }
+        catch (AbandonedMutexException)
+        {
+            AppLog.Warn("The previous Osmium ended without releasing its single-instance lock; this one takes over.");
+            return true;
+        }
     }
 
     /// <summary>

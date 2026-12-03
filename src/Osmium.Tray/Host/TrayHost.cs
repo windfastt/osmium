@@ -142,6 +142,13 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (PipeName is not null)
         {
             _ipc = new IpcServer(PipeName, m => { _loop.Post(() => Guard("ipc", () => HandleMessage(m))); return Task.CompletedTask; });
+            string? lastProblem = null;
+            _ipc.Problem += why =>
+            {
+                if (why == lastProblem) return; // retried with a back-off; each distinct reason is logged once
+                lastProblem = why;
+                AppLog.Warn("The pipe for Explorer commands could not be opened (it is tried again): " + why);
+            };
             _ipc.Start();
         }
         ApplyRuntimeSettings();
