@@ -53,9 +53,49 @@ public sealed class HostLink
     /// <summary>A host on a connected, checked link: starts reading the tray's messages.</summary>
     public static HostLink Connect(ILinkTransport transport, LinkMode mode = LinkMode.Normal)
     {
+        var host = new HostLink(transport) { Connected = true, Mode = mode, _uiReady = true };
+        _ = host.ReadLoopAsync(transport);
+        return host;
+    }
+
+    /// <summary>
+    /// A host on a link made before Avalonia runs (the window process links first, then builds the app). Nothing touches
+    /// Avalonia's dispatcher until <see cref="UiReady"/>: creating it from the link's reader thread would make that thread
+    /// the UI thread, and the app's setup on the main thread would then fail. Messages that arrive earlier wait, in order.
+    /// </summary>
+    public static HostLink ConnectBeforeUi(ILinkTransport transport, LinkMode mode = LinkMode.Normal)
+    {
         var host = new HostLink(transport) { Connected = true, Mode = mode };
         _ = host.ReadLoopAsync(transport);
         return host;
+    }
+
+    private readonly object _uiLock = new();
+    private readonly List<Action> _early = [];
+    private bool _uiReady;
+
+    /// <summary>Work that arrived before <see cref="UiReady"/> and waits for the UI thread.</summary>
+    internal int Waiting { get { lock (_uiLock) return _early.Count; } }
+
+    /// <summary>The UI thread runs (call on it, once Avalonia is set up): what waited is handled first, in order.</summary>
+    public void UiReady()
+    {
+        lock (_uiLock)
+        {
+            foreach (var a in _early) Dispatcher.UIThread.Post(a);
+            _early.Clear();
+            _uiReady = true;
+        }
+    }
+
+    /// <summary>Runs <paramref name="action"/> on the UI thread, or keeps it until there is one.</summary>
+    private void ToUi(Action action)
+    {
+        lock (_uiLock)
+        {
+            if (!_uiReady) { _early.Add(action); return; }
+        }
+        Dispatcher.UIThread.Post(action);
     }
 
     /// <summary>The tray's mode from the handshake: the window honours its self-test switches only in self-test mode.</summary>
@@ -233,14 +273,14 @@ public sealed class HostLink
             while (await transport.ReceiveAsync() is { } m)
             {
                 if (m.ReplyTo is { } to && _pending.TryRemove(to, out var tcs)) { tcs.TrySetResult(m); continue; }
-                Dispatcher.UIThread.Post(() => Apply(m));
+                ToUi(() => Apply(m));
             }
         }
         catch (Exception e) when (e is IOException or System.Text.Json.JsonException or InvalidDataException)
         {
             AppLog.Warn("The link to the tray process closed: " + e.Message);
         }
-        Dispatcher.UIThread.Post(() =>
+        ToUi(() =>
         {
             if (!ReferenceEquals(transport, _transport)) return; // an older link that was replaced
             Connected = false;

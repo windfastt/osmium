@@ -84,11 +84,12 @@ internal static partial class Program
         }
 
         ModuleCheck.CheckThisProcess(trayProcess: false); // its lines reach the tray's log once the window runs
-        var host = HostLink.Connect(connection.Transport!, connection.Mode);
+        var host = HostLink.ConnectBeforeUi(connection.Transport!, connection.Mode);
         MainWindow.StartOsmium = () => ProgramStarter.Start(ProgramFiles.Tray, "--tray")?.Handle.Dispose();
         App.Startup = desktop =>
         {
             if (App.Instance is { } app) app.Host = host;
+            host.UiReady(); // the dispatcher exists now, on this thread: the tray's first messages are handled
             var life = new WindowHost(host, () => LinkClient.ConnectAsync(link, mode, FindTray), code => desktop.Shutdown(code));
             life.Attach(desktop);
             life.Start();
