@@ -167,6 +167,19 @@ internal sealed class SalvageRun : IDisposable
         return result;
     }
 
+    /// <summary>
+    /// Refuses (writing nothing) when <paramref name="bytes"/>, what would be written, is more than
+    /// <see cref="SalvageOptions.MaxExpansion"/> times the archive's size: the data in a file can produce no more than
+    /// that, however the file list or the frames describe it (a block of 1 GiB of zeros takes a few kilobytes).
+    /// </summary>
+    private bool ExpandsTooMuch(long bytes, string what)
+    {
+        double ratio = (double)bytes / Math.Max(1, _src.Length);
+        if (ratio <= _o.MaxExpansion) return false;
+        _refused = $"{what} would be {ratio:F0}× the size of the archive (highly compressible data, or a decompression bomb)";
+        return true;
+    }
+
     /// <summary>Refuses (writing nothing) when the destination lacks the space for <paramref name="bytes"/>.</summary>
     private bool NoRoom(long bytes)
     {
@@ -747,7 +760,8 @@ internal sealed class SalvageRun : IDisposable
                     break;
             }
         }
-        if (NoRoom(planned.Sum(j => j.Entry.Size))) return [];
+        long toWrite = planned.Sum(j => j.Entry.Size);
+        if (ExpandsTooMuch(toWrite, "the recovered files") || NoRoom(toWrite)) return [];
 
         var created = new List<string>(); // folders this run created
         try { Extractor.CreateFolder(_dest, created); }
@@ -1002,13 +1016,7 @@ internal sealed class SalvageRun : IDisposable
         }
         // A block of 1 GiB of zeros takes a few kilobytes: without an index nothing else bounds what this writes.
         long total = plan.Sum(f => Math.Max(0, f.RawSize));
-        double ratio = (double)total / Math.Max(1, _src.Length);
-        if (ratio > _o.MaxExpansion)
-        {
-            _refused = $"the block files would be {ratio:F0}× the size of the archive (highly compressible data, or a decompression bomb)";
-            return [];
-        }
-        if (NoRoom(total)) return [];
+        if (ExpandsTooMuch(total, "the block files") || NoRoom(total)) return [];
 
         Directory.CreateDirectory(_dest);
         UseZone();
