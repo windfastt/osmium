@@ -5,6 +5,8 @@ name: UI
 # its import tables, a smoke run and the parity check against the JIT build on the same runner.
 
 on:
+  push:
+    branches: [ui-fixlog]
   pull_request:
     paths:
       - 'src/Osmium.Ui/**'
