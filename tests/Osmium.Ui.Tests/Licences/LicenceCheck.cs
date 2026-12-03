@@ -14,8 +14,12 @@ internal static class LicenceCheck
     public static readonly HashSet<string> Allowed = new(StringComparer.Ordinal)
         { "MIT", "BSD-2-Clause", "BSD-3-Clause", "Apache-2.0", "Zlib", "ISC", "0BSD" };
 
-    /// <summary>Licence exceptions (SPDX WITH) that were reviewed; none so far.</summary>
-    public static readonly HashSet<string> AllowedExceptions = new(StringComparer.Ordinal);
+    /// <summary>Licence exceptions (SPDX WITH) that were reviewed, each with why it is allowed.</summary>
+    public static readonly HashSet<string> AllowedExceptions = new(StringComparer.Ordinal)
+    {
+        // LLVM's exception only grants permissions beyond Apache-2.0 (LLVM libc++ inside ANGLE's library).
+        "LLVM-exception",
+    };
 
     /// <summary>Package ids that never pass, whatever their licence (paid or not MIT-licensed components).</summary>
     public static readonly string[] Forbidden = ["TreeDataGrid", "Accelerate", "XPF"];

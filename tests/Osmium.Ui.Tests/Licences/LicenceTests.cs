@@ -104,6 +104,7 @@ public class LicenceTests
     [InlineData("GPL-2.0-only OR Apache-2.0", "Apache-2.0")]
     [InlineData("Apache-2.0 AND MIT", "Apache-2.0,MIT")]
     [InlineData("(MIT OR GPL-3.0-only) AND BSD-3-Clause", "MIT,BSD-3-Clause")]
+    [InlineData("Apache-2.0 WITH LLVM-exception", "Apache-2.0 WITH LLVM-exception")]
     public void AllowedExpressionsPass(string expression, string chosen)
     {
         Assert.True(LicenceCheck.ExpressionPasses(expression, out var terms));
@@ -114,7 +115,8 @@ public class LicenceTests
     [InlineData("GPL-3.0-only")]
     [InlineData("LGPL-2.1-or-later OR GPL-2.0-only")]
     [InlineData("Apache-2.0 AND LGPL-2.1-only")]
-    [InlineData("Apache-2.0 WITH LLVM-exception")]
+    [InlineData("Apache-2.0 WITH Classpath-exception-2.0")]
+    [InlineData("GPL-2.0-only WITH LLVM-exception")]
     [InlineData("MIT AND")]
     [InlineData("(MIT")]
     [InlineData("")]
