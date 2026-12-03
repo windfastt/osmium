@@ -179,6 +179,9 @@ public sealed class OsaWriter : IDisposable
     /// <summary>The header as written (its EncryptionInfo, archive id and bytes).</summary>
     internal ArchiveHeader Header => _header;
 
+    /// <summary>How many times <see cref="Finish"/> compressed the file list (tests: once).</summary>
+    internal int IndexEncodes { get; private set; }
+
     /// <summary>Frames sealed so far (tests).</summary>
     internal int Seals => Volatile.Read(ref _seals);
 
@@ -317,27 +320,26 @@ public sealed class OsaWriter : IDisposable
         };
         var spec = PipelineSpec.Parse(_options.IndexPipeline, registry);
         // The writer owns the spares key: it says where this archive's spare copy is, or that it has none.
-        (byte[] Prefix, byte[] Payload) Encode(bool withSpares)
-        {
-            if (withSpares) index.Metadata[ArchiveIndex.SparesKey] = SpareCopies.OffsetValue(spareOffset);
-            else index.Metadata.Remove(ArchiveIndex.SparesKey);
-            var raw = index.Serialize();
-            var (desc, payload) = PipelineExecutor.Encode(spec, raw, ctx);
-            return (new BlockBody(desc, BlockBody.Hash128(raw), payload).SerializePrefix(), payload);
-        }
-        // The plaintext body of the index frame: exact, or padded to the Padmé length in Argon2id archives.
-        long PlainLength(byte[] prefix, byte[] payload) =>
-            PadsIndex ? BlockBody.PaddedLength(prefix.Length + payload.Length) : prefix.Length + payload.Length;
-        var (prefix, payload) = Encode(spares);
-        // Auto: only where the copy costs little next to the data. The frame's length is known before it is sealed
-        // (the padding is fixed by the length, and the tag adds 16 bytes), so the index is never sealed twice.
-        long frameLength = Osa.FrameHeaderSize + PlainLength(prefix, payload) + (_key is null ? 0 : 16);
-        if (spares && _options.SpareCopies == SpareCopyPolicy.Auto && frameLength * SpareCopies.MaxIndexShare > blockFrames)
+        if (spares) index.Metadata[ArchiveIndex.SparesKey] = SpareCopies.OffsetValue(spareOffset);
+        else index.Metadata.Remove(ArchiveIndex.SparesKey);
+        var raw = index.Serialize();
+        // Auto: only where the copy costs little next to the data, judged from the file list before it is compressed
+        // (FORMAT §4.1), so that it is compressed once either way.
+        if (spares && _options.SpareCopies == SpareCopyPolicy.Auto
+            && SpareCopies.IndexFrameEstimate(raw.Length, _key is not null, PadsIndex) * SpareCopies.MaxIndexShare > blockFrames)
         {
             spares = false;
-            (prefix, payload) = Encode(false);
-            frameLength = Osa.FrameHeaderSize + PlainLength(prefix, payload) + (_key is null ? 0 : 16);
+            index.Metadata.Remove(ArchiveIndex.SparesKey);
+            raw = index.Serialize();
         }
+        ctx.Checkpoint(0);
+        IndexEncodes++;
+        var (desc, encoded) = PipelineExecutor.Encode(spec, raw, ctx);
+        byte[] prefix = new BlockBody(desc, BlockBody.Hash128(raw), encoded).SerializePrefix(), payload = encoded;
+        // The plaintext body of the index frame: exact, or padded to the Padmé length in Argon2id archives. The frame's
+        // length is known before it is sealed (the padding is fixed by the length, and the tag adds 16 bytes).
+        long plainLength = PadsIndex ? BlockBody.PaddedLength(prefix.Length + payload.Length) : prefix.Length + payload.Length;
+        long frameLength = Osa.FrameHeaderSize + plainLength + (_key is null ? 0 : 16);
         // Readers refuse a larger index frame before they read it (256 MiB with Argon2id, the bound of any frame
         // otherwise); nothing is sealed or written then.
         long maxIndexFrame = PadsIndex ? _options.MaxIndexFrame : Osa.MaxFrameBytes;
@@ -345,7 +347,7 @@ public sealed class OsaWriter : IDisposable
             throw new IOException($"The file list of this archive is too large (more than {SizeText.Format(maxIndexFrame)} compressed).");
         ctx.Checkpoint(0); // the last moment to stop: nothing of the end of the archive is written yet
         // Sealed once: the spare copy repeats the same ciphertext, so no plaintext is encrypted twice.
-        var (fh, sealedBody, bodyLen) = BuildFrame(Osa.IndexFrameNumber, Osa.FrameFlagIndex, prefix, payload, PlainLength(prefix, payload));
+        var (fh, sealedBody, bodyLen) = BuildFrame(Osa.IndexFrameNumber, Osa.FrameFlagIndex, prefix, payload, plainLength);
         void WriteIndexFrame()
         {
             Write(fh);

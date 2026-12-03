@@ -180,9 +180,12 @@ unless the index points there (§4.1).
 
 An archive of container 1.1 may carry spare copies of its index frame and its header. Whether it does is the writer's
 choice; readers never depend on it. Osmium's writer adds them by default where they cost little: when its block frames
-(header and body) total at least 1 MiB (2^20 bytes) and the index frame is at most 2 % of those bytes. Archives of many
-small files, whose file list is large next to their data, therefore get none unless the writer is asked for them; the
-writer can also be told to add them whenever an archive has a block, or never.
+(header and body) total at least 1 MiB (2^20 bytes) and one index frame holding the file list uncompressed would be at
+most 2 % of those bytes: 28 bytes of frame header, the raw index of §3 with the `spares` key (padded to its Padmé length
+in an Argon2id archive, §5) and, when encrypted, the 16-byte tag. One frame is counted, not both copies, and the file
+list before compression, not after. Archives of many small files, whose file list is large next to their data,
+therefore get none unless the writer is asked for them; the writer can also be told to add them whenever an archive has
+a block, or never.
 
 ```
 … [last block frame] [B: copy of the index frame] [H: header copy] [A: index frame] [footer 32 B]
@@ -209,9 +212,9 @@ writer can also be told to add them whenever an archive has a block, or never.
   makes H 4096 bytes long (none when the header is longer) and may add more, for example to align A, but the padding
   length is always below 65,536: readers take a trailer with more as damaged.
 
-The spare copies cost a copy of the index frame plus at least 4 KiB. The index frame's length, which decides whether they
-are worth it, is known before the index is sealed (the tag adds 16 bytes), so the index is sealed once either way. An
-archive without spare copies has no `spares` key, and still has minor 1.
+The spare copies cost a copy of the index frame plus at least 4 KiB. Whether they are worth it is decided from the
+file list before it is compressed, so it is compressed and sealed once either way. An archive without spare copies has
+no `spares` key, and still has minor 1.
 
 Readers:
 1. **Every open** with an intact A that holds `spares` checks H's trailer (magic, CRC, flags and reserved 0, lengths a

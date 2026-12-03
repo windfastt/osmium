@@ -310,9 +310,14 @@ public class SpareCopyTests
         var (auto, files) = await ManySmallFiles(t, "auto", new Planning.BuildOptions { OutputPath = "" });
         var tail = SpareArchives.TailOf(auto);
         Assert.True(tail.IndexOffset - tail.HeaderLength >= 1 << 20, "the fixture should have at least 1 MiB of blocks");
-        Assert.True(tail.IndexLength * 50 > tail.IndexOffset - tail.HeaderLength, "the fixture should have a file list over 2 % of its blocks");
         Assert.Null(tail.Trailer);
-        using (var r = OsaReader.Open(auto)) Assert.False(r.HasSpareCopies || r.Index.Metadata.ContainsKey(ArchiveIndex.SparesKey));
+        using (var r = OsaReader.Open(auto))
+        {
+            Assert.False(r.HasSpareCopies || r.Index.Metadata.ContainsKey(ArchiveIndex.SparesKey));
+            // The rule of FORMAT §4.1: one index frame holding the file list (with the 16 bytes of the spares key) uncompressed.
+            long estimate = SpareCopies.IndexFrameEstimate(r.Index.Serialize().Length + 16, encrypted: false, padded: false);
+            Assert.True(estimate * SpareCopies.MaxIndexShare > r.Blocks.Sum(b => b.FrameLength), "the fixture should have a file list over 2 % of its blocks");
+        }
 
         var (always, alwaysFiles) = await ManySmallFiles(t, "always", new Planning.BuildOptions { OutputPath = "", SpareCopies = SpareCopyPolicy.Always });
         Assert.NotNull(SpareArchives.TailOf(always).Trailer);

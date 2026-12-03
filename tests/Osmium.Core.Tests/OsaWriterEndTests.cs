@@ -82,4 +82,40 @@ public sealed class OsaWriterEndTests
         Assert.False(File.Exists(temp));
         Assert.False(File.Exists(path));
     }
+
+    [Fact]
+    public void TheFileListIsCompressedOnceWhetherOrNotItGetsSpareCopies()
+    {
+        using var t = new TempDir();
+        foreach (var (name, files) in new[] { ("few", SpareArchives.Files(2, 100_000)), ("many", SpareArchives.Files(300, 100)) })
+        {
+            int encodes = -1;
+            string path = SpareArchives.Write(t.Sub(name + ".osa"), files, new OsaWriterOptions { SpareThreshold = 0 },
+                beforeCommit: w => encodes = w.IndexEncodes);
+            Assert.Equal(1, encodes);
+            Assert.Equal(name == "few", SpareArchives.TailOf(path).Trailer is not null);
+        }
+    }
+
+    [Fact]
+    public void TheSpareCopyRuleCountsOneIndexFrameHoldingTheFileListUncompressed()
+    {
+        using var t = new TempDir();
+        var files = SpareArchives.Files(2, 200_000);
+        // Metadata of zeros: the file list compresses to far under 2 % of the blocks, but is over 2 % of them uncompressed.
+        var bulky = new Dictionary<string, byte[]> { ["profile"] = "fast"u8.ToArray(), ["notes"] = new byte[50_000] };
+        string with = SpareArchives.Write(t.Sub("with.osa"), files, new OsaWriterOptions { SpareThreshold = 0 });
+        string without = SpareArchives.Write(t.Sub("without.osa"), files, new OsaWriterOptions { SpareThreshold = 0 }, bulky);
+        foreach (var (path, expected) in new[] { (with, true), (without, false) })
+        {
+            var tail = SpareArchives.TailOf(path);
+            using var r = OsaReader.Open(path);
+            long blockFrames = r.Blocks.Sum(b => b.FrameLength);
+            Assert.True(tail.IndexLength * SpareCopies.MaxIndexShare <= blockFrames, "the index frame itself is small");
+            long estimate = SpareCopies.IndexFrameEstimate(r.Index.Serialize().Length + (expected ? 0 : 16), encrypted: false, padded: false);
+            Assert.Equal(expected, estimate * SpareCopies.MaxIndexShare <= blockFrames);
+            Assert.Equal(expected, tail.Trailer is not null);
+        }
+    }
 }
+
