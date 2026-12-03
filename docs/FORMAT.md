@@ -406,7 +406,10 @@ index's offsets:
    archive's (§4.1, readers, item 2), so it is not reported
    as unrecognised data, and the spare index frame B, which the index names in `spares`, is a copy of the index frame,
    not damage: an intact archive with spare copies salvages as complete. When A is destroyed, B is the index salvage
-   uses, and every file comes back with its name.
+   uses, and every file comes back with its name. A header copy whose trailer a newer writer made (a flag or reserved
+   bit set) is part of the archive too, though salvage never uses it.
+9. The footer is part of the archive: when it is missing, or does not point at an index frame of its length right
+   before it naming this archive, the archive is reported as damaged, even when every file comes back.
 
 ## 9. Reserved identifiers
 So that later versions can add them without clashing, these are reserved; this version never writes them:

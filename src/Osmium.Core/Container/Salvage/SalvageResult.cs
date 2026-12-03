@@ -199,6 +199,8 @@ public sealed class SalvageResult
     public string? ReportPath { get; internal set; }
     /// <summary>Set when nothing was written on purpose (see <see cref="SalvageOptions.MaxExpansion"/>).</summary>
     public string? Refused { get; init; }
+    /// <summary>Why the footer at the end of the file is damage (missing, or not pointing at the file list), when it is.</summary>
+    public string? FooterProblem { get; init; }
 
     public int BlocksVerified => Blocks.Count(b => b.State == SalvageBlockState.Verified);
     /// <summary>Intact frames that were set aside: not this archive's (another archive's index lists them, or this
@@ -260,6 +262,7 @@ public sealed class SalvageResult
         if (Complete)
         {
             string done = Frames.Any(f => f.State != SalvageFrameState.Verified && !f.IsSpareCopy) || UnrecognizedBytes > 0 || !HeaderIntact
+                    || FooterProblem is not null
                 ? "Everything was recovered: the archive is damaged, but no data was lost"
                 : "Everything was recovered";
             return skipped is null ? done + "." : $"{done}; {skipped}.";

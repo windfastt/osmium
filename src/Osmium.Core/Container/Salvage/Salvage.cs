@@ -137,6 +137,11 @@ internal sealed class SalvageRun : IDisposable
         else blocks = DumpBlocks(frames);
         string? refused = _refused;
 
+        // The footer is part of the archive: missing, or not pointing at the file list before it, it is damage, even
+        // when every file comes back. Without the file list, the note on the blocks says so instead.
+        string? footerProblem = FooterProblem(probe);
+        if (footerProblem is not null && index is not null) _notes.Add(footerProblem);
+
         var (unrecognized, ranges) = Unrecognized(frames, probe, indexFrame);
         var result = new SalvageResult
         {
@@ -165,6 +170,7 @@ internal sealed class SalvageRun : IDisposable
             Notes = _notes,
             Warnings = [.. _warnings],
             Refused = refused,
+            FooterProblem = footerProblem,
         };
         if (index is null && refused is null) WriteReport(result);
         return result;
@@ -181,6 +187,24 @@ internal sealed class SalvageRun : IDisposable
         if (ratio <= _o.MaxExpansion) return false;
         _refused = $"{what} would be {ratio:F0}× the size of the archive (highly compressible data, or a decompression bomb)";
         return true;
+    }
+
+    /// <summary>
+    /// Null when the footer at the end of the file checks out and points at an index frame of its length right before
+    /// it (at its offset, when the header says where the archive starts) naming this archive; otherwise why not.
+    /// </summary>
+    private string? FooterProblem(HeaderProbe probe)
+    {
+        if (probe.EndFooter is not { } ft) return "The end of the archive is missing: its footer was not found.";
+        long at = _src.Length - Osa.FooterSize - ft.IndexLength;
+        bool placed = ft.IndexLength >= Osa.FrameHeaderSize && at >= 0
+            && _scanner.ReadFrameHeader(at) is { } fh && fh.Number == Osa.IndexFrameNumber && (fh.Flags & Osa.FrameFlagIndex) != 0
+            && fh.BodyLength == ft.IndexLength - Osa.FrameHeaderSize
+            && (probe.Header is null || probe.Offset + ft.IndexOffset == at);
+        if (!placed) return "The footer at the end of the archive does not point at its file list: the end of the archive is damaged.";
+        if (probe.Header is { } h && BinaryPrimitives.ReadUInt64LittleEndian(h.ArchiveId) != ft.IdPrefix)
+            return "The footer at the end of the file names another archive: the end of the archive is damaged.";
+        return null;
     }
 
     /// <summary>Refuses (writing nothing) when the destination lacks the space for <paramref name="bytes"/>.</summary>
@@ -1250,16 +1274,19 @@ internal sealed class SalvageRun : IDisposable
     /// copy of the index frame and the index frame, so it is looked for on both sides of every intact index frame.
     /// </summary>
     private List<(long Start, long End)> HeaderCopies(List<SalvageFrame> frames) =>
-        [.. frames.Where(f => f.IsIndex && f.Intact).SelectMany(f => HeaderCopiesBeside(f.Offset, f.FrameLength))
+        [.. frames.Where(f => f.IsIndex && f.Intact).SelectMany(f => HeaderCopiesBeside(f.Offset, f.FrameLength, newerToo: true))
             .Select(c => (c.Start, c.Start + c.Trailer.CopyLength))];
 
     /// <summary>The intact header copies on either side of the index frame at <paramref name="offset"/>: where each
     /// starts, and its trailer.</summary>
-    private List<(long Start, SpareTrailer Trailer)> HeaderCopiesBeside(long offset, long frameLength)
+    /// <param name="newerToo">Also a copy whose trailer a newer writer made (a flag or reserved bit set): it is never used
+    /// for its header, but it is part of the archive, not unrecognized data. Its padding is not checked.</param>
+    private List<(long Start, SpareTrailer Trailer)> HeaderCopiesBeside(long offset, long frameLength, bool newerToo = false)
     {
         var found = new List<(long Start, SpareTrailer Trailer)>();
         // Before it: the trailer ends where the index frame starts.
-        if (offset >= SpareCopies.TrailerSize && SpareTrailer.Read(_src.Read(offset - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { Newer: false } t
+        if (offset >= SpareCopies.TrailerSize && SpareTrailer.Read(_src.Read(offset - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { } t
+            && (!t.Newer || newerToo && t.HeaderLength is >= 40 and <= SpareCopies.MaxHeaderLength && t.PaddingLength is >= 0 and < SpareCopies.MaxPadding)
             && IsHeaderCopy(offset - t.CopyLength, t))
             found.Add((offset - t.CopyLength, t));
         // After it: a header, then zero padding (a writer may pad more than the least), then the trailer, which starts at
@@ -1292,6 +1319,7 @@ internal sealed class SalvageRun : IDisposable
         catch (Exception e) when (e is IOException or InvalidDataException) { return false; }
         if (_probe?.IdPrefix is { } id && BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(16)) != id) return false;
         if (_probe?.Header is { } header && !raw.AsSpan().SequenceEqual(header.Raw)) return false;
+        if (t.Newer) return true; // a newer writer may use the padding
         var padding = _src.Read(start + t.HeaderLength, (int)t.PaddingLength);
         return !padding.AsSpan().ContainsAnyExcept((byte)0);
     }
