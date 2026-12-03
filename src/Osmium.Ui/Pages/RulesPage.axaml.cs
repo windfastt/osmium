@@ -258,7 +258,7 @@ public partial class RulesPage : UserControl, IUnsavedChanges, IPage
             rules = RuleSet.Parse(json, RuleSet.LayerGlobal);
             return true;
         }
-        catch (JsonException e) { error = e.Message; return false; }
+        catch (Exception e) when (e is JsonException or FormatException) { error = e.Message; return false; }
     }
 
     // ------------------------------------------------------------------ the list

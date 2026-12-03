@@ -39,6 +39,9 @@ public class SettingsPageTests
             PageShots.ShootClean(w, "settings-general" + suffix);
             await page.ShowCategory("Experimental");
             PageShots.ShootClean(w, "settings-experimental" + suffix);
+            await page.ShowCategory("Compression");
+            Assert.Contains(page.Renderer.Rows, r => r.D.Key == "Compression.BuiltInEncodersOnly" && r.Editor is CheckBox);
+            PageShots.ShootClean(w, "settings-compression" + suffix);
             await page.ShowCategory("Watch folders");
             PageShots.ShootClean(w, "settings-watch" + suffix);
             await page.ShowCategory("Security");
