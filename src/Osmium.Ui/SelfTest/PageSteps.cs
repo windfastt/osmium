@@ -5,6 +5,7 @@ using Osmium.Desktop.Settings;
 using Osmium.Desktop.Text;
 using Osmium.Ui.Controls;
 using Osmium.Ui.Dialogs;
+using Osmium.Ui.Host;
 using Osmium.Ui.Pages;
 using Osmium.Ui.Pages.Parts;
 using Osmium.Ui.Shell;
@@ -16,8 +17,8 @@ internal static partial class SelfTest
     /// <summary>The steps and screenshots of the Jobs, Lab, Rules, Cluster, Settings and Log pages and the Tune dialog.</summary>
     static partial void PageSteps(SelfTestContext ctx)
     {
-        foreach (var id in new[] { "page-jobs", "page-log" })
-            ctx.Skip(id, "page not built yet");
+        JobsSteps(ctx);
+        ctx.Skip("page-log", "page not built yet");
 
         string tone = ctx.SampleFiles.FirstOrDefault(f => Path.GetFileName(f) == SampleFiles.Tone) ?? "";
         if (tone.Length == 0)
@@ -192,5 +193,34 @@ internal static partial class SelfTest
                 ctx.Shoot(d, "dialog-tune-small", "Tune dialog as on a 1366 × 768 screen: OK and Cancel stay visible");
                 d.Close();
             });
+    }
+
+    /// <summary>The Jobs page: the compression job of the Compress steps with its result and log, and the page with no
+    /// jobs. Leaves the main window on the Compress page.</summary>
+    private static void JobsSteps(SelfTestContext ctx)
+    {
+        if (ctx.JobId is not { } id) ctx.Skip("page-jobs", "the compression job did not complete");
+        else
+            ctx.Step("Jobs page", () =>
+            {
+                ctx.Main.Navigate(PageNames.Jobs);
+                var page = ctx.Main.Page<JobsPage>(PageNames.Jobs);
+                ctx.Await(page.SelectJob(id));
+                ctx.Pump();
+                var job = ctx.App.Jobs.Snapshots.First(j => j.Id == id);
+                ctx.Shoot(ctx.Main, "page-jobs",
+                    $"Jobs page: the sample files ({Desktop.Tray.TrayText.Bytes(job.BytesIn)}) compressed with profile max to {Desktop.Tray.TrayText.Bytes(job.BytesOut)}, with the job's planner log");
+                Audit(ctx, ctx.Main, "Jobs page");
+            });
+        ctx.Step("Jobs page: empty", () =>
+        {
+            var empty = new JobsPage(ctx.Host, HostLink.Offline().Jobs);
+            var w = new Window { Width = MainClient.Width, Height = MainClient.Height, Content = empty };
+            w.Show();
+            ctx.Pump();
+            ctx.Shoot(w, "page-jobs-empty", "Jobs page with no jobs yet");
+            w.Close();
+        });
+        ctx.RestoreMain();
     }
 }

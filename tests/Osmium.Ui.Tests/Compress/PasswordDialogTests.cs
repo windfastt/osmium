@@ -170,6 +170,20 @@ public class PasswordDialogTests
         Assert.False(d.IsVisible);
     });
 
+    [Theory]
+    [InlineData(true, false, 2.0)]
+    [InlineData(false, true, 2.0)]
+    [InlineData(true, false, 1.25)]
+    public Task TheDialogIsCleanAtOtherScalings(bool confirm, bool retry, double scale) => Headless.Run(() =>
+    {
+        Assert.True(LayoutAudit.IsStrict(typeof(PasswordDialog)));
+        var d = Show(new PasswordDialog("Password for a rather long archive name of holiday photos 2026.osa", confirm, retry), "light", scale);
+        d.PasswordBox.Text = Phrase;
+        Dispatcher.UIThread.RunJobs();
+        AssertClean(d);
+        d.Close();
+    });
+
     [Fact]
     public Task AltGrCDoesNotCancel() => Headless.Run(() =>
     {

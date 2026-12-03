@@ -170,6 +170,26 @@ public sealed class CompressPageTests : IDisposable
         w.Close();
     });
 
+    /// <summary>Strict layout at both window sizes and both scalings, with files, ZIP and an analysis.</summary>
+    [Theory]
+    [InlineData(1040, 760, 1.0)]
+    [InlineData(1040, 760, 2.0)]
+    [InlineData(900, 600, 1.0)]
+    [InlineData(900, 600, 2.0)]
+    public Task TheLayoutIsCleanAtEverySizeAndScaling(double width, double height, double scale) => Headless.Run(async () =>
+    {
+        Assert.True(LayoutAudit.IsStrict(typeof(CompressPage)));
+        var w = Open(HostLink.Offline(), "light", width, height, scale);
+        w.CompressPage.AddPaths(_files);
+        await w.CompressPage.AnalyzeAsync();
+        Dispatcher.UIThread.RunJobs();
+        AssertClean(w);
+        w.CompressPage.SelectFormat(zip: true);
+        Dispatcher.UIThread.RunJobs();
+        AssertClean(w);
+        w.Close();
+    });
+
     [Fact]
     public Task CompressingToZipMakesAFileExplorerOpensWithEveryFileIntact() => Headless.Run(async () =>
     {
