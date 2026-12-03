@@ -587,7 +587,18 @@ internal sealed class FrameScanner
     /// most 8 and at most <see cref="ConfirmBudget"/> bytes of bodies. True when one authenticates, false when some
     /// were tried and none did, null when there was nothing to try.
     /// </summary>
-    public bool? Authenticates(ArchiveKey key, byte[] archiveId)
+    public bool? Authenticates(ArchiveKey key, byte[] archiveId) => Authenticated(key, archiveId, 1) switch
+    {
+        null => null,
+        0 => false,
+        _ => true,
+    };
+
+    /// <summary>
+    /// How many block frames authenticate under a candidate key, counting up to <paramref name="enough"/>, tried as
+    /// <see cref="Authenticates"/> tries them; null when there was nothing to try.
+    /// </summary>
+    public int? Authenticated(ArchiveKey key, byte[] archiveId, int enough)
     {
         var usable = new List<FrameHeader>();
         long pos = 0;
@@ -598,11 +609,11 @@ internal sealed class FrameScanner
                 && fh.BodyLength >= 16 && fh.BodyLength <= Osa.MaxBlockBodyBytes && fh.BodyLength <= _src.Length - fh.Offset - Osa.FrameHeaderSize)
                 usable.Add(fh);
         }
-        int tried = 0;
+        int tried = 0, opened = 0;
         long spent = 0;
         foreach (var fh in usable.OrderBy(h => h.BodyLength).ThenBy(h => h.Offset))
         {
-            if (tried == 8 || spent + fh.BodyLength > ConfirmBudget) break;
+            if (opened == enough || tried == 8 || spent + fh.BodyLength > ConfirmBudget) break;
             _ct.ThrowIfCancellationRequested();
             tried++;
             spent += fh.BodyLength;
@@ -611,11 +622,11 @@ internal sealed class FrameScanner
             try
             {
                 key.Open(archiveId, fh.Number, body);
-                return true;
+                opened++;
             }
             catch (CorruptDataException) { }
         }
-        return tried == 0 ? null : false;
+        return tried == 0 ? null : opened;
     }
 
     /// <summary>

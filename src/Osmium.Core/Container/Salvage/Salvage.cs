@@ -417,7 +417,7 @@ internal sealed class SalvageRun : IDisposable
 
         string password0 = Ask(password);
         PasswordKdf.CheckPasswordText(password0, creating: false);
-        bool anyVerifierMatched = false;
+        bool anyVerifierMatched = false, tooFew = false;
         foreach (var c in admitted)
         {
             var key = ArchiveKey.Derive(password0, c.Info, run);
@@ -433,9 +433,13 @@ internal sealed class SalvageRun : IDisposable
             }
             foreach (var id in ids)
             {
-                bool? authenticates = _scanner.Authenticates(key, id);
-                if (authenticates != true && !(authenticates is null && verifierMatches)) continue;
+                // A password the check value refuses is used only when more than one frame authenticates under it.
+                int? authenticated = _scanner.Authenticated(key, id, verifierMatches ? 1 : 2);
+                if (!verifierMatches && authenticated == 1) tooFew = true;
+                if (verifierMatches ? authenticated == 0 : authenticated is not >= 2) continue;
                 _notes.Add("The archive header is damaged, but the key-derivation data and archive id read from it authenticate the frames.");
+                if (!verifierMatches)
+                    _notes.Add($"The password did not match the check value in the damaged header; it was used because {authenticated} frames authenticate under it.");
                 // The index binds the exact header bytes: try the header as found and as a writer would have made it.
                 var rebuilt = new List<byte[]>();
                 if (probe.Repaired is { } repaired) rebuilt.Add(repaired.Raw);
@@ -449,6 +453,9 @@ internal sealed class SalvageRun : IDisposable
         }
         problem = anyVerifierMatched
             ? "the archive header is damaged: the password matches it, but the archive id needed to authenticate the frames does not"
+            : tooFew
+            ? "the archive header is damaged, and the password did not match its check value; a single frame authenticates "
+              + "under it, and a password the header does not confirm needs more than one"
             : "the archive header is damaged, and the password could not be confirmed against it (a wrong password, or damaged key-derivation data)";
         return null;
 

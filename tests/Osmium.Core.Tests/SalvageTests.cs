@@ -454,6 +454,34 @@ public class SalvageTests
     }
 
     [Fact]
+    public async Task APasswordTheDamagedCheckValueRefusesIsUsedWhenSeveralFramesAuthenticate()
+    {
+        using var t = new TempDir();
+        var path = await Build(t, Password);
+        var l = Read(path, Password);
+        var res = Salvage(t, Damage(t, path, b => Flip(b, 80, 1)), Password); // inside the verifier
+        // The blocks come back; the file list, which is authenticated together with the exact header, cannot.
+        Assert.Null(res.KeyProblem);
+        Assert.Equal(l.Blocks.Count, res.BlocksVerified);
+        Assert.Contains(res.Notes, n => n.Contains("did not match the check value"));
+    }
+
+    [Fact]
+    public async Task APasswordTheDamagedCheckValueRefusesIsNotUsedOnOneFrame()
+    {
+        using var t = new TempDir();
+        Directory.CreateDirectory(t.Sub("one"));
+        File.WriteAllText(Path.Combine(t.Sub("one"), "a.txt"), "a single block");
+        var path = await Compress(t.Sub("one"), t.Sub("one.osa"), Password);
+        using (var r = OsaReader.Open(path, () => Password)) Assert.Single(r.Blocks);
+        var res = Salvage(t, Damage(t, path, b => Flip(b, 80, 1)), Password);
+        Assert.Equal(2, res.ExitCode);
+        Assert.Equal(0, res.BlocksVerified);
+        Assert.Contains("did not match its check value", res.KeyProblem);
+        Assert.Empty(res.Written);
+    }
+
+    [Fact]
     public async Task DataPrependedToAnEncryptedArchiveIsSkipped()
     {
         using var t = new TempDir();

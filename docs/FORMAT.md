@@ -383,7 +383,8 @@ index's offsets:
    the password is wrong. Otherwise it reads them from the damaged header. Block frames are authenticated with
    `archiveId ‖ frameNumber` alone, so when the header is damaged elsewhere its key fields, read from their fixed
    places (the record at offset 36; for kdf 2 the three varints after the kdf byte, then salt, cipher id and
-   verifier), still yield the blocks once they authenticate a frame. When the kdf byte itself is damaged, kdf 2 is
+   verifier), still yield the blocks once they authenticate a frame; when the verifier they hold refuses the
+   password, once more than one frame authenticates, and the report says so. When the kdf byte itself is damaged, kdf 2 is
    tried first, then kdf 1; a reading that would be refused (too weak, too much memory or work) counts as one that
    does not authenticate. The limits of §5 apply before every derivation, and every check of the settings comes
    before the password is asked for. The index frame also binds the exact header bytes: salvage rebuilds the header
