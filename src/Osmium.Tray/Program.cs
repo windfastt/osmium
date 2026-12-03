@@ -35,6 +35,10 @@ internal static class Program
     public const string Sentinel = "Osmium.App.Running";
 
     [STAThread]
+    /// <summary>The log line for a settings load that used the defaults: the store's own words, which say whether the
+    /// file was damaged or only unreadable (and left as it is) and whether a copy was kept; null when it loaded.</summary>
+    internal static string? SettingsProblem(SettingsStore store) => store.LastError is { } error ? "settings: " + error : null;
+
     private static int Main(string[] args)
     {
         // First of all: restrict where native libraries load from (no other code has run yet).
@@ -133,7 +137,7 @@ internal static class Program
         }
         var store = new SettingsStore(AppPaths.SettingsFile);
         var settings = store.Load();
-        if (store.LastError is { } err) AppLog.Warn($"settings were unreadable and have been reset ({err}); a backup was kept.");
+        if (SettingsProblem(store) is { } problem) AppLog.Warn(problem);
 
         Step("COM");
         _ = Native.CoInitializeEx(0, 0x2); // apartment-threaded: the shell's calls (Explorer, the Recycle Bin)
