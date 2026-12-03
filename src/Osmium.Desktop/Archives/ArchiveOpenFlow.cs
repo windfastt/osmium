@@ -1,3 +1,4 @@
+using Osmium.Core.Text;
 using System.Globalization;
 using Osmium.Core.Archives;
 using Osmium.Core.Container;
@@ -212,11 +213,9 @@ public sealed class ArchiveOpenFlow
             yes, "Stop");
 
     /// <summary>Memory in the units the questions use: "4 GiB", "1.8 GiB", "512 MiB".</summary>
-    public static string GiB(long bytes) => bytes switch
-    {
-        < 1L << 30 => (bytes / 1048576.0).ToString("#,0.#", CultureInfo.InvariantCulture) + " MiB",
-        _ => (bytes / 1073741824.0).ToString("#,0.#", CultureInfo.InvariantCulture) + " GiB",
-    };
+    public static string GiB(long bytes) => Units.Size(bytes, MemoryStyle);
+
+    private static readonly SizeStyle MemoryStyle = new(null, null, [("KiB", null), ("MiB", "#,0.#"), ("GiB", "#,0.#")]);
 
     /// <summary>The cost as the questions quote it: "Argon2id, 8 GiB, 4 passes" or "PBKDF2, 1,000 iterations".</summary>
     public static string CostText(KdfParameters p) => p.Algorithm switch

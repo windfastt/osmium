@@ -332,13 +332,9 @@ public sealed class SalvageResult
         _ => "ignored",
     };
 
-    internal static string Size(long b) => b switch
-    {
-        < 1024 => $"{b:N0} bytes",
-        < 1 << 20 => $"{b / 1024.0:F1} KiB",
-        < 1 << 30 => $"{b / 1048576.0:F1} MiB",
-        _ => $"{b / 1073741824.0:F2} GiB",
-    };
+    internal static string Size(long b) => Text.Units.Size(b, SizeStyle);
+
+    private static readonly Text.SizeStyle SizeStyle = new("{0:N0} bytes", null, [("KiB", "F1"), ("MiB", "F1"), ("GiB", "F2")]);
 
     /// <summary>The report written next to the block files when the index was lost.</summary>
     internal string ReportText()

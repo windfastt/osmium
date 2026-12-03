@@ -1,3 +1,4 @@
+using Osmium.Core.Text;
 using System.Diagnostics;
 using System.Globalization;
 using Osmium.Cli;
@@ -1098,14 +1099,8 @@ namespace Osmium.Cli
 
     internal static class Fmt
     {
-        public static string Bytes(long b) => b switch
-        {
-            < 1024 => $"{b} B",
-            < 1 << 20 => $"{b / 1024.0:F1} KiB",
-            < 1 << 30 => $"{b / 1048576.0:F1} MiB",
-            _ => $"{b / 1073741824.0:F2} GiB",
-        };
+        public static string Bytes(long b) => Units.Size(b, SizeStyle.Binary);
         public static string Pct(long a, long b) => b <= 0 ? "" : $"{100.0 * a / b:F0}%";
-        public static string Duration(double s) => s < 1 ? "<1 s" : s < 120 ? $"{s:F0} s" : s < 7200 ? $"{s / 60:F0} min" : $"{s / 3600:F1} h";
+        public static string Duration(double s) => Units.WordDuration(s);
     }
 }

@@ -155,11 +155,5 @@ internal static partial class FreeSpace
             throw new FreeSpaceException($"Extraction stopped: the drive has only {Bytes(p.Free)} free, and {Bytes(reserve)} must stay free.");
     }
 
-    internal static string Bytes(long b) => b switch
-    {
-        < 1024 => $"{b} B",
-        < 1 << 20 => string.Create(CultureInfo.InvariantCulture, $"{b / 1024.0:F1} KB"),
-        < 1 << 30 => string.Create(CultureInfo.InvariantCulture, $"{b / 1048576.0:F1} MB"),
-        _ => string.Create(CultureInfo.InvariantCulture, $"{b / 1073741824.0:F2} GB"),
-    };
+    internal static string Bytes(long b) => Text.Units.Size(b, Text.SizeStyle.Short);
 }

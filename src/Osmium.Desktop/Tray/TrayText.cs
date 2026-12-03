@@ -49,16 +49,12 @@ public static class TrayText
         return lines.Count == 0 ? null : string.Join("\n", lines) + "\n\nExit Osmium?";
     }
 
-    public static string Bytes(long b) => b switch
-    {
-        < 1024 => $"{b} B",
-        < 1 << 20 => $"{b / 1024.0:F1} KB",
-        < 1 << 30 => $"{b / 1048576.0:F1} MB",
-        _ => $"{b / 1073741824.0:F2} GB",
-    };
+    public static string Bytes(long b) => Units.Size(b, SizeStyle.Short);
 
-    public static string Duration(TimeSpan t) =>
-        t.TotalSeconds < 60 ? $"{t.TotalSeconds:F0}s" : t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes}m {t.Seconds:D2}s" : $"{(int)t.TotalHours}h {t.Minutes:D2}m";
+    public static string Duration(TimeSpan t) => Units.CompactDuration(t.TotalSeconds);
+
+    /// <summary>"59s", "1m 05s", "2h 03m"; "?" for a number that is not one.</summary>
+    public static string Duration(double seconds) => Units.CompactDuration(seconds);
 
     private static string Percent(double f) => (double.IsFinite(f) ? Math.Clamp(f, 0, 1) : 0).ToString("P0", CultureInfo.InvariantCulture);
 
