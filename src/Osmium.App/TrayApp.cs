@@ -109,7 +109,7 @@ internal sealed class TrayApp : ApplicationContext
     public void LoadRules()
     {
         try { GlobalRules = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet(); }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is IOException or System.Text.Json.JsonException or FormatException)
         {
             AppLog.Error("rules.json could not be read: " + e.Message);
             GlobalRules = new RuleSet();
