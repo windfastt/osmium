@@ -16,7 +16,7 @@ public sealed class CliProtectionTests : IDisposable
 {
     private const string Pw = "a passphrase of five long words";
     private static readonly KdfParameters Compatible = KdfParameters.Pbkdf2(100_000);
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-cli-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-cli-");
 
     public CliProtectionTests()
     {
@@ -27,7 +27,7 @@ public sealed class CliProtectionTests : IDisposable
     public void Dispose()
     {
         Cli.StandardInputOverride = null;
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);

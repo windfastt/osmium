@@ -344,8 +344,7 @@ internal sealed class ZipSource : ForeignSource
         {
             string comment = ZipDirectory.Oem(_comment, OemCodePageOverride ?? ZipDirectory.SystemOemCodePage());
             if (_comment.AsSpan().IndexOfAnyExceptInRange((byte)0, (byte)0x7F) >= 0 && TryUtf8(_comment) is { } utf8) comment = utf8;
-            if (comment.Length > 500) comment = comment[..500] + "…";
-            d.Add(new("Comment", DisplayText.Escape(comment)));
+            d.Add(new("Comment", comment));
         }
         return d;
     }
@@ -356,5 +355,10 @@ internal sealed class ZipSource : ForeignSource
         catch (DecoderFallbackException) { return null; }
     }
 
-    public override void Dispose() => _handle.Dispose();
+    /// <summary>Closes the archive and wipes the ZipCrypto password bytes it kept.</summary>
+    public override void Dispose()
+    {
+        if (_zipCryptoPassword is { } password) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password);
+        _handle.Dispose();
+    }
 }

@@ -185,7 +185,7 @@ public sealed class ArchiveOpenFlow
 
     private static OpenOutcome Error(string text) => new(null, null, new OpenBanner(BannerTone.Error, text), false);
 
-    private static string Escape(string s) => Core.Text.DisplayText.Escape(s);
+    private static string Escape(string s) => Core.Text.DisplayText.Message(s);
 
     /// <summary>
     /// The expansion question (S2.3): "photos.tar.gz expands to more than 1,000 times its size (1.2 GB so far). Archives

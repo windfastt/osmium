@@ -35,8 +35,8 @@ jobs:
     name: Headless tests and native build (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
       # nuget.org only, so the locked restore checks the hashes of nuget.org's packages.
@@ -68,13 +68,13 @@ jobs:
           done
           ./artifacts/native-linux/Osmium.Tray/Osmium.App --selftest-aot-parity artifacts/parity/tray-native.json
           cmp artifacts/parity/tray-jit.json artifacts/parity/tray-native.json
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: ui-headless-renders
           path: artifacts/ui-headless
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: aot-parity-reference
@@ -101,8 +101,8 @@ jobs:
     env:
       MODE: ${{ github.event.inputs.publish-mode || 'aot' }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
       - name: Restore (locked, from nuget.org only)
@@ -292,7 +292,7 @@ jobs:
             } else { Write-Host "ok    $($r.Name): the native document equals the JIT document ($($a.Hash))" }
           }
           if ($failed.Count -gt 0) { throw ($failed -join '; ') }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: ui-windows-${{ matrix.rid }}

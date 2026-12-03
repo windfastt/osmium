@@ -20,7 +20,7 @@ public sealed class ProtectionJobTests : IDisposable
 {
     private const string Password = "a passphrase of five long words";
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-protection-jobs-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-protection-jobs-");
     private readonly string _input;
 
     public ProtectionJobTests()
@@ -32,8 +32,7 @@ public sealed class ProtectionJobTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private static OsmiumSettings Settings(PasswordProtection protection = PasswordProtection.Standard)

@@ -102,6 +102,7 @@ internal sealed class GuardedExtractor : IEntrySink
     internal static Func<string, string>? PartNameOverride { get => PartNameSeam.Value; set => PartNameSeam.Value = value; }
 
     private static string Esc(string s) => DisplayText.Escape(s);
+    private static string Msg(string s) => DisplayText.Message(s);
     private string Full(string relative) => PathSafety.Resolve(_root, relative);
     private string Relative(string full) => Path.GetRelativePath(_root, full).Replace('\\', '/');
 
@@ -149,7 +150,7 @@ internal sealed class GuardedExtractor : IEntrySink
     private void Refuse(ref int counter, ForeignEntry e, string why)
     {
         counter++;
-        _errors.Add($"{Esc(e.Path)}: not extracted: {Esc(why)}");
+        _errors.Add($"{Esc(e.Path)}: not extracted: {Msg(why)}");
     }
 
     public void Accept(ForeignEntry e, string relativePath, Func<EntryContent>? open)
@@ -208,7 +209,7 @@ internal sealed class GuardedExtractor : IEntrySink
                     return;
                 case TargetNames.Outcome.Failed:
                     _failed++;
-                    _errors.Add($"{Esc(e.Path)}: {Esc(plan.Reason ?? "it could not be written")}");
+                    _errors.Add($"{Esc(e.Path)}: {Msg(plan.Reason ?? "it could not be written")}");
                     return;
             }
             string target = plan.Path!;
@@ -239,14 +240,14 @@ internal sealed class GuardedExtractor : IEntrySink
                 catch (NotSupportedException ex)
                 {
                     _unsupported++;
-                    _errors.Add(ex.Message.StartsWith(Esc(e.Path), StringComparison.Ordinal) ? ex.Message : $"{Esc(e.Path)}: {Esc(ex.Message)}");
+                    _errors.Add(ex.Message.StartsWith(Esc(e.Path), StringComparison.Ordinal) ? ex.Message : $"{Esc(e.Path)}: {Msg(ex.Message)}");
                     return;
                 }
                 catch (Exception ex) when (ForeignErrors.IsDecoderFailure(ex))
                 {
                     // Damaged before the first byte (a wrong verifier, a damaged header of the data): the same as later.
                     _failed++;
-                    _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Esc(ForeignErrors.Reason(ex))})");
+                    _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Msg(ForeignErrors.Reason(ex))})");
                     throw new EntryDataException(ex);
                 }
                 Write(e, target, replace, renamed, content);
@@ -260,7 +261,7 @@ internal sealed class GuardedExtractor : IEntrySink
             // A folder that could not be made, a file that could not be opened… (data errors are handled in Write).
             if (e.HasData) _failed++;
             else if (e.Type == EntryType.Directory) _foldersFailed++;
-            _errors.Add($"{Esc(e.Path)}: {Esc(ex.Message)}");
+            _errors.Add($"{Esc(e.Path)}: {Msg(ex.Message)}");
         }
     }
 
@@ -312,7 +313,7 @@ internal sealed class GuardedExtractor : IEntrySink
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _failed++;
-                    _errors.Add($"{Esc(e.Path)}: the existing file was not replaced ({Esc(ex.Message)})");
+                    _errors.Add($"{Esc(e.Path)}: the existing file was not replaced ({Msg(ex.Message)})");
                     return;
                 }
             }
@@ -342,7 +343,7 @@ internal sealed class GuardedExtractor : IEntrySink
         catch (EntryDataException ex)
         {
             _failed++;
-            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Esc(ForeignErrors.Reason(ex.InnerException!))})");
+            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Msg(ForeignErrors.Reason(ex.InnerException!))})");
             keep = _request.KeepBroken;
             // A broken file that is kept holds bytes the archive chose, as a finished one does: it gets the mark too.
             if (keep && _zone is not null && _writeZone(part, _zone) is { } why) _warnings.Add(Extractor.ZoneWarning(Esc(e.Path), why));
@@ -351,7 +352,7 @@ internal sealed class GuardedExtractor : IEntrySink
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not (ExpansionLimitException or FreeSpaceException or EntryLimitException))
         {
             _failed++;
-            _errors.Add($"{Esc(e.Path)}: {Esc(ex.Message)}");
+            _errors.Add($"{Esc(e.Path)}: {Msg(ex.Message)}");
         }
         finally
         {

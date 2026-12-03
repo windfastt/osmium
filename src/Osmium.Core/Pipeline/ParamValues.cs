@@ -70,10 +70,15 @@ public sealed class ParamValues : IEquatable<ParamValues>
         var r = new BlobReader(blob);
         int n = r.Int(256);
         var d = new SortedDictionary<string, long>(StringComparer.Ordinal);
+        string? previous = null;
         for (int i = 0; i < n; i++)
         {
             string name = r.Str(64);
+            // The writer stores names once each, in ordinal order: any other order or a repeat is not its output.
+            if (previous is not null && string.CompareOrdinal(previous, name) >= 0)
+                throw new InvalidDataException($"Parameter '{name}' is out of order or repeated.");
             d[name] = r.I();
+            previous = name;
         }
         if (!r.End) throw new InvalidDataException("Trailing bytes in parameter blob.");
         return new ParamValues(d);

@@ -15,7 +15,7 @@ namespace Osmium.Desktop.Tests;
 public sealed class EncoderChoiceTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osm-encoders-" + Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestFolder.Create("osm-encoders-");
     private readonly List<(EncoderMode Mode, string Reason)> _configured = [];
 
     public EncoderChoiceTests() => Directory.CreateDirectory(_dir);
@@ -23,7 +23,7 @@ public sealed class EncoderChoiceTests : IDisposable
     public void Dispose()
     {
         NativeEncoders.NativeEncodeRunning = null;
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string Marker => Path.Combine(_dir, "local", "encoding.state");

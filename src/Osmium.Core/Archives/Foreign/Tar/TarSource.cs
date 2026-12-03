@@ -157,7 +157,7 @@ internal sealed class TarSource : ForeignSource
             }, onEnd: ex =>
             {
                 damaged = true;
-                op.Sink.Damaged($"{DisplayText.Escape(Name)}: damaged data ({DisplayText.Escape(ForeignErrors.Reason(ex))}); the files read before this point were not checked");
+                op.Sink.Damaged($"{DisplayText.Escape(Name)}: damaged data ({DisplayText.Message(ForeignErrors.Reason(ex))}); the files read before this point were not checked");
             });
         }
         catch (Exception ex) when (ex is EntryDataException || ForeignErrors.IsDecoderFailure(ex))
@@ -171,7 +171,7 @@ internal sealed class TarSource : ForeignSource
                     if (op.Selected(e) is not null) op.Sink.Fail(e, "not read: the archive is damaged before it");
             }
             if (ex is not EntryDataException)
-                op.Sink.Damaged($"{DisplayText.Escape(Name)}: damaged data ({DisplayText.Escape(ForeignErrors.Reason(reason))}); the rest of the archive could not be read");
+                op.Sink.Damaged($"{DisplayText.Escape(Name)}: damaged data ({DisplayText.Message(ForeignErrors.Reason(reason))}); the rest of the archive could not be read");
         }
         if (listed is not null && !damaged) SetEntries(listed, complete: true);
         if (op.Sink is EntryTester && unverified > 0 && !damaged)

@@ -303,6 +303,6 @@ internal sealed class TrayRig : IDisposable
     public void Dispose()
     {
         Host.Dispose();
-        try { Directory.Delete(Folder, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(Folder);
     }
 }

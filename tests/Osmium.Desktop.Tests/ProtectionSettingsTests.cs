@@ -10,8 +10,7 @@ public class ProtectionSettingsTests
 
     private static OsmiumSettings Load(string json)
     {
-        string dir = Path.Combine(Path.GetTempPath(), "osmium-test-" + Guid.NewGuid().ToString("N")[..8]);
-        Directory.CreateDirectory(dir);
+        string dir = TestFolder.Create("osmium-test-");
         try
         {
             string path = Path.Combine(dir, "settings.json");
@@ -21,10 +20,7 @@ public class ProtectionSettingsTests
             Assert.Null(store.LastError);
             return s;
         }
-        finally
-        {
-            Directory.Delete(dir, recursive: true);
-        }
+        finally { TestFolder.Delete(dir); }
     }
 
     [Theory]

@@ -83,8 +83,9 @@ files that others can choose into the same encrypted archive as secrets. The fil
 archives made with Argon2id protection.
 
 **Memory.** While Osmium checks a password, the key and the memory the key derivation works in can be written
-to the Windows pagefile or hibernation file. Osmium wipes them as soon as it is done, but it cannot wipe
-password text held by the .NET runtime (strings cannot be wiped) or what the system has already written out.
+to the Windows pagefile or hibernation file. Osmium wipes them as soon as it is done (for ZIP and 7z archives, the
+ZipCrypto password and the 7z keys it keeps once the archive is closed), but it cannot wipe password text held by
+the .NET runtime (strings cannot be wiped) or what the system has already written out.
 If that matters, turn off the hibernation file and clear the pagefile at shutdown.
 
 **Genuine builds.** Osmium refuses encrypted archives that are not protected as it protects them (see
