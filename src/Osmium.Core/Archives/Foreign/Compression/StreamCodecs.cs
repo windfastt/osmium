@@ -58,8 +58,8 @@ internal static class StreamCodecs
                 StreamCompression.None => input,
                 StreamCompression.GZip => new GZipChecked(input),
                 StreamCompression.BZip2 => new BZip2Stream(input, SharpCompress.Compressors.CompressionMode.Decompress, decompressConcatenated: true),
-                StreamCompression.Xz => new XzDecoder(input, limits, name),
-                StreamCompression.Zstd => ZstdFrames.Open(input, ZstdFrames.Walk(input, limits, name, ct), limits),
+                StreamCompression.Xz => Scan(input, () => new XzDecoder(input, limits, name)),
+                StreamCompression.Zstd => ZstdFrames.Open(input, Scan(input, () => ZstdFrames.Walk(input, limits, name, ct)), limits),
                 _ => throw new ArgumentOutOfRangeException(nameof(c)),
             };
         }
@@ -69,6 +69,9 @@ internal static class StreamCodecs
             throw;
         }
     }
+
+    /// <summary>The layout scan before decoding is not progress: only the decoding pass counts as archive bytes read.</summary>
+    private static T Scan<T>(Stream input, Func<T> scan) => input is FileSlice slice ? slice.Uncounted(scan) : scan();
 
     /// <summary>The first <paramref name="count"/> decoded bytes (format detection). Memory pre-checks apply; the
     /// declared dictionary or window is never allocated before them.</summary>

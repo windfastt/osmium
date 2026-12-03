@@ -152,6 +152,33 @@ public class OrdinaryArchiveTests
             Assert.Equal(when, s.Items[0].ModifiedUtc);
     }
 
+    [Theory]
+    [InlineData("xz")]
+    [InlineData("zst")]
+    public void TheLayoutScanIsNotCountedAsArchiveBytesRead(string kind)
+    {
+        using var t = new TempDir();
+        string path = kind == "xz" ? ForeignData.Fixture("xz", "crc64.xz") : ForeignData.Write(t, "a.zst", ForeignData.Zstd(Noise(300_000)));
+        using var handle = File.OpenHandle(path);
+        long length = RandomAccess.GetLength(handle);
+        var slice = new Osmium.Core.Archives.Foreign.FileSlice(handle, 0, length);
+        long counted = 0;
+        slice.OnRead = n => counted += n;
+        var c = kind == "xz" ? Osmium.Core.Archives.Foreign.Compression.StreamCompression.Xz : Osmium.Core.Archives.Foreign.Compression.StreamCompression.Zstd;
+        using (var decoded = Osmium.Core.Archives.Foreign.Compression.StreamCodecs.Open(c, slice, ImportLimits.Default, "x", Ct))
+            decoded.CopyTo(Stream.Null);
+        // At most the file once (the decoding may skip the headers and index the scan has read).
+        Assert.InRange(counted, length / 2, length);
+        Assert.Equal(counted, slice.BytesRead);
+    }
+
+    private static byte[] Noise(int n)
+    {
+        var b = new byte[n];
+        new Random(7).NextBytes(b);
+        return b;
+    }
+
     private static IArchiveSource OpenZip(TempDir t, ZipCraft z) => ArchiveSources.Open(ForeignData.Write(t, "z.zip", z.Build()), null, Ct);
 
     private static byte[] UnixTime(uint seconds) => [0x55, 0x54, 5, 0, 1, .. BitConverter.GetBytes(seconds)];
