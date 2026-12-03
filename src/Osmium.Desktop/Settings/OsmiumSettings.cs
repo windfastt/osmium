@@ -66,6 +66,11 @@ public sealed class CompressionSettings
         Order = 8, Dangerous = true, Keywords = "delete remove trash recycle bin originals sources",
         WarningText = "Osmium moves the files it compressed to the Recycle Bin after the archive is written and every block is verified. Files that were not compressed, and drives without a Recycle Bin, are never touched.")]
     public bool RecycleOriginals { get; set; }
+    [Setting("Use only the built-in encoders",
+        Description = "Compress LZMA and Zstandard with Osmium's own encoders instead of the faster native ones. Archives open the same either way. "
+            + "Osmium chooses when it first compresses after starting; a change after that applies from the next start.",
+        Order = 9, Keywords = "native encoders lzma zstandard zstd fallback")]
+    public bool BuiltInEncodersOnly { get; set; }
 }
 
 [SettingsCategory("Codecs", Order = 2, Glyph = "", Description = "Which algorithms the planner may use, and their resource limits.")]

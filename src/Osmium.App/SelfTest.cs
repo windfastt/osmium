@@ -253,6 +253,7 @@ internal static partial class SelfTest
 
             ctx.Step("About dialog", () =>
             {
+                app.Jobs.ChooseEncoders();
                 using var d = new AboutDialog(app.AppIcon);
                 ctx.Host(d, null);
                 ctx.Shoot(d, "dialog-about", "About dialog: version, engine fingerprint and licence");

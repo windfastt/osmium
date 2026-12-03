@@ -4,7 +4,7 @@ Generated from the `[Setting]` metadata in `src/Osmium.Desktop/Settings/OsmiumSe
 definitions — the Settings page and the Tune dialog render exactly these. Stored in `%APPDATA%\Osmium\settings.json`
 (portable mode: `.\data\settings.json`).
 
-**65 settings in 11 categories**, plus 46 codec/filter parameters usable in pipelines, rules and the Tune dialog.
+**66 settings in 11 categories**, plus 46 codec/filter parameters usable in pipelines, rules and the Tune dialog.
 
 ## General
 
@@ -36,6 +36,7 @@ Defaults for new archives.
 | **Exclude patterns**<br>One glob per line, e.g. *.tmp or node_modules/** | `Thumbs.db`, `desktop.ini`, `*.osmium-part-*`, `*.osa.partial-*` |  |  |
 | **Include hidden files**<br> | on |  |  |
 | **After a verified compression, move the originals to the Recycle Bin**<br>Needs Verify every block. Only files and folders the archive holds completely and unchanged move, and only on drives with a Recycle Bin; the job's log says why anything stays. When the Recycle Bin is full, Windows makes room by removing its oldest items, as it does for every delete. | off |  | **caution** |
+| **Use only the built-in encoders**<br>Compress LZMA and Zstandard with Osmium's own encoders instead of the faster native ones. Archives open the same either way. Osmium chooses when it first compresses after starting; a change after that applies from the next start. | off |  |  |
 
 ## Codecs
 

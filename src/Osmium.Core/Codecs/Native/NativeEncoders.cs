@@ -63,6 +63,35 @@ public static class NativeEncoders
             : $"built in ({d.Message})";
     }
 
+    private static readonly object ActivityGate = new();
+    private static int s_running;
+
+    /// <summary>
+    /// Called with true when a native encode starts while none was running, and with false when the last running one
+    /// ends; the app keeps a marker file while native code runs, so that the next start can tell a crash in it (which
+    /// ends the process before anything can be caught) and use the built-in encoders. Called under a lock, from the
+    /// encoding thread; an I/O error in the handler is ignored, anything else propagates.
+    /// </summary>
+    public static Action<bool>? NativeEncodeRunning { get; set; }
+
+    internal static void EncodeStarted()
+    {
+        lock (ActivityGate)
+            if (s_running++ == 0) Notify(true);
+    }
+
+    internal static void EncodeEnded()
+    {
+        lock (ActivityGate)
+            if (--s_running == 0) Notify(false);
+    }
+
+    private static void Notify(bool running)
+    {
+        try { NativeEncodeRunning?.Invoke(running); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+    }
+
     /// <summary>True when the native encoders run in this process (decides the generation if nothing did yet), for
     /// the memory estimates that differ between the two encoders.</summary>
     internal static bool EncodesNatively => Decide().Api != null;
