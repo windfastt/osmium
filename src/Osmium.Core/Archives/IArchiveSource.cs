@@ -59,6 +59,15 @@ public sealed record ArchiveOpenOptions
     /// password is asked for) or UnprotectedDataException, before anything is listed or written. It never opens an
     /// archive that only claims to be encrypted (ModifiedArchiveException). Other formats ignore it.</summary>
     public bool AllowWeakProtection { get; init; }
+    /// <summary>.osa: allow a key derivation that takes more work than the strongest preset, after the user agreed
+    /// (without it Open throws <see cref="Osmium.Core.Crypto.KdfCostException"/> before the password is asked for).
+    /// Other formats ignore it.</summary>
+    public bool AllowSlowKdf { get; init; }
+    /// <summary>.osa: keys derived before for this archive (a matching key needs no password and no derivation); a key
+    /// this open derives is added. The caller owns and disposes it. Other formats ignore it.</summary>
+    public Osmium.Core.Crypto.ArchiveKeyCache? KeyCache { get; init; }
+    /// <summary>.osa: progress of the key derivation, 0 to 1 ("Checking the password…"). Other formats ignore it.</summary>
+    public IProgress<double>? KdfProgress { get; init; }
 }
 
 /// <summary>What to extract and how. Every filter applies together: an entry is extracted when it is selected (by

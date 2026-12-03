@@ -71,7 +71,17 @@ public static class ArchiveSources
     /// files" ("CON.osa" → "_CON.osa files"), made safe in the same way. The result always passes
     /// <see cref="PathSafety.Validate"/>.
     /// </summary>
-    public static string StemOf(string path)
+    public static string StemOf(string path) => StemOfName(path);
+
+    /// <summary>
+    /// An entry's path as the archive sources clean it before they write: '\' becomes '/', and empty and "."
+    /// components go ("./docs//a.txt" → "docs/a.txt"). Nothing is refused here; selections and prefixes compare
+    /// cleaned paths on both sides.
+    /// </summary>
+    public static string CleanPath(string name) =>
+        string.Join('/', name.Replace('\\', '/').Split('/').Where(p => p.Length > 0 && p != "."));
+
+    private static string StemOfName(string path)
     {
         string name = System.IO.Path.GetFileName(path);
         string? stem = null;

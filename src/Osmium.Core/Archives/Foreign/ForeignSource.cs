@@ -137,7 +137,8 @@ internal abstract class ForeignSource : IArchiveSource
     {
         ct.ThrowIfCancellationRequested();
         var guard = new LimitGuard(limits, FileLength, ct);
-        string? prefix = stripPrefix?.TrimEnd('/');
+        // Compared as cleaned paths on both sides: TAR names often start with "./".
+        string? prefix = stripPrefix is null ? null : ArchiveSources.CleanPath(stripPrefix);
         if (string.IsNullOrEmpty(prefix)) prefix = null;
         string? Selected(ForeignEntry e)
         {
@@ -145,8 +146,9 @@ internal abstract class ForeignSource : IArchiveSource
                 : select is null || select(ItemsComplete && e.Index < _items.Count ? _items[e.Index] : e.ToItem());
             if (!chosen) return null;
             if (prefix is null) return e.Path;
-            return e.Path.Length > prefix.Length + 1 && e.Path[prefix.Length] == '/' && e.Path.StartsWith(prefix, StringComparison.Ordinal)
-                ? e.Path[(prefix.Length + 1)..] : null;
+            string path = ArchiveSources.CleanPath(e.Path);
+            return path.Length > prefix.Length + 1 && path[prefix.Length] == '/' && path.StartsWith(prefix, StringComparison.Ordinal)
+                ? path[(prefix.Length + 1)..] : null;
         }
 
         // What the listing tells before anything is decoded: the declared output, and which file needs the password.

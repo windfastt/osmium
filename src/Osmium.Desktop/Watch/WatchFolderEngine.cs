@@ -3,75 +3,308 @@ using Osmium.Desktop.Settings;
 
 namespace Osmium.Desktop.Watch;
 
-/// <summary>
-/// Decides when a file in a watched folder is "settled" (no changes for SettleSeconds and openable exclusively)
-/// and should be compressed. Pure logic with an injectable clock and file probe, so it is unit-testable.
-/// </summary>
-public sealed class WatchFolderEngine(Func<DateTime>? clock = null, Func<string, bool>? canOpenExclusively = null)
-{
-    private sealed record PendingFile(WatchFolderConfig Config, DateTime LastChange, long Size, DateTime Mtime);
+/// <summary>What a watch folder is doing, for the Watched folders list and the tray.</summary>
+public enum WatchFolderStateKind { Off, Watching, Paused, NotFound, Error }
 
-    private readonly Func<DateTime> _now = clock ?? (() => DateTime.UtcNow);
-    private readonly Func<string, bool> _probe = canOpenExclusively ?? DefaultProbe;
+/// <summary>A watch folder's state and the words shown for it.</summary>
+public sealed record WatchFolderStatus(WatchFolderStateKind Kind, string Text);
+
+/// <summary>
+/// Decides when a file in a watched folder is "settled" (no changes for SettleSeconds and openable without another
+/// program writing to it) and should be compressed. Pure logic with an injectable clock, file probe and busy test, so
+/// it is unit-testable. Osmium's own partial and staging files, and whatever a running job writes, are never taken.
+/// </summary>
+public sealed class WatchFolderEngine
+{
+    /// <summary>The state text of a folder that may not run because new archives must be encrypted.</summary>
+    public const string PausedForEncryption = "Paused: encryption is on, but this folder has no password";
+
+    /// <summary>The shortest settle time, whatever a hand-edited settings file says.</summary>
+    public const int MinSettleSeconds = 2;
+
+    /// <summary>After a failed probe of a file whose size and time had settled, how long until it is tried again.</summary>
+    public static readonly TimeSpan ProbeRetry = TimeSpan.FromSeconds(2);
+
+    /// <summary>At most this many compressed versions are remembered (the oldest are forgotten first).</summary>
+    public const int DoneCapacity = 50_000;
+
+    /// <summary>The folder archives go to when a watch folder's output folder is not one plain relative name.</summary>
+    public const string DefaultOutputSubfolder = "_osmium";
+
+    private sealed record PendingFile(WatchFolderConfig Config, string Path, DateTime LastChange, long Size, DateTime Mtime, bool Settled = false);
+
+    private readonly Func<DateTime> _now;
+    private readonly Func<string, bool> _probe;
     private readonly Dictionary<string, PendingFile> _pending = new(StringComparer.OrdinalIgnoreCase);
-    private readonly HashSet<string> _done = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, (long Size, DateTime Mtime)> _done = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<string> _doneOrder = new();
+    private readonly HashSet<string> _announced = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> _errors = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
 
+    /// <param name="clock">UTC now (a fake in tests).</param>
+    /// <param name="canOpenExclusively">Whether no other program writes to the file now.</param>
+    public WatchFolderEngine(Func<DateTime>? clock = null, Func<string, bool>? canOpenExclusively = null)
+    {
+        _now = clock ?? (() => DateTime.UtcNow);
+        _probe = canOpenExclusively ?? DefaultProbe;
+    }
+
+    /// <summary>The settings in effect: the configured folders (an event goes to the most specific one) and whether new
+    /// archives must be encrypted. Null: only the folder each call names, never paused.</summary>
+    public Func<OsmiumSettings>? Settings { get; init; }
+
+    /// <summary>True for paths a running job writes (and for a while after it ended): never taken.</summary>
+    public Func<string, bool>? IsBusy { get; init; }
+
+    /// <summary>Raised once per folder per session when it first pauses because encryption is on (the tray logs it and
+    /// shows one balloon); with the folder and the state text.</summary>
+    public event Action<string, string>? Paused;
+
     public int PendingCount { get { lock (_lock) return _pending.Count; } }
+
+    /// <summary>How many compressed versions are remembered.</summary>
+    public int DoneCount { get { lock (_lock) return _done.Count; } }
+
+    /// <summary>The state of <paramref name="folder"/>: off, watching, paused (encryption is on and the folder has no
+    /// password of its own), not found, or the watcher's last error.</summary>
+    public WatchFolderStatus StateOf(WatchFolderConfig folder)
+    {
+        var s = Settings?.Invoke();
+        if (s is not null && (!s.Watch.Enabled || !folder.Enabled)) return new(WatchFolderStateKind.Off, "Off");
+        if (!folder.Enabled) return new(WatchFolderStateKind.Off, "Off");
+        if (s is not null && PausedFor(s))
+        {
+            Announce(folder.Path);
+            return new(WatchFolderStateKind.Paused, PausedForEncryption);
+        }
+        if (!Directory.Exists(folder.Path)) return new(WatchFolderStateKind.NotFound, "Folder not found");
+        lock (_lock)
+            if (_errors.TryGetValue(Key(folder.Path), out var error)) return new(WatchFolderStateKind.Error, "Not watching: " + error);
+        return new(WatchFolderStateKind.Watching, "Watching");
+    }
+
+    /// <summary>Watch folders cannot ask for a password, and none has one of its own: while new archives must be
+    /// encrypted, every watch folder pauses rather than write a plain archive.</summary>
+    private static bool PausedFor(OsmiumSettings s) => s.Security.EncryptByDefault;
+
+    private void Announce(string folder)
+    {
+        bool first;
+        lock (_lock) first = _announced.Add(Key(folder));
+        if (first) Paused?.Invoke(folder, PausedForEncryption);
+    }
+
+    /// <summary>The watcher of <paramref name="folder"/> failed (null: it works again).</summary>
+    public void ReportError(string folder, string? message)
+    {
+        lock (_lock)
+        {
+            if (message is null) _errors.Remove(Key(folder));
+            else _errors[Key(folder)] = message;
+        }
+    }
+
+    private static string Key(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
+
+    /// <summary>A watch folder's output folder: one plain relative folder name, otherwise <see cref="DefaultOutputSubfolder"/>
+    /// (no root, separator, "..", ':', or reserved device name).</summary>
+    public static string OutputSubfolderOf(WatchFolderConfig c)
+    {
+        string name = c.OutputSubfolder?.Trim() ?? "";
+        bool plain = name.Length > 0 && name.Length <= 120 && name is not ("." or "..")
+            && name.IndexOfAny(['\\', '/', ':', '*', '?', '"', '<', '>', '|']) < 0 && !name.Any(char.IsControl)
+            && !name.EndsWith('.') && !IsDeviceName(name);
+        return plain ? name : DefaultOutputSubfolder;
+    }
+
+    private static bool IsDeviceName(string name)
+    {
+        string stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();
+        return stem is "CON" or "PRN" or "AUX" or "NUL" or "CONIN$" or "CONOUT$"
+            || (stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal))
+                && (char.IsAsciiDigit(stem[3]) || stem[3] is '¹' or '²' or '³'));
+    }
+
+    /// <summary>The settle time of <paramref name="c"/>, at least <see cref="MinSettleSeconds"/>.</summary>
+    public static int SettleSecondsOf(WatchFolderConfig c) => Math.Max(MinSettleSeconds, c.SettleSeconds);
+
+    /// <summary>Osmium's own transient names, ignored whatever the folder's Exclude says: part files of archives and
+    /// extracted files being written, and the Extract here staging folders with everything below them.</summary>
+    public static bool IsTransient(string relativePath)
+    {
+        var parts = relativePath.Replace('\\', '/').Split('/', StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length; i++)
+        {
+            string p = parts[i];
+            if (p.StartsWith(".osmium-extract-", StringComparison.OrdinalIgnoreCase) || p.StartsWith(".osmium-probe-", StringComparison.OrdinalIgnoreCase)) return true;
+            if (i == parts.Length - 1 && (p.Contains(".osmium-part-", StringComparison.OrdinalIgnoreCase) || p.Contains(".partial-", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
+        return false;
+    }
 
     public bool Accepts(WatchFolderConfig c, string path)
     {
         var name = Path.GetFileName(path);
         string rel = Path.GetRelativePath(c.Path, path).Replace('\\', '/');
-        if (rel.StartsWith("..")) return false;
+        if (rel == "." || rel == ".." || rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return false;
         if (!c.IncludeSubfolders && rel.Contains('/')) return false;
-        if (!string.IsNullOrEmpty(c.OutputSubfolder) && rel.StartsWith(c.OutputSubfolder + "/", StringComparison.OrdinalIgnoreCase)) return false;
-        bool Any(string patterns) => patterns.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Any(p => Glob.ToRegex(p).IsMatch(name));
-        return Any(c.Include) && !Any(c.Exclude);
+        string output = OutputSubfolderOf(c);
+        if (rel.StartsWith(output + "/", StringComparison.OrdinalIgnoreCase)) return false;
+        if (IsTransient(rel)) return false;
+        return Patterns(c.Include).Any(p => p.IsMatch(name)) && !Patterns(c.Exclude).Any(p => p.IsMatch(name));
     }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, System.Text.RegularExpressions.Regex[]> s_patterns = new(StringComparer.Ordinal);
+
+    /// <summary>A folder's ';'-separated patterns, made once (a busy folder sends thousands of events).</summary>
+    private static System.Text.RegularExpressions.Regex[] Patterns(string? patterns)
+    {
+        string key = patterns ?? "";
+        if (s_patterns.TryGetValue(key, out var made)) return made;
+        made = key.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(Glob.ToRegex).ToArray();
+        if (s_patterns.Count < 256) s_patterns[key] = made;
+        return made;
+    }
+
+    /// <summary>The configured folder an event about <paramref name="path"/> belongs to: the most specific one that
+    /// contains it (whole-path comparison). Null when it lies in none.</summary>
+    public static WatchFolderConfig? MostSpecific(IEnumerable<WatchFolderConfig> folders, string path)
+    {
+        WatchFolderConfig? best = null;
+        int bestLength = -1;
+        string full = Path.GetFullPath(path);
+        foreach (var f in folders)
+        {
+            if (string.IsNullOrWhiteSpace(f.Path)) continue;
+            string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(f.Path));
+            bool inside = full.Length > root.Length + 1 && full.StartsWith(root, StringComparison.OrdinalIgnoreCase)
+                && (full[root.Length] == Path.DirectorySeparatorChar || full[root.Length] == Path.AltDirectorySeparatorChar);
+            if (inside && root.Length > bestLength) { best = f; bestLength = root.Length; }
+        }
+        return best;
+    }
+
+    /// <summary>The folder <paramref name="c"/>'s watcher may take an event about <paramref name="path"/> (no nested
+    /// folder is more specific), and that folder runs now.</summary>
+    private bool Owns(WatchFolderConfig c, string path)
+    {
+        var s = Settings?.Invoke();
+        if (s is null) return c.Enabled;
+        return s.Watch.Enabled && !PausedFor(s) && StillConfigured(s, c, path);
+    }
+
+    private static bool SameFolder(WatchFolderConfig a, WatchFolderConfig b) => string.Equals(Key(a.Path), Key(b.Path), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Called for every file-system event (created/changed/renamed).</summary>
     public void Touch(WatchFolderConfig c, string path, long size, DateTime mtime)
     {
         if (!c.Enabled || !Accepts(c, path)) return;
+        if (Settings?.Invoke() is { } st && st.Watch.Enabled && PausedFor(st)) { Announce(c.Path); return; }
+        if (!Owns(c, path)) return;
+        if (IsBusy?.Invoke(path) == true) return;
         lock (_lock)
         {
-            if (_done.Contains(path + "|" + mtime.Ticks)) return;
-            _pending[path] = new PendingFile(c, _now(), size, mtime);
+            if (_done.TryGetValue(path, out var v) && v.Size == size && v.Mtime == mtime)
+            {
+                // That version was compressed already: an earlier event of this copy must not bring it back.
+                _pending.Remove(path);
+                return;
+            }
+            // Removed and added again, so the key keeps the latest casing of a renamed file.
+            _pending.Remove(path);
+            _pending[path] = new PendingFile(c, path, _now(), size, mtime);
         }
     }
 
-    /// <summary>Returns files that are ready to compress (each exactly once per version).</summary>
+    /// <summary>Every pending file waits a full settle time again (after the PC woke from sleep).</summary>
+    public void ResetSettle()
+    {
+        lock (_lock)
+        {
+            var now = _now();
+            foreach (var (k, p) in _pending.ToList()) _pending[k] = p with { LastChange = now, Settled = false };
+        }
+    }
+
+    /// <summary>Returns files that are ready to compress (each exactly once per version). <paramref name="stat"/>
+    /// returns null for a file that no longer exists or may no longer be taken (hidden, system, offline).</summary>
     public List<(WatchFolderConfig Config, string Path)> Tick(Func<string, (long Size, DateTime Mtime)?> stat)
     {
+        var s = Settings?.Invoke();
+        var due = new List<PendingFile>();
+        lock (_lock)
+        {
+            var now = _now();
+            foreach (var (key, p) in _pending.ToList())
+            {
+                if (s is not null && (!s.Watch.Enabled || PausedFor(s) || !StillConfigured(s, p.Config, p.Path)))
+                {
+                    _pending.Remove(key);
+                    continue;
+                }
+                // A clock that stepped back counts as a fresh change, so the file still waits a whole settle time.
+                if (now < p.LastChange) { _pending[key] = p with { LastChange = now }; continue; }
+                var wait = p.Settled ? ProbeRetry : TimeSpan.FromSeconds(SettleSecondsOf(p.Config));
+                if (now - p.LastChange < wait) continue;
+                due.Add(p);
+            }
+        }
+
+        // The file system is asked outside the lock: watcher events go on meanwhile.
+        var checkedFiles = new List<(PendingFile File, (long Size, DateTime Mtime)? Stat, bool Free, bool Busy)>();
+        foreach (var p in due)
+        {
+            var st = stat(p.Path);
+            bool busy = st is not null && IsBusy?.Invoke(p.Path) == true;
+            bool free = st is not null && !busy && st.Value.Size == p.Size && st.Value.Mtime == p.Mtime && st.Value.Size >= p.Config.MinSize && _probe(p.Path);
+            checkedFiles.Add((p, st, free, busy));
+        }
+
         var ready = new List<(WatchFolderConfig, string)>();
         lock (_lock)
         {
             var now = _now();
-            foreach (var (path, p) in _pending.ToList())
+            foreach (var (p, st, free, busy) in checkedFiles)
             {
-                if ((now - p.LastChange).TotalSeconds < p.Config.SettleSeconds) continue;
-                var st = stat(path);
-                if (st is null) { _pending.Remove(path); continue; }                        // deleted
-                if (st.Value.Size != p.Size || st.Value.Mtime != p.Mtime)                    // still changing
+                // Changed meanwhile by a newer event: that one decides.
+                if (!_pending.TryGetValue(p.Path, out var current) || !ReferenceEquals(current, p)) continue;
+                if (st is null || busy) { _pending.Remove(p.Path); continue; }                     // gone, not eligible, or Osmium's own
+                if (_done.TryGetValue(p.Path, out var v) && v == st.Value) { _pending.Remove(p.Path); continue; }
+                if (st.Value.Size != p.Size || st.Value.Mtime != p.Mtime)                          // still changing
                 {
-                    _pending[path] = p with { LastChange = now, Size = st.Value.Size, Mtime = st.Value.Mtime };
+                    _pending[p.Path] = p with { LastChange = now, Size = st.Value.Size, Mtime = st.Value.Mtime, Settled = false };
                     continue;
                 }
-                if (st.Value.Size < p.Config.MinSize) { _pending.Remove(path); continue; }
-                if (!_probe(path)) { _pending[path] = p with { LastChange = now }; continue; } // locked by a writer
-                _pending.Remove(path);
-                _done.Add(path + "|" + p.Mtime.Ticks);
-                ready.Add((p.Config, path));
+                if (st.Value.Size < p.Config.MinSize) { _pending.Remove(p.Path); continue; }
+                if (!free) { _pending[p.Path] = p with { LastChange = now, Settled = true }; continue; } // another program writes it
+                _pending.Remove(p.Path);
+                Remember(p.Path, (p.Size, p.Mtime));
+                ready.Add((p.Config, p.Path));
             }
         }
         return ready;
     }
 
+    private static bool StillConfigured(OsmiumSettings s, WatchFolderConfig c, string path)
+    {
+        var owner = MostSpecific(s.Watch.Folders, path);
+        return owner is not null && owner.Enabled && (ReferenceEquals(owner, c) || SameFolder(owner, c));
+    }
+
+    private void Remember(string path, (long, DateTime) version)
+    {
+        if (!_done.ContainsKey(path)) _doneOrder.Enqueue(path);
+        _done[path] = version;
+        while (_done.Count > DoneCapacity && _doneOrder.TryDequeue(out var oldest)) _done.Remove(oldest);
+    }
+
+    /// <summary>Whether a file may be taken: it opens for reading while others may only read it, so no other program
+    /// writes to it (a viewer that only reads does not hold it back).</summary>
     private static bool DefaultProbe(string path)
     {
-        try { using var _ = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None); return true; }
+        try { using var _ = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read); return true; }
         catch (IOException) { return false; }
         catch (UnauthorizedAccessException) { return false; }
     }

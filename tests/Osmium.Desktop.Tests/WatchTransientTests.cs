@@ -1,0 +1,264 @@
+using Osmium.Desktop.Settings;
+using Osmium.Desktop.Watch;
+
+namespace Osmium.Desktop.Tests;
+
+/// <summary>The watch-folder engine with a fake clock: Osmium's own files, busy paths, the encryption pause, versions,
+/// casing, clock steps, nested folders and the output folder's name.</summary>
+public class WatchTransientTests
+{
+    private static readonly string Root = Path.Combine(Path.GetTempPath(), "osm-watch-tests");
+    private DateTime _now = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    private readonly DateTime _mtime = new(2026, 1, 1, 11, 0, 0, DateTimeKind.Utc);
+
+    private static WatchFolderConfig Folder(params string[] segments) =>
+        new() { Path = Path.Combine([Root, .. segments]), SettleSeconds = 10 };
+
+    private static string In(WatchFolderConfig c, params string[] segments) => Path.Combine([c.Path, .. segments]);
+
+    private WatchFolderEngine Engine(OsmiumSettings? s = null, Func<string, bool>? busy = null, Func<string, bool>? probe = null) =>
+        new(() => _now, probe ?? (_ => true)) { Settings = s is null ? null : () => s, IsBusy = busy };
+
+    private static OsmiumSettings Watching(params WatchFolderConfig[] folders)
+    {
+        var s = new OsmiumSettings();
+        s.Watch.Enabled = true;
+        s.Watch.Folders.AddRange(folders);
+        return s;
+    }
+
+    [Theory]
+    [InlineData("a.txt.osmium-part-1a2b3c")]
+    [InlineData("big.iso.partial-77")]
+    [InlineData(".osmium-extract-0a1b2c")]
+    [InlineData(".osmium-extract-0a1b2c/inner/x.txt")]
+    public void OsmiumsOwnTransientFilesAreIgnoredWhateverExcludeSays(string relative)
+    {
+        var c = Folder("w");
+        c.Exclude = "";
+        var e = Engine();
+        e.Touch(c, Path.Combine([c.Path, .. relative.Split('/')]), 10, _mtime);
+        Assert.Equal(0, e.PendingCount);
+        Assert.True(WatchFolderEngine.IsTransient(relative));
+    }
+
+    [Fact]
+    public void BusyPathsAreIgnoredWhileAJobWritesThem()
+    {
+        var c = Folder("w");
+        bool busy = true;
+        var e = Engine(busy: p => busy && p.EndsWith("out.txt", StringComparison.Ordinal));
+        e.Touch(c, In(c, "out.txt"), 10, _mtime);
+        Assert.Equal(0, e.PendingCount);
+        busy = false;
+        e.Touch(c, In(c, "out.txt"), 10, _mtime);
+        Assert.Equal(1, e.PendingCount);
+        busy = true; // became busy while settling: dropped at the tick
+        _now = _now.AddSeconds(11);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        Assert.Equal(0, e.PendingCount);
+    }
+
+    [Fact]
+    public void WithEncryptionOnAFolderPausesVisiblyAndQueuesNothingUntilItIsOff()
+    {
+        var c = Folder("w");
+        var s = Watching(c);
+        s.Security.EncryptByDefault = true;
+        var e = Engine(s);
+        var announced = new List<string>();
+        e.Paused += (folder, text) => announced.Add(folder + "|" + text);
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        Assert.Equal(0, e.PendingCount);
+        var state = e.StateOf(c);
+        Assert.Equal(WatchFolderStateKind.Paused, state.Kind);
+        Assert.Equal("Paused: encryption is on, but this folder has no password", state.Text);
+        e.Touch(c, In(c, "b.txt"), 10, _mtime);
+        Assert.Single(announced); // once per folder per session
+
+        s.Security.EncryptByDefault = false;
+        Assert.NotEqual(WatchFolderStateKind.Paused, e.StateOf(c).Kind);
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        Assert.Equal(1, e.PendingCount);
+
+        // Turned on while a file settles: the file is dropped, never compressed plain.
+        s.Security.EncryptByDefault = true;
+        _now = _now.AddSeconds(11);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        Assert.Equal(0, e.PendingCount);
+    }
+
+    [Fact]
+    public void StateNamesOffAndErrors()
+    {
+        var c = Folder("w");
+        var s = Watching(c);
+        var e = Engine(s);
+        Assert.Equal(WatchFolderStateKind.NotFound, e.StateOf(c).Kind);
+        Directory.CreateDirectory(c.Path);
+        try
+        {
+            Assert.Equal("Watching", e.StateOf(c).Text);
+            e.ReportError(c.Path, "the network folder went away");
+            Assert.Equal("Not watching: the network folder went away", e.StateOf(c).Text);
+            e.ReportError(c.Path, null);
+            Assert.Equal(WatchFolderStateKind.Watching, e.StateOf(c).Kind);
+            c.Enabled = false;
+            Assert.Equal(WatchFolderStateKind.Off, e.StateOf(c).Kind);
+        }
+        finally { Directory.Delete(c.Path, true); }
+    }
+
+    [Fact]
+    public void ATimePreservingOverwriteOfACompressedVersionIsNotCompressedAgain()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        var file = In(c, "doc.pdf");
+        e.Touch(c, file, 10, _mtime);
+        _now = _now.AddSeconds(11);
+        Assert.Single(e.Tick(_ => (10, _mtime)));
+        // A copy writes with today's time first, then restores the original time.
+        e.Touch(c, file, 10, _now);
+        e.Touch(c, file, 10, _mtime);
+        Assert.Equal(0, e.PendingCount);
+        _now = _now.AddSeconds(30);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        // A new version is taken.
+        e.Touch(c, file, 11, _now);
+        _now = _now.AddSeconds(11);
+        var stamp = _now.AddSeconds(-11);
+        Assert.Single(e.Tick(_ => (11, stamp)));
+    }
+
+    [Fact]
+    public void ARenameThatChangesOnlyTheCaseKeepsTheNewName()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        e.Touch(c, In(c, "draft.pdf"), 10, _mtime);
+        e.Touch(c, In(c, "Draft.PDF"), 10, _mtime);
+        _now = _now.AddSeconds(11);
+        var ready = e.Tick(_ => (10, _mtime));
+        Assert.Equal(In(c, "Draft.PDF"), Assert.Single(ready).Path);
+    }
+
+    [Fact]
+    public void AClockThatStepsBackStillWaitsAWholeSettleTime()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        _now = _now.AddHours(-1);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(5);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(6);
+        Assert.Single(e.Tick(_ => (10, _mtime)));
+    }
+
+    [Fact]
+    public void AfterSleepEveryPendingFileWaitsAgain()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        _now = _now.AddSeconds(9);
+        e.ResetSettle();
+        _now = _now.AddSeconds(2);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(9);
+        Assert.Single(e.Tick(_ => (10, _mtime)));
+    }
+
+    [Fact]
+    public void AnEventGoesToTheMostSpecificFolderAndADisabledChildStopsItsParent()
+    {
+        var parent = Folder("p");
+        var child = Folder("p", "c");
+        child.Profile = ProfileName.Ultra;
+        var s = Watching(parent, child);
+        var e = Engine(s);
+        var file = In(child, "x.bin");
+        e.Touch(parent, file, 10, _mtime); // the parent's watcher sees it too
+        e.Touch(child, file, 10, _mtime);
+        _now = _now.AddSeconds(11);
+        var ready = Assert.Single(e.Tick(_ => (10, _mtime)));
+        Assert.Same(child, ready.Config);
+
+        child.Enabled = false;
+        e.Touch(parent, In(child, "y.bin"), 10, _mtime);
+        Assert.Equal(0, e.PendingCount);
+        Assert.Same(child, WatchFolderEngine.MostSpecific(s.Watch.Folders, In(child, "y.bin")));
+        // A sibling whose name starts like the parent's is not inside it.
+        Assert.Null(WatchFolderEngine.MostSpecific([parent], Path.Combine(Root, "p-other", "z.bin")));
+    }
+
+    [Fact]
+    public void AFolderRemovedFromTheSettingsDropsItsPendingFiles()
+    {
+        var c = Folder("w");
+        var s = Watching(c);
+        var e = Engine(s);
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        s.Watch.Folders.Clear();
+        _now = _now.AddSeconds(11);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        Assert.Equal(0, e.PendingCount);
+    }
+
+    [Fact]
+    public void ALockedFileIsTriedAgainSoonAfterItSettled()
+    {
+        var c = Folder("w");
+        bool free = false;
+        var e = Engine(probe: _ => free);
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        _now = _now.AddSeconds(11);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        free = true;
+        _now = _now.AddSeconds(1);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(1.5);
+        Assert.Single(e.Tick(_ => (10, _mtime)));
+    }
+
+    [Fact]
+    public void ThePendingListStaysBoundedOverManyFiles()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        for (int i = 0; i < 60_000; i++) e.Touch(c, In(c, $"f{i}.txt"), 1, _mtime);
+        _now = _now.AddSeconds(11);
+        Assert.Equal(60_000, e.Tick(_ => (1, _mtime)).Count);
+        Assert.True(e.DoneCount <= WatchFolderEngine.DoneCapacity);
+        Assert.Equal(0, e.PendingCount);
+    }
+
+    [Theory]
+    [InlineData("_osmium", "_osmium")]
+    [InlineData("archives", "archives")]
+    [InlineData("..", "_osmium")]
+    [InlineData("a/b", "_osmium")]
+    [InlineData("a\\b", "_osmium")]
+    [InlineData("C:", "_osmium")]
+    [InlineData("NUL", "_osmium")]
+    [InlineData("com1.txt", "_osmium")]
+    [InlineData("trailing.", "_osmium")]
+    [InlineData("", "_osmium")]
+    public void TheOutputFolderIsOnePlainRelativeName(string configured, string used) =>
+        Assert.Equal(used, WatchFolderEngine.OutputSubfolderOf(new WatchFolderConfig { OutputSubfolder = configured }));
+
+    [Fact]
+    public void TheSettleTimeHasAFloor()
+    {
+        var c = Folder("w");
+        c.SettleSeconds = 0;
+        var e = Engine();
+        e.Touch(c, In(c, "a.txt"), 10, _mtime);
+        _now = _now.AddSeconds(1);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(1.5);
+        Assert.Single(e.Tick(_ => (10, _mtime)));
+    }
+}

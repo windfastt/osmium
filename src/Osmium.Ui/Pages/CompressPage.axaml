@@ -1,10 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:k="using:Osmium.Ui.Controls"
              x:Class="Osmium.Ui.Pages.CompressPage">
-  <DockPanel Margin="{StaticResource PagePadding}">
-    <k:PageHeader DockPanel.Dock="Top" Title="Compress"
-                  Lede="Drop files or folders here. Right-click a file to tune its pipeline by hand (a &quot;patch&quot;) or let Osmium search for the best one." />
-    <Panel />
-  </DockPanel>
+  <!-- Built in code from the kit (CompressPage.axaml.cs): header, toolbar, the list card and the action card. -->
 </UserControl>

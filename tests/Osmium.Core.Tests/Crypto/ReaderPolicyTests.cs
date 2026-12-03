@@ -1037,6 +1037,26 @@ public class ReaderPolicyTests
         EncryptedArchives.ReplaceRecord(path, EncryptedArchives.Argon2Record(16, 1 << 20, 4));
         Assert.Throws<KdfCostException>(() => ArchiveSources.Open(path,
             new ArchiveOpenOptions { Password = () => EncryptedArchives.Password, Limits = ImportLimits.Default with { MemoryBudgetBytes = 2L << 30 } }, Ct));
+        // Allowed by the caller: only that question is lifted, the memory limit still applies first.
+        int asked = 0;
+        Assert.Throws<KdfMemoryLimitException>(() => ArchiveSources.Open(path,
+            new ArchiveOpenOptions { Password = () => { asked++; return EncryptedArchives.Password; }, AllowSlowKdf = true,
+                Limits = ImportLimits.Default with { MemoryBudgetBytes = 512L << 20 } }, Ct));
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public void TheSourceReusesAKeyFromTheCallersCache()
+    {
+        using var t = new TempDir();
+        string path = WriterSafetyTests.Write(t.Sub("a.osa"), new OsaWriterOptions { Password = EncryptedArchives.Password, Kdf = KdfParameters.Argon2id(1, 16 << 10, 1) });
+        using var cache = new ArchiveKeyCache();
+        int asked = 0;
+        string? Ask() { asked++; return EncryptedArchives.Password; }
+        using (ArchiveSources.Open(path, new ArchiveOpenOptions { Password = Ask, KeyCache = cache, AllowWeakProtection = true }, Ct)) { }
+        using (var again = ArchiveSources.Open(path, new ArchiveOpenOptions { Password = Ask, KeyCache = cache, AllowWeakProtection = true }, Ct))
+            Assert.Equal(0, again.Test(null, null, Ct).FilesFailed);
+        Assert.Equal(1, asked); // the second open took the key from the cache
     }
 }
 

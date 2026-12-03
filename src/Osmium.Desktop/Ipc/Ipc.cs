@@ -51,6 +51,8 @@ public static class IpcProtocol
         var m = JsonSerializer.Deserialize(body, Json) ?? throw new InvalidDataException("Empty IPC message.");
         // Only absolute paths are accepted: a relative path would be resolved against the tray app's directory.
         if (m.Args.Any(a => !Path.IsPathFullyQualified(a))) throw new InvalidDataException("IPC paths must be absolute.");
+        // Device and volume paths and alternate data streams are refused as on the command line.
+        if (m.Args.Any(a => Shell.ShellPaths.Accept(a) is null)) throw new InvalidDataException("IPC paths must name files or folders.");
         return m;
     }
 
@@ -183,33 +185,56 @@ public sealed class InvocationCoalescer(TimeSpan window, TimeSpan maxWait, int m
     }
 
     /// <summary>Output archive name for a quick-compress batch (one item, common parent, or dated name).</summary>
-    public static string ArchiveNameFor(IReadOnlyList<string> paths)
+    public static string ArchiveNameFor(IReadOnlyList<string> paths) => ArchiveNameFor(paths, ".osa");
+
+    /// <summary>
+    /// The new archive's path for <paramref name="paths"/> with <paramref name="extension"/> (".osa" or ".zip"): one item
+    /// gives its name (a file without its extension, a dot-file such as ".gitignore" whole, a drive root "Archive"),
+    /// several in one folder that folder's name, several folders a dated name. It goes next to the first item, or in
+    /// <paramref name="folder"/> when given, and is made unique once, in that final folder.
+    /// </summary>
+    public static string ArchiveNameFor(IReadOnlyList<string> paths, string extension, string? folder = null)
     {
+        string dir, name;
         if (paths.Count == 1)
         {
-            var p = paths[0].TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-            var dir = Path.GetDirectoryName(p)!;
-            var name = File.Exists(p) ? Path.GetFileNameWithoutExtension(p) : Path.GetFileName(p);
-            return Unique(Path.Combine(dir, name + ".osa"));
+            string p = Trim(paths[0]);
+            dir = Path.GetDirectoryName(p) ?? p;
+            name = IsRoot(p) ? "Archive"
+                : File.Exists(p) && Path.GetFileNameWithoutExtension(p) is { Length: > 0 } stem && !p.EndsWith('.') ? stem
+                : Path.GetFileName(p);
         }
-        var parents = paths.Select(p => Path.GetDirectoryName(p.TrimEnd(Path.DirectorySeparatorChar))!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        if (parents.Count == 1)
+        else
         {
-            var parentName = Path.GetFileName(parents[0].TrimEnd(Path.DirectorySeparatorChar));
-            if (string.IsNullOrEmpty(parentName)) parentName = "Archive";
-            return Unique(Path.Combine(parents[0], parentName + ".osa"));
+            var parents = ParentsOf(paths);
+            dir = parents.Count > 0 ? parents[0] : Path.GetTempPath();
+            name = parents.Count == 1 && !IsRoot(parents[0]) ? Path.GetFileName(Trim(parents[0])) : $"Archive {DateTime.Now:yyyy-MM-dd HHmm}";
         }
-        return Unique(Path.Combine(parents[0], $"Archive {DateTime.Now:yyyy-MM-dd HHmm}.osa"));
+        if (string.IsNullOrWhiteSpace(name)) name = "Archive";
+        return Unique(Path.Combine(folder ?? dir, name + extension));
     }
 
+    /// <summary>The distinct folders the items lie in (more than one: a quick-compress batch asks where to save).</summary>
+    public static IReadOnlyList<string> ParentsOf(IReadOnlyList<string> paths) =>
+        paths.Select(p => Trim(p)).Select(p => Path.GetDirectoryName(p) ?? p).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    private static string Trim(string p)
+    {
+        string t = p.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+        return t.Length == 0 || t.EndsWith(':') ? p : t;
+    }
+
+    private static bool IsRoot(string p) => Path.GetPathRoot(p) is { Length: > 0 } root && Path.TrimEndingDirectorySeparator(root) == Path.TrimEndingDirectorySeparator(p);
+
+    /// <summary><paramref name="path"/>, or "name (2).ext", "name (3).ext"… when a file or folder of that name exists.</summary>
     public static string Unique(string path)
     {
-        if (!File.Exists(path)) return path;
+        if (!File.Exists(path) && !Directory.Exists(path)) return path;
         string dir = Path.GetDirectoryName(path)!, stem = Path.GetFileNameWithoutExtension(path), ext = Path.GetExtension(path);
         for (int i = 2; ; i++)
         {
             var c = Path.Combine(dir, $"{stem} ({i}){ext}");
-            if (!File.Exists(c)) return c;
+            if (!File.Exists(c) && !Directory.Exists(c)) return c;
         }
     }
 }
