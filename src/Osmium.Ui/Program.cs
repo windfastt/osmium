@@ -25,6 +25,8 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        // First of all: restrict where native libraries load from (no other code has run yet).
+        Osmium.Desktop.NativeLoading.Restrict();
         var clock = Stopwatch.StartNew();
         if (args.Length >= 2 && args[0] == "--selftest-aot-parity")
             return AotParity.RunAsync(args[1], (w, work) => CoreParity.WriteAsync(w, work, args[2..], CancellationToken.None)).GetAwaiter().GetResult();

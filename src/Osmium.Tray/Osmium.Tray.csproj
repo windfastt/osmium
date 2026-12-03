@@ -27,4 +27,10 @@
     <InternalsVisibleTo Include="Osmium.Tray.Tests" />
     <InternalsVisibleTo Include="Osmium.Ui.Tests" />
   </ItemGroup>
+  <!-- bcrypt.dll is neither a KnownDLL nor an API set, so it is not a static import: Windows would resolve it before Main
+       restricts the search order. It is delay-loaded instead; Main loads it from System32 first (NativeLoading). -->
+  <ItemGroup Condition="'$(PublishAot)' == 'true' and $(RuntimeIdentifier.StartsWith('win'))">
+    <LinkerArg Include="/DELAYLOAD:bcrypt.dll" />
+    <LinkerArg Include="delayimp.lib" />
+  </ItemGroup>
 </Project>
