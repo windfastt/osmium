@@ -50,6 +50,7 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(JobChanged), "job-changed")]
 [JsonDerivedType(typeof(JobProgress), "job-progress")]
 [JsonDerivedType(typeof(LogAppended), "log-appended")]
+[JsonDerivedType(typeof(RulesChanged), "rules-changed")]
 // Tray to window: requests.
 [JsonDerivedType(typeof(ShowPage), "show")]
 [JsonDerivedType(typeof(OpenArchive), "open-archive")]
@@ -148,6 +149,8 @@ public sealed record JobChanged(JobSnapshot Job) : LinkMessage;
 public sealed record JobProgress(Guid Job, string Phase, double Fraction, long BytesIn, long BytesOut, long BytesTotal,
     TimeSpan Elapsed, TimeSpan? Eta, string? Detail) : LinkMessage;
 public sealed record LogAppended(IReadOnlyList<LogEntry> Entries) : LinkMessage;
+/// <summary>rules.json was saved: pages that show the rules load them again.</summary>
+public sealed record RulesChanged : LinkMessage;
 
 // ------------------------------------------------------------------ tray to window: requests
 

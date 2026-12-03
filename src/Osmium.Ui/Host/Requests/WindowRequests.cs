@@ -83,7 +83,7 @@ internal sealed class WindowRequests(HostLink host)
             case UnsavedPagesRequest:
                 return new NamesReply(host.Main?.PagesWithUnsavedChanges() ?? []);
             case RunningOperationsRequest:
-                return new NamesReply([]);
+                return new NamesReply(host.RunningOperations);
             case ExitWindow:
                 host.RequestExit();
                 return null;

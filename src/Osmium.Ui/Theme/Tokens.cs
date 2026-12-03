@@ -59,6 +59,20 @@ public static partial class Tokens
     /// <summary>The text of disabled controls in high contrast: the system's GrayText.</summary>
     public static Color HighContrastDisabledText() => Color.FromUInt32(0xFF000000u | Sys(17, 0x3FF23F));
 
+    /// <summary>Fluent's resources for the text of disabled stock controls.</summary>
+    internal static IReadOnlyList<string> DisabledKeys { get; } =
+    [
+        "ComboBoxForegroundDisabled", "ComboBoxDropDownGlyphForegroundDisabled", "ComboBoxPlaceHolderForegroundDisabled",
+        "CheckBoxForegroundUncheckedDisabled", "CheckBoxForegroundCheckedDisabled", "CheckBoxForegroundIndeterminateDisabled",
+        "RadioButtonForegroundDisabled", "TextControlForegroundDisabled", "TextControlPlaceholderForegroundDisabled",
+        "ToggleSwitchContentForegroundDisabled", "ButtonForegroundDisabled", "NumericUpDownForegroundDisabled",
+    ];
+
+    /// <summary>Fluent's resources for placeholder text.</summary>
+    internal static IReadOnlyList<string> PlaceholderKeys { get; } =
+        ["TextControlPlaceholderForeground", "TextControlPlaceholderForegroundPointerOver", "TextControlPlaceholderForegroundFocused",
+         "ComboBoxPlaceHolderForeground"];
+
     /// <summary>The resource disabled controls draw their text in: Muted in light and dark, GrayText in high contrast.</summary>
     public const string DisabledText = "DisabledText";
 
@@ -72,12 +86,60 @@ public static partial class Tokens
     {
         resources.ThemeDictionaries[ThemeVariant.Light] = Build(t => ColorOf(t, dark: false), ColorOf(ColorToken.Muted, dark: false));
         resources.ThemeDictionaries[ThemeVariant.Dark] = Build(t => ColorOf(t, dark: true), ColorOf(ColorToken.Muted, dark: true));
-        resources.ThemeDictionaries[HighContrast] = Build(HighContrastColorOf, HighContrastDisabledText());
+        resources.ThemeDictionaries[HighContrast] = HighContrastDictionary();
+    }
+
+    /// <summary>The high-contrast dictionary: the tokens from the system colours, and Fluent's own colours and the brushes
+    /// of its stock parts (check marks, combo arrows, placeholders) from them too. Fluent's palettes take only light and
+    /// dark, so these keys are set here, where they are found first.</summary>
+    private static ResourceDictionary HighContrastDictionary()
+    {
+        var d = Build(HighContrastColorOf, HighContrastDisabledText());
+        var palette = Palette(HighContrastColorOf);
+        Color window = HighContrastColorOf(ColorToken.Page), text = HighContrastColorOf(ColorToken.Text),
+            highlight = HighContrastColorOf(ColorToken.Accent), highlightText = HighContrastColorOf(ColorToken.AccentText);
+        foreach (var (key, value) in new (string, Color)[]
+        {
+            ("SystemAccentColor", highlight), ("SystemAccentColorDark1", highlight), ("SystemAccentColorDark2", highlight),
+            ("SystemAccentColorDark3", highlight), ("SystemAccentColorLight1", highlight), ("SystemAccentColorLight2", highlight),
+            ("SystemAccentColorLight3", highlight), ("SystemRegionColor", palette.RegionColor),
+            ("SystemAltHighColor", window), ("SystemAltMediumHighColor", window), ("SystemAltMediumColor", window),
+            ("SystemAltMediumLowColor", window), ("SystemAltLowColor", window),
+            ("SystemBaseHighColor", text), ("SystemBaseMediumHighColor", text), ("SystemBaseMediumColor", text),
+            ("SystemBaseMediumLowColor", text), ("SystemBaseLowColor", text),
+            ("SystemChromeLowColor", window), ("SystemChromeMediumLowColor", window), ("SystemChromeMediumColor", window),
+            ("SystemChromeHighColor", text), ("SystemChromeAltLowColor", text), ("SystemChromeGrayColor", text),
+            ("SystemChromeWhiteColor", window), ("SystemChromeBlackHighColor", text), ("SystemChromeBlackMediumColor", text),
+            ("SystemChromeBlackMediumLowColor", text), ("SystemChromeBlackLowColor", text),
+            ("SystemChromeDisabledLowColor", HighContrastDisabledText()), ("SystemChromeDisabledHighColor", HighContrastDisabledText()),
+            ("SystemListLowColor", window), ("SystemListMediumColor", window), ("SystemErrorTextColor", text),
+        })
+            d[key] = value;
+        var hl = new SolidColorBrush(highlight);
+        foreach (var key in new[]
+        {
+            "CheckBoxCheckBackgroundFillChecked", "CheckBoxCheckBackgroundFillCheckedPointerOver", "CheckBoxCheckBackgroundFillCheckedPressed",
+            "CheckBoxCheckBackgroundStrokeChecked", "CheckBoxCheckBackgroundStrokeCheckedPointerOver", "CheckBoxCheckBackgroundStrokeCheckedPressed",
+            "CheckBoxCheckBackgroundFillIndeterminate", "CheckBoxCheckBackgroundStrokeIndeterminate",
+            "RadioButtonOuterEllipseCheckedFill", "RadioButtonOuterEllipseCheckedStroke", "ToggleSwitchFillOn", "ToggleSwitchStrokeOn",
+        })
+            d[key] = hl;
+        var hlText = new SolidColorBrush(highlightText);
+        foreach (var key in new[] { "CheckBoxCheckGlyphForegroundChecked", "CheckBoxCheckGlyphForegroundCheckedPointerOver",
+            "CheckBoxCheckGlyphForegroundCheckedPressed", "CheckBoxCheckGlyphForegroundIndeterminate", "RadioButtonCheckGlyphFill", "ToggleSwitchKnobFillOn" })
+            d[key] = hlText;
+        var fore = new SolidColorBrush(text);
+        foreach (var key in new[] { "ComboBoxDropDownGlyphForeground", "ComboBoxDropDownGlyphForegroundPointerOver",
+            "ComboBoxDropDownGlyphForegroundPressed", "CheckBoxCheckBackgroundStrokeUnchecked", "ComboBoxBorderBrush", "TextControlBorderBrush" })
+            d[key] = fore;
+        // Placeholders are hints, not disabled text: WindowText like other text in high contrast.
+        foreach (var key in PlaceholderKeys) d[key] = fore;
+        return d;
     }
 
     /// <summary>Rebuilds the high-contrast dictionary from the current system colours (they change with the theme).</summary>
     public static void RefreshHighContrast(IResourceDictionary resources) =>
-        resources.ThemeDictionaries[HighContrast] = Build(HighContrastColorOf, HighContrastDisabledText());
+        resources.ThemeDictionaries[HighContrast] = HighContrastDictionary();
 
     private static ResourceDictionary Build(Func<ColorToken, Color> color, Color disabled)
     {
@@ -89,7 +151,13 @@ public static partial class Tokens
             d[token + "Color"] = c;
         }
         // A selected row: Accent at about an eighth over Card, so the row's text keeps its colour and contrast.
-        d[DisabledText] = new SolidColorBrush(disabled);
+        var disabledBrush = new SolidColorBrush(disabled);
+        d[DisabledText] = disabledBrush;
+        // Fluent's stock controls: disabled text and placeholders in the disabled colour (a declared pair on every
+        // surface; GrayText in high contrast), never Fluent's own greys.
+        foreach (var key in DisabledKeys) d[key] = disabledBrush;
+        var placeholder = new SolidColorBrush(color(ColorToken.Muted));
+        foreach (var key in PlaceholderKeys) d[key] = placeholder;
         d["SelectionFill"] = new SolidColorBrush(color(ColorToken.Accent), 0.14);
         return d;
     }

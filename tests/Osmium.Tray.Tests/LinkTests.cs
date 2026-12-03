@@ -244,6 +244,38 @@ public class LinkTests
     }
 
     [Fact]
+    public void RulesAndKeyRefusalsArriveAsRefusalsAndASavedRulesFileIsAnnounced()
+    {
+        using var rig = Linked();
+        // A rules file too large to edit: a refusal with the reason, never an empty document.
+        Directory.CreateDirectory(Path.GetDirectoryName(Desktop.Settings.AppPaths.RulesFile)!);
+        try
+        {
+            using (var f = new FileStream(Desktop.Settings.AppPaths.RulesFile, FileMode.Create)) f.SetLength(LinkProtocol.MaxMessage);
+            Assert.Contains("too large", Assert.IsType<Failed>(Ask(rig, new LoadRules())).Reason, StringComparison.Ordinal);
+            // A document the rules reader refuses gets an answer (never a window left waiting).
+            Assert.IsType<Failed>(Ask(rig, new SaveRules("{ \"rules\": [ { \"match\": 5 } ] ")));
+            Assert.IsType<Failed>(Ask(rig, new SaveRules("not json")));
+            // An invalid cluster key is refused with its reason.
+            Assert.IsType<Failed>(Ask(rig, new SaveClusterKey("not a key")));
+            // A saved rules file is announced to the window.
+            Assert.IsType<Done>(Ask(rig, new SaveRules(new Core.Planning.RuleSet().ToJson())));
+            rig.Until(() => rig.Window.Received.OfType<RulesChanged>().Any(), "the rules-changed message");
+        }
+        finally { File.Delete(Desktop.Settings.AppPaths.RulesFile); }
+    }
+
+    [Fact]
+    public void ExitNamesTheWindowsRunningOperations()
+    {
+        var window = new RecordingWindow { RunningOperations = ["Lab run"] };
+        using var rig = new TrayRig(window: window);
+        window.Answers.Enqueue(false);
+        Assert.False(rig.Loop.Run(() => rig.Host.ExitAppAsync(confirm: true)));
+        Assert.Contains("Lab run is still running. Exiting stops it.", window.Requests[^1], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AnExplorerBurstOfLongPathsIsSentInSeveralMessages()
     {
         var paths = Enumerable.Range(0, 2000).Select(i => new string('p', 1000) + i).ToList();

@@ -200,6 +200,34 @@ public sealed class HostLink
 
     private int _windowsShown;
 
+    private readonly List<string> _operations = [];
+
+    /// <summary>
+    /// The window's own operation <paramref name="name"/> runs ("Lab run", "Recover files") until the returned object is
+    /// disposed: Exit names it, and the window process does not linger out while it runs. UI thread.
+    /// </summary>
+    public IDisposable BeginOperation(string name)
+    {
+        _operations.Add(name);
+        var hold = Linger?.Hold("operation");
+        return new Operation(this, name, hold);
+    }
+
+    /// <summary>The window's operations that run now.</summary>
+    public IReadOnlyList<string> RunningOperations => _operations.ToList();
+
+    private sealed class Operation(HostLink host, string name, IDisposable? hold) : IDisposable
+    {
+        private bool _done;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            host._operations.Remove(name);
+            hold?.Dispose();
+        }
+    }
+
     private Dialogs.AboutDialog? _about;
 
     /// <summary>About Osmium (the tray menu, the Settings page); one at a time, over the main window when it is open.</summary>
@@ -325,6 +353,7 @@ public sealed class HostLink
             case ClusterStateMessage c: ClusterValue = c.State; ((ClusterView)Cluster).Raise(); break;
             case StatusLine s: Status = s.Segments; break;
             case LogPage p: if (p.Page == 0) LogList.Clear(); LogList.AddRange(p.Entries); ((LogView)Log).Raise(); break;
+            case RulesChanged: ((RulesView)Rules).Raise(); break;
             case LogAppended a: LogList.AddRange(a.Entries); ((LogView)Log).Raise(); break;
             default: Requests.Enqueue(m); break;
         }
@@ -378,7 +407,14 @@ public sealed class HostLink
 
     private sealed class RulesView(HostLink h) : IRulesView
     {
-        public async Task<string> LoadAsync() => await h.RequestAsync(new LoadRules()) is RulesText t ? t.Json : new Core.Planning.RuleSet().ToJson();
+        public async Task<string> LoadAsync() => await h.RequestAsync(new LoadRules()) switch
+        {
+            RulesText t => t.Json,
+            Failed f => throw new HostRefusedException(f.Reason),
+            _ => new Core.Planning.RuleSet().ToJson(),
+        };
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
         public async Task<string?> SaveAsync(string json) => await h.RequestAsync(new SaveRules(json)) is Failed f ? f.Reason : null;
     }
 
@@ -387,7 +423,10 @@ public sealed class HostLink
         public ClusterState State => h.ClusterValue;
         public event Action? Changed;
         internal void Raise() => Changed?.Invoke();
-        public async Task SaveKeyAsync(string key) => await h.RequestAsync(new SaveClusterKey(key));
+        public async Task SaveKeyAsync(string key)
+        {
+            if (await h.RequestAsync(new SaveClusterKey(key)) is Failed f) throw new HostRefusedException(f.Reason);
+        }
         public async Task<string> RevealKeyAsync() => await h.RequestAsync(new RevealClusterKey()) is ClusterKeyReply r ? r.Key : "";
         public async Task<IReadOnlyList<string>> FindWorkersAsync() => await h.RequestAsync(new FindWorkers()) is NamesReply r ? r.Names : [];
     }

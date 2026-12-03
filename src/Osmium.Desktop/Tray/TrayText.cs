@@ -33,10 +33,14 @@ public static class TrayText
     /// <summary>The question asked before Osmium exits, or null when nothing would be lost.</summary>
     /// <param name="jobsRunning">Jobs are queued or running (and "Confirm exit while jobs run" is on).</param>
     /// <param name="unsavedPages">Pages with unsaved edits, e.g. "Settings", "Rules".</param>
-    public static string? ExitQuestion(bool jobsRunning, IReadOnlyList<string> unsavedPages)
+    /// <param name="operations">The window's own operations that run (a Lab run…); exiting stops them.</param>
+    public static string? ExitQuestion(bool jobsRunning, IReadOnlyList<string> unsavedPages, IReadOnlyList<string>? operations = null)
     {
         var lines = new List<string>();
         if (jobsRunning) lines.Add("Jobs are still running. Exiting cancels them.");
+        if (operations is { Count: > 0 })
+            lines.Add(operations.Count == 1 ? $"{operations[0]} is still running. Exiting stops it."
+                : $"{string.Join(", ", operations.Take(operations.Count - 1))} and {operations[^1]} are still running. Exiting stops them.");
         if (unsavedPages.Count > 0)
         {
             string names = unsavedPages.Count == 1 ? unsavedPages[0] : string.Join(", ", unsavedPages.Take(unsavedPages.Count - 1)) + " and " + unsavedPages[^1];

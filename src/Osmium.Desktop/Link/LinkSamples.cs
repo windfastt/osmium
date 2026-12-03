@@ -41,6 +41,7 @@ public static class LinkSamples
         yield return N(new JobChanged(job));
         yield return N(new JobProgress(job.Id, text, 0.5, 1, 2, 3, TimeSpan.FromSeconds(2), null, text));
         yield return N(new LogAppended([entry]));
+        yield return N(new RulesChanged());
         yield return N(new ShowPage(text, text));
         yield return N(new OpenArchive(text));
         yield return N(new AddPaths([text, text]));

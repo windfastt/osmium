@@ -159,6 +159,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         foreach (var w in _store.Warnings) AppLog.Warn("settings: " + w);
     }
 
+    /// <summary>rules.json was saved: the window loads it again where it shows it.</summary>
+    public void RulesSaved() => Pushed?.Invoke(new RulesChanged());
+
     public void LoadRules()
     {
         try { GlobalRules = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet(); }
@@ -1044,7 +1047,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (confirm)
         {
             var unsaved = await Window.UnsavedPagesAsync();
-            if (TrayText.ExitQuestion(Settings.General.ConfirmExit && Jobs.AnyActive, unsaved) is { } question
+            var operations = await Window.RunningOperationsAsync();
+            if (TrayText.ExitQuestion(Settings.General.ConfirmExit && Jobs.AnyActive, unsaved, operations) is { } question
                 && !await Window.AskAsync(question, "Exit", "Keep running", "Osmium", yesIsDefault: false))
                 return false;
         }

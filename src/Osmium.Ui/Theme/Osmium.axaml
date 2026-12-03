@@ -215,7 +215,7 @@
   </Style>
 
   <!-- ================================================================ lists, trees, menus, tips -->
-  <!-- Rows 30 high, no grid lines; hover Subtle; selected Accent at about an eighth over Card, text colour unchanged;
+  <!-- Rows 32 high (RowHeight 30 inside the row's 1-px border, which carries the focus outline), no grid lines; hover Subtle; selected Accent at about an eighth over Card, text colour unchanged;
        keyboard focus a 1-px Focus outline inside the row. -->
   <Style Selector="ListBox">
     <Setter Property="Background" Value="Transparent" />
@@ -255,6 +255,30 @@
   </Style>
   <Style Selector="TreeViewItem:pointerover /template/ Border#PART_LayoutRoot">
     <Setter Property="Background" Value="{DynamicResource Subtle}" />
+  </Style>
+
+  <!-- Scroll bars: a quiet thumb in LineStrong (Text when pointed at) on no track of its own; thin until pointed at. -->
+  <Style Selector="ScrollBar">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="ScrollBar /template/ Thumb">
+    <Setter Property="Background" Value="{DynamicResource LineStrong}" />
+  </Style>
+  <Style Selector="ScrollBar /template/ Thumb:pointerover">
+    <Setter Property="Background" Value="{DynamicResource TextSecondary}" />
+  </Style>
+  <Style Selector="ScrollBar /template/ Border#TrackRect, ScrollBar /template/ Rectangle#TrackRect">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+
+  <!-- A log (a job's log, Osmium's log): read-only Mono on Code, long lines wrapped, so nothing is cut and no
+       horizontal scroll bar appears. -->
+  <Style Selector="TextBox.log">
+    <Setter Property="IsReadOnly" Value="True" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="FontFamily" Value="{StaticResource FontMono}" />
+    <Setter Property="Background" Value="{DynamicResource Code}" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
   </Style>
 
   <Style Selector="ToolTip">
