@@ -157,11 +157,14 @@ public static partial class Tokens
         foreach (var key in new[] { "CheckBoxCheckBackgroundStrokeUncheckedDisabled", "CheckBoxCheckBackgroundStrokeCheckedDisabled",
             "CheckBoxCheckBackgroundFillCheckedDisabled", "CheckBoxCheckBackgroundStrokeIndeterminateDisabled", "CheckBoxCheckBackgroundFillIndeterminateDisabled",
             "RadioButtonOuterEllipseStrokeDisabled", "RadioButtonOuterEllipseCheckedStrokeDisabled", "RadioButtonOuterEllipseCheckedFillDisabled",
-            "CheckBoxBorderBrushUncheckedDisabled", "CheckBoxBorderBrushCheckedDisabled" })
+            "CheckBoxBorderBrushUncheckedDisabled", "CheckBoxBorderBrushCheckedDisabled",
+            // Disabled text boxes (the Archives search box before an archive is open): a GrayText outline.
+            "TextControlBorderBrushDisabled" })
             d[key] = gray;
         foreach (var key in new[] { "CheckBoxCheckBackgroundFillUncheckedDisabled", "CheckBoxCheckGlyphForegroundUncheckedDisabled",
             "CheckBoxCheckGlyphForegroundCheckedDisabled", "CheckBoxCheckGlyphForegroundIndeterminateDisabled", "RadioButtonOuterEllipseFillDisabled",
-            "RadioButtonCheckGlyphFillDisabled", "CheckBoxBackgroundUncheckedDisabled", "CheckBoxBackgroundCheckedDisabled" })
+            "RadioButtonCheckGlyphFillDisabled", "CheckBoxBackgroundUncheckedDisabled", "CheckBoxBackgroundCheckedDisabled",
+            "TextControlBackgroundDisabled" })
             d[key] = win;
         // Placeholders are hints, not disabled text: WindowText like other text in high contrast.
         foreach (var key in PlaceholderKeys) d[key] = fore;
