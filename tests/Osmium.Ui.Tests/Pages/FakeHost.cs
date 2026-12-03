@@ -65,6 +65,8 @@ internal sealed class FakeHost
         while (await _t.ReceiveAsync() is { } m)
         {
             lock (_lock) Received.Add(m);
+            // The tray adds the window's lines to its log marked as the window's, then sends them back with the rest.
+            if (m is WindowLog w) await SendAsync(new LogAppended(w.Entries.Select(e => e with { Message = "window: " + e.Message }).ToList()));
             LinkMessage? reply = m switch
             {
                 ApplySettings a => Apply(a.Change),

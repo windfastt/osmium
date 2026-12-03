@@ -162,6 +162,33 @@ public class LogPageTests
     });
 
     [Fact]
+    public Task TheSelfTestsChecksPassWhenTheTrayMarksTheWindowsLines() => Headless.Run(() =>
+    {
+        var (w, page, host) = Open();
+        var problems = new List<string>();
+        bool shot = false;
+        SelfTest.SelfTest.CheckLogPage(page,
+            (level, text) => _ = host.Link.SendWindowLogAsync([new LogEntry(DateTime.Now, level, text)]),
+            (what, done) =>
+            {
+                var until = DateTime.UtcNow.AddSeconds(10);
+                while (!done())
+                {
+                    if (DateTime.UtcNow > until) Assert.Fail(what + ": not done within 10 s");
+                    PageShots.Pump();
+                    Thread.Sleep(10);
+                }
+            },
+            problems.Add,
+            () => shot = true);
+        Assert.Empty(problems);
+        Assert.True(shot);
+        Assert.False(page.Paused);
+        w.Close();
+        return Task.CompletedTask;
+    });
+
+    [Fact]
     public Task ANewConnectionStartsTheListAgain() => Headless.Run(async () =>
     {
         var (w, page, host) = Open();

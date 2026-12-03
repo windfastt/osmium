@@ -22,6 +22,22 @@ public class LinkTests
     private static LinkMessage Ask(TrayRig rig, LinkMessage request) => rig.Loop.Run(() => rig.Window.RequestAsync(request));
 
     [Fact]
+    public void TheWindowsOwnLinesComeBackToItMarkedAsTheWindows()
+    {
+        using var rig = Linked();
+        rig.Loop.Advance(TimeSpan.FromSeconds(2)); // the timers stop once nothing needs them
+        string marker = "line " + Guid.NewGuid().ToString("N");
+        rig.Loop.Run(async () => { await rig.Window.SendAsync(new WindowLog([new LogEntry(DateTime.Now, "warn", marker)])); return true; });
+        rig.Until(() =>
+        {
+            rig.Loop.Advance(TimeSpan.FromMilliseconds(100));
+            return rig.Window.Received.OfType<LogAppended>().SelectMany(a => a.Entries).Any(e => e.Message == "window: " + marker && e.Level == "warn");
+        }, "the line back from the tray's log");
+        rig.Loop.Advance(TimeSpan.FromSeconds(2));
+        Assert.False(rig.Host.TimersRunning); // and the timers stop again once it is sent
+    }
+
+    [Fact]
     public void TheWholeStateIsSentOnConnectPartByPart()
     {
         using var rig = Linked();
