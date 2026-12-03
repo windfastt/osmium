@@ -57,8 +57,25 @@ public sealed class ArchiveIndex
 
     public string? MetaString(string key) => Metadata.TryGetValue(key, out var v) ? Encoding.UTF8.GetString(v) : null;
 
-    public static int ComparePaths(string a, string b) =>
-        Encoding.UTF8.GetBytes(a).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(b));
+    /// <summary>
+    /// The order of the file list (FORMAT §3): that of the paths' UTF-8 bytes, without encoding them. UTF-8 keeps the
+    /// order of the characters' code points, so they are compared one character at a time; a lone surrogate counts as
+    /// U+FFFD, which the UTF-8 encoder writes in its place.
+    /// </summary>
+    public static int ComparePaths(string a, string b)
+    {
+        int i = 0, j = 0;
+        while (i < a.Length && j < b.Length)
+        {
+            if (a[i] == b[j] && !char.IsSurrogate(a[i])) { i++; j++; continue; }
+            Rune.DecodeFromUtf16(a.AsSpan(i), out var ra, out int na);
+            Rune.DecodeFromUtf16(b.AsSpan(j), out var rb, out int nb);
+            if (ra != rb) return ra.Value.CompareTo(rb.Value);
+            i += na;
+            j += nb;
+        }
+        return i < a.Length ? 1 : j < b.Length ? -1 : 0; // a prefix comes first
+    }
 
     public byte[] Serialize()
     {

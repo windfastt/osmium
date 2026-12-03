@@ -117,5 +117,24 @@ public sealed class OsaWriterEndTests
             Assert.Equal(expected, tail.Trailer is not null);
         }
     }
+
+    [Fact]
+    public void PathsCompareAsTheirUtf8BytesWithoutAllocating()
+    {
+        string[] paths =
+        [
+            "", "a", "a/b", "a b", "a/", "ab", "A", "é", "e\u0301", "\uFFFF", "\uE000", "\uD83D\uDE00", "\U0001F600x",
+            "\uD800", "\uDC00", "\uD800x", "\uFFFD", "a\uD800", "a\uDBFF\uDFFF", "\u007F", "\u0080", "\u07FF", "\u0800",
+        ];
+        foreach (var a in paths)
+            foreach (var b in paths)
+                Assert.Equal(Math.Sign(System.Text.Encoding.UTF8.GetBytes(a).AsSpan().SequenceCompareTo(System.Text.Encoding.UTF8.GetBytes(b))),
+                    Math.Sign(ArchiveIndex.ComparePaths(a, b)));
+        string x = "folder/sub/" + new string('n', 200) + "1", y = "folder/sub/" + new string('n', 200) + "2";
+        ArchiveIndex.ComparePaths(x, y);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++) ArchiveIndex.ComparePaths(x, y);
+        Assert.Equal(0, GC.GetAllocatedBytesForCurrentThread() - before);
+    }
 }
 
