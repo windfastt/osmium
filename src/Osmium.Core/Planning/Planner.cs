@@ -205,7 +205,7 @@ public sealed class Planner(PlanOptions o)
         var files = plan.Files;
         if (mode == DedupMode.Chunks)
         {
-            var seen = new Dictionary<(string, int), int>();
+            var seen = new Dictionary<(string, int, string), int>();
             for (int i = 0; i < files.Count; i++)
             {
                 var f = files[i];
@@ -223,7 +223,7 @@ public sealed class Planner(PlanOptions o)
                 }
                 foreach (var c in chunks)
                 {
-                    var key = (Convert.ToHexString(c.Sha), c.Length);
+                    var key = (Convert.ToHexString(c.Sha), c.Length, RuleDomain(f, i));
                     if (!seen.TryGetValue(key, out int unit))
                     {
                         unit = plan.Units.Count;
@@ -243,7 +243,8 @@ public sealed class Planner(PlanOptions o)
         Array.Fill(duplicateOf, -1);
         if (mode == DedupMode.Files)
         {
-            foreach (var bySize in Enumerable.Range(0, files.Count).Where(i => files[i].Src.Size > 0).GroupBy(i => files[i].Src.Size).Where(g => g.Count() > 1))
+            foreach (var bySize in Enumerable.Range(0, files.Count).Where(i => files[i].Src.Size > 0)
+                .GroupBy(i => (files[i].Src.Size, RuleDomain(files[i], i))).Where(g => g.Count() > 1))
             {
                 var bySha = new Dictionary<string, int>();
                 foreach (int i in bySize)
@@ -270,6 +271,11 @@ public sealed class Planner(PlanOptions o)
         int dups = files.Count(f => f.DuplicateOf >= 0);
         if (dups > 0) Log($"whole-file dedup: {dups} duplicate file(s) stored once");
     }
+
+    /// <summary>Files share stored bytes only when the same rules decide how those bytes are stored: the same
+    /// pipeline, forbid lists, parameters and solid setting; a file in its own block shares with none.</summary>
+    private static string RuleDomain(PlanFile f, int index) =>
+        f.Rules.Solid == "own" ? $"{f.Rules.Key}|own:{index}" : f.Rules.Key;
 
     // ------------------------------------------------------------------ grouping
 

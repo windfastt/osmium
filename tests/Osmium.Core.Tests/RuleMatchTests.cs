@@ -69,6 +69,34 @@ public class RuleMatchTests
     }
 
     [Theory]
+    [InlineData(DedupMode.Files)]
+    [InlineData(DedupMode.Chunks)]
+    public async Task IdenticalFilesUnderDifferentRulesAreStoredEachByItsOwnRules(DedupMode dedup)
+    {
+        using var t = new TempDir();
+        string dir = t.Sub("in");
+        Directory.CreateDirectory(dir);
+        var data = Synthetic.Text(200_000, seed: 2);
+        File.WriteAllBytes(Path.Combine(dir, "a.txt"), data);
+        File.WriteAllBytes(Path.Combine(dir, "b.txt"), data);
+        var own = new Rule
+        {
+            Id = "fast-to-open", Match = new RuleMatch { Globs = ["b.txt"] },
+            Actions = new RuleActions { ForbidCodecs = ["cm", "cm2", "lzma", "ppmd", "brotli", "bzip2", "deflate"], Solid = "own" },
+        };
+        var options = Options(Profile.Balanced, null) with { Dedup = dedup, Rules = RuleSet.Combine(RuleSet.BuiltIn(), new RuleSet { Rules = [own] }) };
+
+        var plan = await new Planner(options).BuildAsync(Scanner.Scan([dir], ct: Ct), Ct);
+
+        var b = plan.Files.Single(f => f.Src.RelPath == "in/b.txt");
+        Assert.Equal(-1, b.DuplicateOf);
+        Assert.All(b.Units, u => Assert.Equal(1, plan.Units[u].File));
+        var group = Assert.Single(plan.Groups, g => g.Units.Intersect(b.Units).Any());
+        Assert.Contains(group.Spec!.Codec.Method.Name, new[] { "zstd", "store" });
+        Assert.Equal(b.Units.Order(), group.Units.Order());
+    }
+
+    [Theory]
     [InlineData(@"\data\a.pak")]
     [InlineData("/data/a.pak")]
     [InlineData("data/a.pak")]
