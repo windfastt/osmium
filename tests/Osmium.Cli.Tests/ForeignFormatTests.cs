@@ -40,6 +40,22 @@ public sealed class ForeignFormatTests : IDisposable
     }
 
     [Fact]
+    public async Task ATarWithADotRootFolderExtractsItsOneFileAndSucceeds()
+    {
+        string path = P("dot.tar");
+        using (var f = File.Create(path))
+        using (var w = new TarWriter(f, TarEntryFormat.Ustar))
+        {
+            w.WriteEntry(new UstarTarEntry(TarEntryType.Directory, "./"));
+            w.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, "./hello.txt") { DataStream = new MemoryStream("hello"u8.ToArray()) });
+        }
+        var r = await CliRunner.RunAsync(["x", path, P("out"), "-q"]);
+        Assert.True(r.ExitCode == 0, r.Error);
+        Assert.Equal("hello", File.ReadAllText(P("out", "hello.txt")));
+        Assert.Single(Directory.GetFileSystemEntries(P("out")));
+    }
+
+    [Fact]
     public async Task ListingADateOutsideTheCalendarOfTheRegionalSettingWorks()
     {
         string path = P("dates.tar");
