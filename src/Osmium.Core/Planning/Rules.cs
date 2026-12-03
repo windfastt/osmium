@@ -9,13 +9,20 @@ using Osmium.Core.Serialization;
 
 namespace Osmium.Core.Planning;
 
-/// <summary>gitignore-style globs over archive-relative paths ("/" separated, case-insensitive).</summary>
+/// <summary>
+/// gitignore-style globs over archive-relative paths ("/" separated, case-insensitive). An archive path starts with the
+/// name of the folder or file the user chose; a glob is matched against the whole path and against the path below that
+/// first name, so "build/**" excludes the build folder of a chosen project folder, and a leading "/" anchors a glob at
+/// the chosen folder ("/.env" is that folder's .env only). A glob without "/" matches a name at any depth. "*" and "?"
+/// stay within one name; "**" crosses folders and any character.
+/// </summary>
 public static class Glob
 {
     public static Regex ToRegex(string glob)
     {
-        var sb = new StringBuilder("^");
+        var sb = new StringBuilder(@"\A");
         bool anchored = glob.Contains('/');
+        if (glob.StartsWith('/')) glob = glob[1..];
         if (!anchored) sb.Append("(?:.*/)?");
         for (int i = 0; i < glob.Length; i++)
         {
@@ -33,9 +40,21 @@ public static class Glob
             else if (c == '?') sb.Append("[^/]");
             else sb.Append(Regex.Escape(c.ToString()));
         }
-        sb.Append('$');
-        return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking);
+        sb.Append(@"\z");
+        return new Regex(sb.ToString(), RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.NonBacktracking);
     }
+
+    /// <summary>Whether <paramref name="glob"/> (from <see cref="ToRegex"/>) matches the archive path
+    /// <paramref name="relPath"/> or the part of it below its first name.</summary>
+    public static bool IsMatch(Regex glob, string relPath)
+    {
+        if (glob.IsMatch(relPath)) return true;
+        int slash = relPath.IndexOf('/');
+        return slash >= 0 && glob.IsMatch(relPath.AsSpan(slash + 1));
+    }
+
+    /// <summary>A path as a user may write it ("data\a.pak", "/data/a.pak") in the form of an archive path.</summary>
+    public static string Normalize(string path) => path.Replace('\\', '/').TrimStart('/');
 }
 
 public sealed class RuleMatch
@@ -90,15 +109,23 @@ public sealed class Rule
 
     public bool NeedsAnalysis => Match.Kinds is { Length: > 0 };
 
+    /// <summary>A rule's path names the whole archive path, or the path below the chosen folder.</summary>
+    private static bool PathMatches(string path, string relPath)
+    {
+        if (string.Equals(path, relPath, StringComparison.OrdinalIgnoreCase)) return true;
+        int slash = relPath.IndexOf('/');
+        return slash >= 0 && relPath.AsSpan(slash + 1).Equals(path, StringComparison.OrdinalIgnoreCase);
+    }
+
     public bool Matches(string relPath, long size, FileAnalysis? a)
     {
         if (!Enabled) return false;
         var m = Match;
-        if (m.Path is not null && !string.Equals(m.Path, relPath, StringComparison.OrdinalIgnoreCase)) return false;
+        if (m.Path is not null && !PathMatches(Glob.Normalize(m.Path), relPath)) return false;
         if (m.Globs is { Length: > 0 })
         {
             _globs ??= m.Globs.Select(Glob.ToRegex).ToArray();
-            if (!_globs.Any(g => g.IsMatch(relPath))) return false;
+            if (!_globs.Any(g => Glob.IsMatch(g, relPath))) return false;
         }
         if (m.Regex is not null)
         {

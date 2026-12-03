@@ -56,7 +56,7 @@ public sealed class CompressionSettings
     public bool VerifyBlocks { get; set; } = true;
     [Setting("Store planner log in archive", Description = "Lets 'Explain' show why each pipeline was chosen (archive-relative paths only).", Order = 5)]
     public bool StorePlanLog { get; set; } = true;
-    [Setting("Exclude patterns", Description = "One glob per line, e.g. *.tmp or node_modules/**", Editor = SettingEditor.StringList, Order = 6)]
+    [Setting("Exclude patterns", Description = "One glob per line, e.g. *.tmp or node_modules/**. A pattern with / matches below the chosen folder (build/** is its build folder; /.env only its own .env); one without / matches a name anywhere.", Editor = SettingEditor.StringList, Order = 6)]
     public List<string> Excludes { get; set; } = ["Thumbs.db", "desktop.ini", "*.osmium-part-*", "*.osa.partial-*"];
     [Setting("Include hidden files", Order = 7)]
     public bool IncludeHidden { get; set; } = true;

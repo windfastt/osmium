@@ -33,7 +33,7 @@ Defaults for new archives.
 | **Solid block size**<br>0 = profile default (Balanced: 32 MiB). Larger blocks compress better, especially near-identical files or versions that would otherwise land in different blocks, but need more memory and run fewer blocks at once. | 0 | 0 – 1,024 MiB |  |
 | **Verify every block**<br>Decode each block and compare before writing it. Strongly recommended. | on |  | **caution** |
 | **Store planner log in archive**<br>Lets 'Explain' show why each pipeline was chosen (archive-relative paths only). | on |  |  |
-| **Exclude patterns**<br>One glob per line, e.g. *.tmp or node_modules/** | `Thumbs.db`, `desktop.ini`, `*.osmium-part-*`, `*.osa.partial-*` |  |  |
+| **Exclude patterns**<br>One glob per line, e.g. *.tmp or node_modules/**. A pattern with / matches below the chosen folder (build/** is its build folder; /.env only its own .env); one without / matches a name anywhere. | `Thumbs.db`, `desktop.ini`, `*.osmium-part-*`, `*.osa.partial-*` |  |  |
 | **Include hidden files**<br> | on |  |  |
 | **After a verified compression, move the originals to the Recycle Bin**<br>Needs Verify every block. Only files and folders the archive holds completely and unchanged move, and only on drives with a Recycle Bin; the job's log says why anything stays. When the Recycle Bin is full, Windows makes room by removing its oldest items, as it does for every delete. | off |  | **caution** |
 | **Use only the built-in encoders**<br>Compress LZMA and Zstandard with Osmium's own encoders instead of the faster native ones. Archives open the same either way. Osmium chooses when it first compresses after starting; a change after that applies from the next start. | off |  |  |

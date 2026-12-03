@@ -704,7 +704,7 @@ namespace Osmium.Cli
                 : Path.Combine(Path.GetDirectoryName(Path.GetFullPath(a.Positional[0]))!, Osmium.Core.Archives.ArchiveSources.StemOf(a.Positional[0]));
             if (a.Positional.Count == 1 && IsLink(dest)) return Fail(DerivedLink(dest));
             var patterns = IncludePatterns(a);
-            Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => x.IsMatch(e.Path));
+            Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => Glob.IsMatch(x, e.Path));
             using var r = Open(a, a.Positional[0]);
             if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
             var mode = a.Has("overwrite") ? OverwriteMode.Overwrite : a.Has("skip") ? OverwriteMode.Skip : OverwriteMode.Rename;
@@ -806,7 +806,7 @@ namespace Osmium.Cli
         {
             if (a.Positional.Count < 1) return Fail("usage: osmium t <archive>");
             var patterns = IncludePatterns(a);
-            Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => x.IsMatch(e.Path));
+            Func<ArchiveEntry, bool>? sel = patterns is null ? null : e => patterns.Any(x => Glob.IsMatch(x, e.Path));
             using var r = Open(a, a.Positional[0]);
             if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
             if (!a.Has("force")) CheckExpansion(r.Entries.Where(e => !e.IsDirectory && (sel?.Invoke(e) ?? true)).Sum(e => e.Size), r.FileLength);

@@ -103,7 +103,7 @@ public static class Scanner
                 return false;
             }
             foreach (var rx in excludes)
-                if (rx.IsMatch(rel) || rx.IsMatch(Path.GetFileName(rel))) return false;
+                if (Glob.IsMatch(rx, rel)) return false;
             return true;
         }
     }
