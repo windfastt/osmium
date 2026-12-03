@@ -42,12 +42,13 @@ public partial class JobsPage : UserControl, IPage
     private readonly Button _runPause = new() { Content = "Pause" }, _runCancel = new() { Content = "Cancel" };
     private readonly Card _result = new() { Name = "Result", IsVisible = false };
     private readonly Card _logCard = new() { Header = "Job log", Name = "JobLog", IsVisible = false, Margin = new Thickness(16, 0, 0, 0) };
-    private readonly TextBlock _log = new() { Classes = { "mono" }, TextWrapping = TextWrapping.NoWrap };
+    private readonly TextBlock _log = new() { Classes = { "mono" }, TextWrapping = TextWrapping.Wrap, Name = "Log" };
     private readonly Button _pause = new() { Content = "Pause" }, _resume = new() { Content = "Resume" }, _cancel = new() { Content = "Cancel" },
         _showOutput = new() { Content = "Show output" }, _clearFinished = new() { Content = "Clear finished" };
     private readonly Grid _details = new() { ColumnDefinitions = new ColumnDefinitions("*,*"), Margin = new Thickness(0, 16, 0, 0), MaxHeight = 280 };
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     private Guid? _selected, _logOf;
+    private string _fullLog = "";
     private bool _wide;
 
     public JobsPage() : this(HostLink.Offline()) { }
@@ -99,9 +100,10 @@ public partial class JobsPage : UserControl, IPage
 
         // The selected job: result and log side by side.
         var copy = new Button { Content = "Copy" };
-        copy.Click += async (_, _) => { if (TopLevel.GetTopLevel(this)?.Clipboard is { } c) await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(c, _log.Text ?? ""); };
+        copy.Click += async (_, _) => { if (TopLevel.GetTopLevel(this)?.Clipboard is { } c) await Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(c, _fullLog); };
         _logCard.HeaderContent = copy;
-        var logScroll = new ScrollViewer { Content = _log, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Auto };
+        // Long lines wrap (Copy takes the whole text); only the height scrolls.
+        var logScroll = new ScrollViewer { Content = _log, HorizontalScrollBarVisibility = Avalonia.Controls.Primitives.ScrollBarVisibility.Disabled };
         var logBox = new Border { Child = logScroll, Padding = new Thickness(8), CornerRadius = new CornerRadius(6) };
         logBox.Bind(Border.BackgroundProperty, this.GetResourceObservable(Tokens.Code));
         _logCard.Content = logBox;
@@ -320,6 +322,7 @@ public partial class JobsPage : UserControl, IPage
         try { lines = await _jobs.LogAsync(id); }
         catch (HostUnavailableException) { lines = []; }
         if (_selected != id) return;
+        _fullLog = string.Join(Environment.NewLine, lines.Select(DisplayText.Escape));
         _log.Text = string.Join(Environment.NewLine, lines.TakeLast(400).Select(DisplayText.Escape));
     }
 

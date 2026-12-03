@@ -42,7 +42,7 @@ public sealed class JobsPageTests : IDisposable
         string samples = Path.Combine(_root, "samples");
         Directory.CreateDirectory(samples);
         SampleFiles.Write(samples);
-        var id = await tray.Host.Jobs.EnqueueAsync(new JobRequest { Kind = JobKind.Compress, Inputs = [samples], Output = Path.Combine(_root, "samples.osa"), Profile = "fast" });
+        var id = await tray.Host.Jobs.EnqueueAsync(new JobRequest { Kind = JobKind.Compress, Inputs = [samples], Output = Path.Combine(_root, "samples.osa"), Profile = "balanced" });
         FakeTray.Until(() => tray.Host.Jobs.Snapshots.Any(j => j.Id == id && !j.IsActive));
         var w = Open(tray.Host, theme);
         var page = w.Page<JobsPage>(PageNames.Jobs);
@@ -56,6 +56,10 @@ public sealed class JobsPageTests : IDisposable
         Assert.Contains("Original", texts);
         var state = Render.Automation(page).Select(a => a.Name).ToList();
         Assert.Contains("Completed", state);
+        var log = w.GetVisualDescendants().OfType<TextBlock>().Single(t => t.Name == "Log");
+        Assert.Equal(Avalonia.Media.TextWrapping.Wrap, log.TextWrapping);
+        Assert.Contains("chose", log.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain(w.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>(), b => b.IsEffectivelyVisible && b.Orientation == Avalonia.Layout.Orientation.Horizontal);
         w.Close();
     });
 

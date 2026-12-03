@@ -100,6 +100,22 @@ public sealed class ArchiveNameTests : IDisposable
         }
     }
 
+    [Theory]
+    [InlineData("fast")]
+    [InlineData("balanced")]
+    public async Task ThePreviewNamesWhatThePlannerChoosesForTheSamples(string profile)
+    {
+        string dir = Path.Combine(_root, "samples");
+        Directory.CreateDirectory(dir);
+        var files = Osmium.Desktop.Samples.SampleFiles.Write(dir);
+        var s = new OsmiumSettings();
+        var po = JobManager.BuildPlanOptions(s, new JobRequest { Profile = profile }, new RuleSet(), null);
+        var plan = await new Planner(po).BuildAsync(Scanner.Scan([dir]), TestContext.Current.CancellationToken);
+        var chosen = plan.Groups.Select(g => "auto: " + CompressPreview.Short(g.Spec!)).ToHashSet();
+        var previews = files.Select(f => CompressPreview.PlanText(s, profile, [], new RuleSet(), Path.GetFileName(f), new FileInfo(f).Length, Sniffer.Analyze(f, 16), null)).ToHashSet();
+        Assert.Equal(chosen.Order(), previews.Order());
+    }
+
     [Fact]
     public void ARuleOrAPatchShowsInThePlan()
     {
