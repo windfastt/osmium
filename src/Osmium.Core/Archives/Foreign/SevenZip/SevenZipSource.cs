@@ -404,7 +404,16 @@ internal sealed class SevenZipSource : ForeignSource
         return d;
     }
 
-    public override void Dispose() => _handle.Dispose();
+    /// <summary>Closes the archive and wipes the AES keys it kept.</summary>
+    public override void Dispose()
+    {
+        lock (_keys)
+        {
+            foreach (var key in _keys.Values) System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+            _keys.Clear();
+        }
+        _handle.Dispose();
+    }
 
     private sealed class NonClosing(Stream inner) : ReadOnlyStream
     {

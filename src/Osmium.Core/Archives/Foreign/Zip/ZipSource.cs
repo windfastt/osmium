@@ -356,5 +356,10 @@ internal sealed class ZipSource : ForeignSource
         catch (DecoderFallbackException) { return null; }
     }
 
-    public override void Dispose() => _handle.Dispose();
+    /// <summary>Closes the archive and wipes the ZipCrypto password bytes it kept.</summary>
+    public override void Dispose()
+    {
+        if (_zipCryptoPassword is { } password) System.Security.Cryptography.CryptographicOperations.ZeroMemory(password);
+        _handle.Dispose();
+    }
 }
