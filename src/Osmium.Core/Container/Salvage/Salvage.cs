@@ -991,12 +991,18 @@ internal sealed class SalvageRun : IDisposable
     /// index flag), was made that way; and when no block authenticates while some failed authentication, the archive
     /// only claims to be encrypted. Either ends salvage before anything is written.
     /// </summary>
-    private static void RefuseUnprotectedBlocks(ArchiveIndex index, List<SalvageFrame> frames, SalvageFrame?[] chosen, long baseOffset)
+    private void RefuseUnprotectedBlocks(ArchiveIndex index, List<SalvageFrame> frames, SalvageFrame?[] chosen, long baseOffset)
     {
-        var at = frames.Where(f => f.EnclosingOffset is null).ToLookup(f => f.Offset);
+        // Read from the file at each place, not looked up among the frames found: the scan lists only so many frames
+        // that are set aside, and one left out, or one inside the bytes a damaged frame claims, must not hide a block
+        // made plaintext.
         foreach (var b in index.Blocks)
-            if (at[baseOffset + b.Offset].Any(f => f.Number == (ulong)b.Frame && f.FrameLength == b.FrameLength && (!f.Encrypted || f.IsIndex)))
+        {
+            if (_scanner.ReadFrameHeader(baseOffset + b.Offset) is { } fh && fh.Number == (ulong)b.Frame
+                && Osa.FrameHeaderSize + fh.BodyLength == b.FrameLength
+                && ((fh.Flags & Osa.FrameFlagEncrypted) == 0 || (fh.Flags & Osa.FrameFlagIndex) != 0))
                 throw new ModifiedArchiveException();
+        }
         if (index.Blocks.Count > 0 && chosen.All(c => c is null) && frames.Any(f => !f.IsIndex && f.FailedAuthentication))
             throw new ModifiedArchiveException();
     }

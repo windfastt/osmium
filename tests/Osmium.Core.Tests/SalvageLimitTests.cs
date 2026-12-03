@@ -118,6 +118,41 @@ public sealed class SalvageLimitTests
         Assert.Contains(res.Notes, n => n.Contains($"{2900:N0}") && n.Contains("not listed"));
     }
 
+    /// <summary>A frame header that checks out (marker and CRC), whatever follows it.</summary>
+    private static byte[] FrameHeader(uint flags, ulong number, long bodyLength)
+    {
+        var h = new byte[Osa.FrameHeaderSize];
+        Osa.FrameMagic.CopyTo(h);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(h.AsSpan(4), flags);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(h.AsSpan(8), number);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(h.AsSpan(16), bodyLength);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(h.AsSpan(24), Osa.Crc(h.AsSpan(0, 24)));
+        return h;
+    }
+
+    [Fact]
+    public void ABlockMadePlaintextBehindManyStrayFramesStillRefusesTheArchive()
+    {
+        using var t = new TempDir();
+        var rnd = new Random(3);
+        var files = Enumerable.Range(0, 3).Select(i => ($"f{i}.bin", Enumerable.Range(0, 4000).Select(_ => (byte)rnd.Next()).ToArray())).ToList();
+        string archive = Write(t.Sub("enc.osa"), files, options: new OsaWriterOptions { Password = "pw", KdfIterations = 1000 });
+        List<BlockInfo> blocks;
+        using (var r = OsaReader.Open(archive, () => "pw")) blocks = [.. r.Blocks];
+        var b = File.ReadAllBytes(archive);
+        // Block 2's frame header without the encrypted flag, at the place the authenticated index gives.
+        FrameHeader(0, 2, blocks[2].FrameLength - Osa.FrameHeaderSize).CopyTo(b, blocks[2].Offset);
+        // Block 1's bytes replaced by empty plaintext frames, each set aside at once, right up to it.
+        Array.Clear(b, (int)blocks[1].Offset, (int)blocks[1].FrameLength);
+        for (long at = blocks[1].Offset; at + Osa.FrameHeaderSize <= blocks[2].Offset; at += Osa.FrameHeaderSize)
+            FrameHeader(0, 7, 0).CopyTo(b, at);
+        File.WriteAllBytes(t.Sub("downgraded.osa"), b);
+
+        string dest = t.Sub("out");
+        Assert.Throws<Osmium.Core.Crypto.ModifiedArchiveException>(() => Salvage.Run(t.Sub("downgraded.osa"), dest, () => "pw", new SalvageOptions { MaxIgnoredInARow = 20 }, Ct));
+        Assert.False(Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any());
+    }
+
     [Fact]
     public void AFileWhoseOtherBlockFailsToDecodeIsLostNotWaitingForANewerVersion()
     {
