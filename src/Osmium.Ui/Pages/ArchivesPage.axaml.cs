@@ -66,7 +66,11 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         _files.RowText = r => [DisplayText.Escape(((ArchiveRow)r).Name)];
         _files.Columns = Columns(search: false, packed: false, method: true);
         _files.SortBy(_nameColumn!, descending: false);
-        _files.SelectionChanged += (_, _) => UpdateSelection();
+        _files.SelectionChanged += (_, _) =>
+        {
+            if (!_preparing) _readyText = null; // the line about prepared files belongs to the selection it was made for
+            UpdateSelection();
+        };
         _files.RowActivated += (_, r) => _ = ActivateAsync((ArchiveRow)r);
         _files.AddHandler(KeyDownEvent, OnListKey, RoutingStrategies.Tunnel);
         _files.AddHandler(PointerPressedEvent, OnListPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -446,6 +450,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     {
         _prepareCts?.Cancel();
         _prepared = null;
+        _readyText = null;
         _shown?.Dispose();
         _shown = null;
         RemoveBanners(keepChanged: true);

@@ -637,6 +637,22 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
             await Settle(p.CopyFilesAsync());
             Assert.Equal(dragged, copied); // the same prepared files, not extracted again
             Assert.Equal("Copied 2 files. They can be pasted until Osmium exits.", p.SelectionLine);
+            // Another selection gets its own line back; so does the folder after a close and a reopen.
+            p.FileList.Inner.SelectedItems!.Remove(Row(p, "photo2.png"));
+            Pump();
+            Assert.StartsWith("1 file", p.SelectionLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("Copied", p.SelectionLine, StringComparison.Ordinal);
+            p.FileList.Inner.SelectedItems!.Add(Row(p, "photo2.png"));
+            await Settle(p.CopyFilesAsync());
+            p.CloseArchive();
+            await Settle(p.OpenArchiveAsync(fx.Nested));
+            p.EnterFolder(p.Shown!.Tree.Find("docs")!);
+            Pump();
+            Assert.Equal("2 items in this folder", p.SelectionLine);
+            p.EnterFolder(p.Shown!.Tree.Find("docs/img")!);
+            p.FileList.Inner.SelectedItems!.Add(Row(p, "photo1.png"));
+            p.FileList.Inner.SelectedItems!.Add(Row(p, "photo2.png"));
+            Pump();
             // Over the limit: a banner, no drag.
             ArchivesPage.Limits = (1, 1L << 20);
             dragged = null;
