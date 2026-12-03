@@ -690,7 +690,7 @@ public sealed class JobManager : IDisposable
     /// <summary>Records what a compress job left out: the scan's skipped inputs plus <paramref name="more"/>.</summary>
     private static void LeftOutOfScan(Job j, ScanResult scan, int moreCount, IReadOnlyList<string> more)
     {
-        var lines = scan.Skipped.Concat(more).Select(DisplayText.Escape).ToList();
+        var lines = scan.Skipped.Concat(more).Select(DisplayText.Message).ToList();
         foreach (var l in lines) j.Add("left out: " + l);
         j.LeftOut = scan.Skipped.Count + moreCount;
         j.LeftOutDetails = Capped(lines, j.LeftOut);
@@ -920,7 +920,7 @@ public sealed class JobManager : IDisposable
             try
             {
                 using var source = Open(j, archive, st, limits, ct);
-                foreach (var w in source.Warnings) { j.Warnings++; j.Add("warning: " + DisplayText.Escape(w)); }
+                foreach (var w in source.Warnings) { j.Warnings++; j.Add("warning: " + DisplayText.Message(w)); }
                 return operation(source);
             }
             catch (WrongPasswordException)
@@ -1000,7 +1000,7 @@ public sealed class JobManager : IDisposable
         var limits = ImportLimits.Default with { MemoryBudgetBytes = MemoryBudget(s) };
         var st = new OpenState { FirstPassword = password };
         password = null;
-        // A queued job that was paused waits here; once it runs it cannot stop in the middle.
+        // A queued job that was paused waits here; once it runs, extraction stops at its next checkpoint while paused.
         j.Gate.WaitIfPaused(ct);
 
         var progress = new SyncProgress<ExtractProgress>(p =>
@@ -1076,11 +1076,11 @@ public sealed class JobManager : IDisposable
         j.Out = fileLength;
         j.Unverified = res.Unverified;
         j.Warnings += res.Warnings.Count;
-        foreach (var w in res.Warnings) j.Add("warning: " + DisplayText.Escape(w));
-        foreach (var e in res.Errors) j.Add("error: " + DisplayText.Escape(e));
+        foreach (var w in res.Warnings) j.Add("warning: " + DisplayText.Message(w));
+        foreach (var e in res.Errors) j.Add("error: " + DisplayText.Message(e));
         if (res.Renamed > 0) j.Add($"{res.Renamed} file(s) got a free name beside an existing one");
         j.LeftOut = res.LeftOut;
-        j.LeftOutDetails = Capped(res.Errors.Select(DisplayText.Escape).ToList(), res.LeftOut);
+        j.LeftOutDetails = Capped(res.Errors.Select(DisplayText.Message).ToList(), res.LeftOut);
         if (res.FilesFailed > 0 || res.NeedNewerVersion > 0)
         {
             int newer = res.NeedNewerVersion, damaged = res.FilesFailed;
@@ -1157,7 +1157,7 @@ public sealed class JobManager : IDisposable
         var before = st.AllowLargeExpansion ? null : Existing(target);
         var request = new ArchiveExtractRequest
         {
-            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace,
+            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace, Gate = j.Gate,
             Limits = limits with { AllowLargeExpansion = st.AllowLargeExpansion, MemoryBudgetBytes = st.MemoryBudget ?? limits.MemoryBudgetBytes },
         };
         try

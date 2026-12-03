@@ -180,7 +180,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         if (_shown is null)
         {
             ArchiveName.Text = DisplayText.Escape(System.IO.Path.GetFileName(full));
-            ArchiveFolder.FullText = DisplayText.Escape(System.IO.Path.GetDirectoryName(full) ?? "");
+            ArchiveFolder.FullText = DisplayText.Message(System.IO.Path.GetDirectoryName(full) ?? "");
             _empty.Glyph = "Archive";
             _empty.Title = "Opening the archive"; // the name is in the summary, in UserText
             _empty.Hint = null;
@@ -199,7 +199,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         try { outcome = await Task.Run(() => flow.Run(cts.Token)); }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
-            outcome = new OpenOutcome(null, null, new OpenBanner(BannerTone.Error, DisplayText.Escape(e.Message)), false);
+            outcome = new OpenOutcome(null, null, new OpenBanner(BannerTone.Error, DisplayText.Message(e.Message)), false);
         }
         if (!ReferenceEquals(cts, _openCts))
         {
@@ -230,7 +230,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         {
             source.Dispose();
             CloseArchive();
-            ShowError(DisplayText.Escape(e.Message));
+            ShowError(DisplayText.Message(e.Message));
             return;
         }
         CloseArchive();
@@ -346,11 +346,11 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         Summary.IsVisible = true;
         ArchiveName.Text = DisplayText.Escape(shown.Name);
         AutomationProperties.SetName(ArchiveName, shown.Name);
-        ArchiveFolder.FullText = DisplayText.Escape(System.IO.Path.GetDirectoryName(shown.Path) ?? "");
+        ArchiveFolder.FullText = DisplayText.Message(System.IO.Path.GetDirectoryName(shown.Path) ?? "");
         FillTags(shown);
         FillSummary(shown);
         foreach (var w in shown.Warnings.Distinct())
-            AddBanner(BannerKind.Warning, DisplayText.Escape(w), "Test", () => _ = TestAsync());
+            AddBanner(BannerKind.Warning, DisplayText.Message(w), "Test", () => _ = TestAsync());
         FillBlocks(shown);
         _nodes.Clear();
         var root = new OsmiumTreeNode(DisplayText.Escape(shown.Name), t.Root, "Archive");
@@ -406,7 +406,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         BlocksCard.IsVisible = false; // shown from More: it takes room the file list needs
         if (s.BlockLines is null) return;
         var text = new System.Text.StringBuilder();
-        foreach (var d in s.Details) text.Append(d.Label).Append(": ").AppendLine(DisplayText.Escape(d.Value));
+        foreach (var d in s.Details) text.Append(d.Label).Append(": ").AppendLine(DisplayText.Escape(d.Value, DisplayText.MetadataMax));
         text.AppendLine();
         foreach (var l in s.BlockLines) text.AppendLine(l);
         if (s.PlanLog is { Length: > 0 } plan) text.AppendLine().AppendLine("Planner log").AppendLine(DisplayText.Escape(plan));
@@ -446,6 +446,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     {
         _prepareCts?.Cancel();
         _prepared = null;
+        _readyText = null;
         _shown?.Dispose();
         _shown = null;
         RemoveBanners(keepChanged: true);
@@ -499,7 +500,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         _nameColumn ??= new OsmiumListColumn<ArchiveRow>("Name", r => DisplayText.Escape(r.Name), By(RowSort.Name), ColumnClass.Flex, cell: NameCell);
         _sizeColumn ??= new OsmiumListColumn<ArchiveRow>("Size", r => r.Size is { } s ? Amounts.Size(s) : "", By(RowSort.Size), ColumnClass.Number, 88);
         _packedColumn ??= new OsmiumListColumn<ArchiveRow>("Packed", r => r.PackedSize is { } s ? Amounts.Size(s) : "", By(RowSort.Packed), ColumnClass.Number, 88);
-        _modifiedColumn ??= new OsmiumListColumn<ArchiveRow>("Modified", r => r.ModifiedUtc is { } m ? m.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.CurrentCulture) : "",
+        _modifiedColumn ??= new OsmiumListColumn<ArchiveRow>("Modified", r => Osmium.Core.Text.DateText.Local(r.ModifiedUtc),
             By(RowSort.Modified), ColumnClass.Text, 152);
         _typeColumn ??= new OsmiumListColumn<ArchiveRow>("Type", TypeOf, By(RowSort.Type), ColumnClass.Text, 104);
         _methodColumn ??= new OsmiumListColumn<ArchiveRow>("Method", r => r.Method is { } m ? DisplayText.Escape(m) : "", By(RowSort.Method), ColumnClass.Text, 128);
@@ -637,6 +638,8 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
             return;
         }
         var selected = SelectedRows();
+        // The line about prepared files belongs to the selection it was made for.
+        if (_readyText is not null && _readyFor != _shown.Path + "|" + SelectionKey(selected)) _readyText = null;
         string here = _results is { } r
             ? (r.More > 0
                 ? $"{r.Rows.Count.ToString("N0", CultureInfo.InvariantCulture)} matches shown, and {r.More.ToString("N0", CultureInfo.InvariantCulture)} more. Narrow the search to see them."
@@ -928,7 +931,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         catch (OperationCanceledException) { reason = null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            reason = DisplayText.Escape(e.Message);
+            reason = DisplayText.Message(e.Message);
         }
         finally
         {
@@ -1011,7 +1014,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         try { ChangedCopies.SaveAll(changed, folder, out failed); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            ShowError("The copies could not be saved: " + DisplayText.Escape(e.Message));
+            ShowError("The copies could not be saved: " + DisplayText.Message(e.Message));
             return;
         }
         foreach (var c in changed.Where(c => !failed.Contains(c.Name))) _saved.Add(Stamp(c));
@@ -1038,6 +1041,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private Point _pressAt;
     private bool _preparing;
     private string? _readyText;
+    private string? _readyFor;
 
     private void OnListPointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -1083,6 +1087,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     {
         var p = _prepared;
         _readyText = $"Ready: {Amounts.Files(p?.Files ?? files.Count)} ({Amounts.Size(p?.Bytes ?? 0)}). Drag them again, or press Ctrl+C.";
+        _readyFor = p?.Key;
         UpdateSelection();
     }
 
@@ -1096,6 +1101,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
             await clipboard.SetDataAsync(data);
         else return;
         _readyText = $"Copied {Amounts.Files(_prepared?.Files ?? files.Count)}. They can be pasted until Osmium exits.";
+        _readyFor = _prepared?.Key;
         UpdateSelection();
     }
 
@@ -1172,7 +1178,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
                     paths = top;
                     _prepared = new Prepared(key, top, summary.Bytes ?? 0, written.Count, op);
                 }
-                if (result.LeftOut > 0) ShowInfo($"{Amounts.Files(result.LeftOut)} could not be prepared: " + DisplayText.Escape(result.Errors.FirstOrDefault() ?? "see Test for details."));
+                if (result.LeftOut > 0) ShowInfo($"{Amounts.Files(result.LeftOut)} could not be prepared: " + DisplayText.Message(result.Errors.FirstOrDefault() ?? "see Test for details."));
             }
             else if (outcome is { Status: RetryStatus.Changed }) ArchiveChanged();
             else if (outcome is { Status: RetryStatus.WrongPassword } w) ShowError(w.Message!);
@@ -1180,7 +1186,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         catch (OperationCanceledException) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or NotSupportedException)
         {
-            ShowError(DisplayText.Escape(e.Message));
+            ShowError(DisplayText.Message(e.Message));
         }
         finally
         {
@@ -1309,7 +1315,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
                 if (result.Refused is { } why && expansion < double.PositiveInfinity && why.Contains("expands", StringComparison.Ordinal))
                 {
                     dialog.Hide();
-                    if (!await ExpansionPrompt.AskText(System.IO.Path.GetFileName(archive), DisplayText.Escape(why))) break;
+                    if (!await ExpansionPrompt.AskText(System.IO.Path.GetFileName(archive), DisplayText.Message(why))) break;
                     expansion = double.PositiveInfinity;
                     if (Ui.Unattended is null) dialog.Show();
                     continue;
@@ -1320,7 +1326,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         catch (OperationCanceledException) { result = null; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or PasswordRequiredException or WrongPasswordException)
         {
-            ShowError(e is WrongPasswordException ? "Wrong password. Nothing was recovered." : DisplayText.Escape(e.Message));
+            ShowError(e is WrongPasswordException ? "Wrong password. Nothing was recovered." : DisplayText.Message(e.Message));
         }
         finally
         {

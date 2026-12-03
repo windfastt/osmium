@@ -67,7 +67,7 @@ internal sealed class SalvageRun : IDisposable
         _ct = ct;
         _src = new SalvageSource(archive);
         _zoneMark = Extractor.ReadZone(archive); // once, with the archive open
-        _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct);
+        _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct) { MaxIgnoredInARow = o.MaxIgnoredInARow };
     }
 
     public void Dispose()
@@ -109,6 +109,9 @@ internal sealed class SalvageRun : IDisposable
         // 2. Every frame from the start of the file, verified on the way: where a header was found does not decide where
         // this archive's frames are (an archive stored in a block has a header of its own).
         var frames = _scanner.ScanAll(0);
+        if (_scanner.Unrecorded > 0)
+            _notes.Add($"{_scanner.Unrecorded:N0} more frame headers were found after {_scanner.MaxIgnoredInARow:N0} in a row that "
+                + "could not be this archive's or were not checked; they were set aside and are not listed.");
         if (encrypted && frames.Any(f => f.State == SalvageFrameState.Ignored && f.Problem == FrameScanner.PlaintextInEncrypted))
             _notes.Add($"The archive counts as encrypted ({encryptedBecause}), so frames that are not encrypted were not written: "
                 + "they are not protected as Osmium protects encrypted archives. "
@@ -133,6 +136,11 @@ internal sealed class SalvageRun : IDisposable
         }
         else blocks = DumpBlocks(frames);
         string? refused = _refused;
+
+        // The footer is part of the archive: missing, or not pointing at the file list before it, it is damage, even
+        // when every file comes back. Without the file list, the note on the blocks says so instead.
+        string? footerProblem = FooterProblem(probe);
+        if (footerProblem is not null && index is not null) _notes.Add(footerProblem);
 
         var (unrecognized, ranges) = Unrecognized(frames, probe, indexFrame);
         var result = new SalvageResult
@@ -162,9 +170,41 @@ internal sealed class SalvageRun : IDisposable
             Notes = _notes,
             Warnings = [.. _warnings],
             Refused = refused,
+            FooterProblem = footerProblem,
         };
         if (index is null && refused is null) WriteReport(result);
         return result;
+    }
+
+    /// <summary>
+    /// Refuses (writing nothing) when <paramref name="bytes"/>, what would be written, is more than
+    /// <see cref="SalvageOptions.MaxExpansion"/> times the archive's size: the data in a file can produce no more than
+    /// that, however the file list or the frames describe it (a block of 1 GiB of zeros takes a few kilobytes).
+    /// </summary>
+    private bool ExpandsTooMuch(long bytes, string what)
+    {
+        double ratio = (double)bytes / Math.Max(1, _src.Length);
+        if (ratio <= _o.MaxExpansion) return false;
+        _refused = $"{what} would be {ratio:F0}× the size of the archive (highly compressible data, or a decompression bomb)";
+        return true;
+    }
+
+    /// <summary>
+    /// Null when the footer at the end of the file checks out and points at an index frame of its length right before
+    /// it (at its offset, when the header says where the archive starts) naming this archive; otherwise why not.
+    /// </summary>
+    private string? FooterProblem(HeaderProbe probe)
+    {
+        if (probe.EndFooter is not { } ft) return "The end of the archive is missing: its footer was not found.";
+        long at = _src.Length - Osa.FooterSize - ft.IndexLength;
+        bool placed = ft.IndexLength >= Osa.FrameHeaderSize && at >= 0
+            && _scanner.ReadFrameHeader(at) is { } fh && fh.Number == Osa.IndexFrameNumber && (fh.Flags & Osa.FrameFlagIndex) != 0
+            && fh.BodyLength == ft.IndexLength - Osa.FrameHeaderSize
+            && (probe.Header is null || probe.Offset + ft.IndexOffset == at);
+        if (!placed) return "The footer at the end of the archive does not point at its file list: the end of the archive is damaged.";
+        if (probe.Header is { } h && BinaryPrimitives.ReadUInt64LittleEndian(h.ArchiveId) != ft.IdPrefix)
+            return "The footer at the end of the file names another archive: the end of the archive is damaged.";
+        return null;
     }
 
     /// <summary>Refuses (writing nothing) when the destination lacks the space for <paramref name="bytes"/>.</summary>
@@ -377,7 +417,7 @@ internal sealed class SalvageRun : IDisposable
 
         string password0 = Ask(password);
         PasswordKdf.CheckPasswordText(password0, creating: false);
-        bool anyVerifierMatched = false;
+        bool anyVerifierMatched = false, tooFew = false;
         foreach (var c in admitted)
         {
             var key = ArchiveKey.Derive(password0, c.Info, run);
@@ -393,9 +433,13 @@ internal sealed class SalvageRun : IDisposable
             }
             foreach (var id in ids)
             {
-                bool? authenticates = _scanner.Authenticates(key, id);
-                if (authenticates != true && !(authenticates is null && verifierMatches)) continue;
+                // A password the check value refuses is used only when more than one frame authenticates under it.
+                int? authenticated = _scanner.Authenticated(key, id, verifierMatches ? 1 : 2);
+                if (!verifierMatches && authenticated == 1) tooFew = true;
+                if (verifierMatches ? authenticated == 0 : authenticated is not >= 2) continue;
                 _notes.Add("The archive header is damaged, but the key-derivation data and archive id read from it authenticate the frames.");
+                if (!verifierMatches)
+                    _notes.Add($"The password did not match the check value in the damaged header; it was used because {authenticated} frames authenticate under it.");
                 // The index binds the exact header bytes: try the header as found and as a writer would have made it.
                 var rebuilt = new List<byte[]>();
                 if (probe.Repaired is { } repaired) rebuilt.Add(repaired.Raw);
@@ -409,6 +453,9 @@ internal sealed class SalvageRun : IDisposable
         }
         problem = anyVerifierMatched
             ? "the archive header is damaged: the password matches it, but the archive id needed to authenticate the frames does not"
+            : tooFew
+            ? "the archive header is damaged, and the password did not match its check value; a single frame authenticates "
+              + "under it, and a password the header does not confirm needs more than one"
             : "the archive header is damaged, and the password could not be confirmed against it (a wrong password, or damaged key-derivation data)";
         return null;
 
@@ -503,36 +550,61 @@ internal sealed class SalvageRun : IDisposable
         ulong? idPrefix = probe.IdPrefix;
         var candidates = new List<IndexCandidate>();
         // The frames that another archive's index lists are that archive's: they never stand for this archive's blocks.
-        void Disown(IndexCandidate c)
+        // Which frames those are is settled once this archive's index is chosen: a frame it places where its block
+        // belongs is its own, whatever another index in the file lists (two archives can hold the same blocks).
+        var disowning = new List<IndexCandidate>();
+        void Disown(IndexCandidate c) => disowning.Add(c);
+        void SettleDisowned(IndexCandidate? claimant)
         {
-            foreach (var b in frames)
-                if (b.Intact && b.ForeignIndexOffset is null && b.Offset >= c.BlocksEnd - c.Span && b.Offset < c.BlocksEnd && Lists(c.Index, b))
-                    b.ForeignIndexOffset = c.Frame.Offset;
+            // Where the index places its blocks, as RecoverFiles matches them: from the header's start.
+            long baseOffset = probe.Header is not null ? probe.Offset : 0;
+            var placed = new HashSet<SalvageFrame>();
+            if (claimant is not null)
+                foreach (var b in frames)
+                    if (b.Intact && Lists(claimant.Index, b) && b.Offset == baseOffset + claimant.Index.Blocks[(int)b.Number].Offset)
+                        placed.Add(b);
+            foreach (var c in disowning)
+                foreach (var b in frames)
+                    if (b.Intact && b.ForeignIndexOffset is null && !placed.Contains(b) && b.Offset >= c.BlocksEnd - c.Span && b.Offset < c.BlocksEnd
+                        && Lists(c.Index, b))
+                        b.ForeignIndexOffset = c.Frame.Offset;
         }
         var foreignIndexes = new List<IndexCandidate>();
-        foreach (var f in all.Where(f => f.State == SalvageFrameState.Verified))
+        // Copies of one index frame are decoded once, and at most MaxIndexCandidates different ones are: a crafted file
+        // can hold any number of them, and each could take a whole decode. The frames a footer follows come first, the
+        // one at the end of the file before all, so that the file list a footer points to is always among them.
+        var decoded = new List<(SalvageFrame First, ArchiveIndex? Index, NewerVersionException? Newer, string? Damage)>();
+        bool capped = false;
+        var verified = all.Where(f => f.State == SalvageFrameState.Verified)
+            .Select(f => (Frame: f, Footer: FooterInfo.At(_src, f.Offset + f.FrameLength) is { } ft && ft.IndexLength == f.FrameLength ? ft : (FooterInfo?)null))
+            .OrderByDescending(v => v.Footer is not null && v.Frame.Offset + v.Frame.FrameLength + Osa.FooterSize == _src.Length)
+            .ThenByDescending(v => v.Footer is not null).ThenByDescending(v => v.Frame.Offset).ToList();
+        foreach (var (f, footer) in verified)
         {
-            var footer = FooterInfo.At(_src, f.Offset + f.FrameLength);
-            if (footer is { } ft && ft.IndexLength != f.FrameLength) footer = null;
             bool foreign = footer is { } named && idPrefix is { } id && named.IdPrefix != id;
-            var raw = DecodeOrReject(f);
-            if (raw is null) continue;
-            ArchiveIndex index;
-            try
+            int known = decoded.FindIndex(d => f.SameContent(d.First));
+            if (known < 0)
             {
-                index = ArchiveIndex.Deserialize(raw, headerLength, _o.Registry);
+                if (decoded.Count >= _o.MaxIndexCandidates)
+                {
+                    f.Reject(SalvageFrameState.Ignored, $"not checked: more than {_o.MaxIndexCandidates} different file lists were found");
+                    capped = true;
+                    continue;
+                }
+                decoded.Add(DecodeIndex(f, headerLength));
+                known = decoded.Count - 1;
             }
-            catch (NewerVersionException e)
+            var (_, decodedIndex, newer, damage) = decoded[known];
+            if (decodedIndex is not { } index)
             {
-                f.NeedsNewerVersion(e);
+                if (f != decoded[known].First)
+                {
+                    if (newer is not null) f.NeedsNewerVersion(newer);
+                    else f.Reject(SalvageFrameState.Damaged, damage);
+                }
                 continue;
             }
-            catch (Exception e) when (e is not (OperationCanceledException or OutOfMemoryException))
-            {
-                // Authentic but malformed (a writer bug or a crafted archive): fall back to block files.
-                f.Reject(SalvageFrameState.Damaged, "the index is unreadable: " + e.Message.TrimEnd('.'));
-                continue;
-            }
+            f.Decoded = true;
             long span = index.Blocks.Count == 0 ? 0 : index.Blocks[^1].Offset + index.Blocks[^1].FrameLength - headerLength;
             bool atEnd = footer is not null && f.Offset + f.FrameLength + Osa.FooterSize == _src.Length;
             // An encrypted index that authenticated is this archive's: its tag binds the exact header bytes.
@@ -547,6 +619,9 @@ internal sealed class SalvageRun : IDisposable
             }
             else candidates.Add(candidate);
         }
+        if (capped)
+            _notes.Add($"More than {_o.MaxIndexCandidates} different file lists were found in this file; only the first "
+                + $"{_o.MaxIndexCandidates}, those a footer follows first, were checked.");
         // A copy of an index frame (a spare copy, container 1.1) belongs to the archive the index frame belongs to.
         foreach (var c in candidates.Where(c => foreignIndexes.Any(o => c.Frame.SameContent(o.Frame))).ToList())
         {
@@ -606,6 +681,7 @@ internal sealed class SalvageRun : IDisposable
         }
         var best = eligible.OrderByDescending(c => c.AtEnd).ThenByDescending(c => c.Vouched)
             .ThenByDescending(c => outside.Count(b => Lists(c.Index, b))).ThenByDescending(c => c.Frame.Offset).FirstOrDefault();
+        SettleDisowned(best);
         if (best is not null)
         {
             foreach (var c in eligible.Where(c => c != best)) c.Frame.Reject(SalvageFrameState.Ignored, $"the index at offset {best.Frame.Offset:N0} was used");
@@ -627,13 +703,45 @@ internal sealed class SalvageRun : IDisposable
         return (null, null, problem);
     }
 
+    /// <summary>Decodes an index frame and reads its file list; on failure marks the frame and says why.</summary>
+    private (SalvageFrame First, ArchiveIndex? Index, NewerVersionException? Newer, string? Damage) DecodeIndex(SalvageFrame f, long headerLength)
+    {
+        _o.OnIndexDecode?.Invoke(f.Offset);
+        var raw = DecodeOrReject(f);
+        if (raw is null) return (f, null, null, f.Problem);
+        try
+        {
+            return (f, ArchiveIndex.Deserialize(raw, headerLength, _o.Registry), null, null);
+        }
+        catch (NewerVersionException e)
+        {
+            f.NeedsNewerVersion(e);
+            return (f, null, e, null);
+        }
+        catch (Exception e) when (e is not (OperationCanceledException or OutOfMemoryException))
+        {
+            // Authentic but malformed (a writer bug or a crafted archive): fall back to block files.
+            f.Reject(SalvageFrameState.Damaged, "the index is unreadable: " + e.Message.TrimEnd('.'));
+            return (f, null, null, f.Problem);
+        }
+    }
+
     /// <summary>Whether a block frame is the block this index lists under its number: same frame length, raw size and pipeline.</summary>
-    private static bool Lists(ArchiveIndex index, SalvageFrame f) =>
+    private bool Lists(ArchiveIndex index, SalvageFrame f) =>
         !f.IsIndex && f.Number < (ulong)index.Blocks.Count && Matches(index.Blocks[(int)f.Number], f);
 
-    private static bool Matches(BlockInfo info, SalvageFrame f) =>
+    /// <summary>Each descriptor serialized once: frames and indexes are compared many times over.</summary>
+    private readonly Dictionary<BlockDescriptor, byte[]> _descriptorBytes = new(ReferenceEqualityComparer.Instance);
+
+    private byte[] Bytes(BlockDescriptor d)
+    {
+        if (!_descriptorBytes.TryGetValue(d, out var bytes)) _descriptorBytes[d] = bytes = d.Serialize();
+        return bytes;
+    }
+
+    private bool Matches(BlockInfo info, SalvageFrame f) =>
         f.FrameLength == info.FrameLength && f.RawSize == info.RawSize
-        && f.Descriptor is { } d && d.Serialize().AsSpan().SequenceEqual(info.Descriptor.Serialize());
+        && f.Descriptor is { } d && Bytes(d).AsSpan().SequenceEqual(Bytes(info.Descriptor));
 
     private bool FooterAt(long at) => FooterInfo.At(_src, at) is not null;
 
@@ -721,6 +829,8 @@ internal sealed class SalvageRun : IDisposable
         var planner = new TargetNames(_dest, names, own.Values, null, ArchiveIdentity);
         var planned = new List<FileJob>();
         var folders = new List<(ArchiveEntry Entry, string Path)>();
+        // Files whose only obstacle is a newer version: lost instead if one of their other blocks fails to decode.
+        var waiting = new List<ArchiveEntry>();
         foreach (var e in index.Entries) // index order: parents before children
         {
             if (!e.IsDirectory) _filesTotal++;
@@ -731,7 +841,7 @@ internal sealed class SalvageRun : IDisposable
                 var blocked = e.Segments.Select(s => s.Frame).Distinct()
                     .Where(k => chosen[k] is not { State: SalvageFrameState.Verified }).ToList();
                 if (blocked.Any(k => Status(k).State != SalvageBlockState.NeedsNewerVersion)) { _lost.Enqueue(new(e.Path, Needs(blocked))); continue; }
-                if (blocked.Count > 0) { _newer.Enqueue(new(e.Path, Needs(blocked))); continue; }
+                if (blocked.Count > 0) { waiting.Add(e); continue; }
             }
             var t = planner.Plan(path, e.IsDirectory, _o.Overwrite, TargetNames.SpelledOtherwise(_dest, e.Path, path));
             switch (t.Outcome)
@@ -747,7 +857,13 @@ internal sealed class SalvageRun : IDisposable
                     break;
             }
         }
-        if (NoRoom(planned.Sum(j => j.Entry.Size))) return [];
+        long toWrite = planned.Sum(j => j.Entry.Size);
+        if (ExpandsTooMuch(toWrite, "the recovered files") || NoRoom(toWrite))
+        {
+            foreach (var e in waiting)
+                _newer.Enqueue(new(e.Path, Needs(e.Segments.Select(s => s.Frame).Where(k => chosen[k] is not { State: SalvageFrameState.Verified }))));
+            return [];
+        }
 
         var created = new List<string>(); // folders this run created
         try { Extractor.CreateFolder(_dest, created); }
@@ -815,7 +931,15 @@ internal sealed class SalvageRun : IDisposable
         }
         // Times and attributes only on folders this run created, never System or ReadOnly (as extraction does).
         Extractor.ApplyCreatedFolderMetadata(folders, created, names, eo);
+        foreach (var e in waiting)
+        {
+            var missing = Blocked(e);
+            if (missing.Any(k => Status(k).State != SalvageBlockState.NeedsNewerVersion)) _lost.Enqueue(new(e.Path, Needs(missing)));
+            else _newer.Enqueue(new(e.Path, Needs(missing)));
+        }
         return [.. Enumerable.Range(0, n).Select(Status)];
+
+        List<int> Blocked(ArchiveEntry e) => [.. e.Segments.Select(s => s.Frame).Distinct().Where(k => chosen[k] is not { Decoded: true })];
 
         void Complete(FileJob j)
         {
@@ -881,7 +1005,7 @@ internal sealed class SalvageRun : IDisposable
     /// The intact frame for one block of the index: same number, frame length, raw size and pipeline as the index says;
     /// preferring the expected offset, then frames outside damaged ones, then the first. The others are set aside.
     /// </summary>
-    private static SalvageFrame? Match(BlockInfo info, IEnumerable<SalvageFrame> candidates, long baseOffset)
+    private SalvageFrame? Match(BlockInfo info, IEnumerable<SalvageFrame> candidates, long baseOffset)
     {
         long expected = baseOffset + info.Offset;
         var usable = candidates.Where(f => f.Intact && f.State is SalvageFrameState.Verified or SalvageFrameState.NeedsNewerVersion).ToList();
@@ -1002,13 +1126,7 @@ internal sealed class SalvageRun : IDisposable
         }
         // A block of 1 GiB of zeros takes a few kilobytes: without an index nothing else bounds what this writes.
         long total = plan.Sum(f => Math.Max(0, f.RawSize));
-        double ratio = (double)total / Math.Max(1, _src.Length);
-        if (ratio > _o.MaxExpansion)
-        {
-            _refused = $"the block files would be {ratio:F0}× the size of the archive (highly compressible data, or a decompression bomb)";
-            return [];
-        }
-        if (NoRoom(total)) return [];
+        if (ExpandsTooMuch(total, "the block files") || NoRoom(total)) return [];
 
         Directory.CreateDirectory(_dest);
         UseZone();
@@ -1134,17 +1252,34 @@ internal sealed class SalvageRun : IDisposable
 
     private void WriteReport(SalvageResult result)
     {
-        string path = Path.Combine(_dest, Salvage.ReportFileName);
+        string target = Path.Combine(_dest, Salvage.ReportFileName);
+        string? part = null;
         try
         {
             Directory.CreateDirectory(_dest);
-            if (File.Exists(path) && _o.Overwrite != OverwriteMode.Overwrite) path = Extractor.UniqueName(path);
-            File.WriteAllText(path, result.ReportText());
-            result.ReportPath = path;
+            // As extraction writes a file: never through a link (one that points nowhere too), never over the archive
+            // being read, a file replaced only when asked, and written to a part file first, so that a report cut
+            // short never looks complete.
+            static bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || new FileInfo(p).LinkTarget is not null;
+            bool replace = _o.Overwrite == OverwriteMode.Overwrite && File.Exists(target) && new FileInfo(target).LinkTarget is null
+                && !(ArchiveIdentity is { } id && TargetNames.FileIdentity(target) == id);
+            if (!replace)
+                for (int i = 2; Taken(target); i++) target = Path.Combine(_dest, $"{Path.GetFileNameWithoutExtension(Salvage.ReportFileName)} ({i}).txt");
+            var (partPath, handle) = Extractor.CreatePart(_dest, target);
+            part = partPath;
+            using (var fs = new FileStream(handle, FileAccess.ReadWrite)) fs.Write(System.Text.Encoding.UTF8.GetBytes(result.ReportText()));
+            if (replace) FileRetry.AllowReplace(target);
+            FileRetry.Move(part, target, overwrite: replace, _ct);
+            part = null;
+            result.ReportPath = target;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _notes.Add($"The salvage report could not be written: {ex.Message}");
+        }
+        finally
+        {
+            if (part is not null) TryDelete(part);
         }
     }
 
@@ -1178,26 +1313,32 @@ internal sealed class SalvageRun : IDisposable
     /// copy of the index frame and the index frame, so it is looked for on both sides of every intact index frame.
     /// </summary>
     private List<(long Start, long End)> HeaderCopies(List<SalvageFrame> frames) =>
-        [.. frames.Where(f => f.IsIndex && f.Intact).SelectMany(f => HeaderCopiesBeside(f.Offset, f.FrameLength))
+        [.. frames.Where(f => f.IsIndex && f.Intact).SelectMany(f => HeaderCopiesBeside(f.Offset, f.FrameLength, newerToo: true))
             .Select(c => (c.Start, c.Start + c.Trailer.CopyLength))];
 
     /// <summary>The intact header copies on either side of the index frame at <paramref name="offset"/>: where each
     /// starts, and its trailer.</summary>
-    private List<(long Start, SpareTrailer Trailer)> HeaderCopiesBeside(long offset, long frameLength)
+    /// <param name="newerToo">Also a copy whose trailer a newer writer made (a flag or reserved bit set): it is never used
+    /// for its header, but it is part of the archive, not unrecognized data. Its padding is not checked.</param>
+    private List<(long Start, SpareTrailer Trailer)> HeaderCopiesBeside(long offset, long frameLength, bool newerToo = false)
     {
         var found = new List<(long Start, SpareTrailer Trailer)>();
         // Before it: the trailer ends where the index frame starts.
-        if (offset >= SpareCopies.TrailerSize && SpareTrailer.Read(_src.Read(offset - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { Newer: false } t
+        if (offset >= SpareCopies.TrailerSize && SpareTrailer.Read(_src.Read(offset - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { } t
+            && (!t.Newer || newerToo && t.HeaderLength is >= 40 and <= SpareCopies.MaxHeaderLength && t.PaddingLength is >= 0 and < SpareCopies.MaxPadding)
             && IsHeaderCopy(offset - t.CopyLength, t))
             found.Add((offset - t.CopyLength, t));
-        // After it: a header, then the padding a writer puts after one of that length, then the trailer.
+        // After it: a header, then zero padding (a writer may pad more than the least), then the trailer, which starts at
+        // the first byte after the header that is not zero.
         long start = offset + frameLength;
         if (start + 40 > _src.Length) return found;
         long headerLength = 40 + BinaryPrimitives.ReadUInt32LittleEndian(_src.Read(start + 32, 4));
-        long length = Math.Max(SpareCopies.MinHeaderCopyLength, headerLength + SpareCopies.TrailerSize);
-        if (headerLength > SpareCopies.MaxHeaderLength || start + length > _src.Length) return found;
-        if (SpareTrailer.Read(_src.Read(start + length - SpareCopies.TrailerSize, SpareCopies.TrailerSize)) is { Newer: false } after
-            && after.HeaderLength == headerLength && after.CopyLength == length && IsHeaderCopy(start, after))
+        if (headerLength > SpareCopies.MaxHeaderLength || start + headerLength + SpareCopies.TrailerSize > _src.Length) return found;
+        var window = _src.Read(start + headerLength, (int)Math.Min(SpareCopies.MaxPadding + SpareCopies.TrailerSize, _src.Length - start - headerLength));
+        int padding = window.AsSpan().IndexOfAnyExcept((byte)0);
+        if (padding < 0 || padding + SpareCopies.TrailerSize > window.Length) return found;
+        if (SpareTrailer.Read(window.AsSpan(padding, SpareCopies.TrailerSize)) is { Newer: false } after
+            && after.HeaderLength == headerLength && after.PaddingLength == padding && IsHeaderCopy(start, after))
             found.Add((start, after));
         return found;
     }
@@ -1217,6 +1358,7 @@ internal sealed class SalvageRun : IDisposable
         catch (Exception e) when (e is IOException or InvalidDataException) { return false; }
         if (_probe?.IdPrefix is { } id && BinaryPrimitives.ReadUInt64LittleEndian(raw.AsSpan(16)) != id) return false;
         if (_probe?.Header is { } header && !raw.AsSpan().SequenceEqual(header.Raw)) return false;
+        if (t.Newer) return true; // a newer writer may use the padding
         var padding = _src.Read(start + t.HeaderLength, (int)t.PaddingLength);
         return !padding.AsSpan().ContainsAnyExcept((byte)0);
     }

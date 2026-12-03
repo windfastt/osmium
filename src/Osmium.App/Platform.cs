@@ -353,7 +353,7 @@ internal static class AppLog
         try
         {
             Directory.CreateDirectory(AppPaths.LogDir);
-            File.AppendAllText(Path.Combine(AppPaths.LogDir, $"osmium-{DateTime.Now:yyyyMMdd}.log"), $"{e.Time:HH:mm:ss.fff} [{level}] {m}{Environment.NewLine}");
+            File.AppendAllText(Path.Combine(AppPaths.LogDir, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"osmium-{DateTime.Now:yyyyMMdd}.log")), string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{e.Time:HH:mm:ss.fff} [{level}] {m}{Environment.NewLine}"));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

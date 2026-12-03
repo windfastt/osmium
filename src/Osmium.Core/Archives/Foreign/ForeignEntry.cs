@@ -1,4 +1,5 @@
 using Osmium.Core.Container;
+using Osmium.Core.Text;
 
 namespace Osmium.Core.Archives.Foreign;
 
@@ -40,8 +41,12 @@ internal sealed class ForeignEntry
     {
         IsLink = Type is EntryType.SymbolicLink or EntryType.HardLink,
         LinkTarget = LinkTarget,
-        IsSpecial = Type == EntryType.Special,
+        // A deletion marker of an update is listed, but never as a file.
+        IsSpecial = Type is EntryType.Special or EntryType.Anti,
     };
+
+    /// <summary>The warning Extract and Test give for a deletion marker.</summary>
+    public string AntiWarning() => $"{DisplayText.Escape(Path)}: a deletion marker of an update, not a file; skipped";
 }
 
 /// <summary>A file's data as the format decodes it. Reading <see cref="Stream"/> to its end also checks it: a file
@@ -58,7 +63,8 @@ internal interface IEntrySink
 {
     /// <param name="relativePath">The entry's path below the destination (after <c>StripPrefix</c>), unchecked.</param>
     /// <param name="open">Opens the entry's data; valid only during the call. Not called for entries that are
-    /// refused or skipped, whose data the format then skips (and still counts).</param>
+    /// refused or skipped, whose data the format then skips (and still counts). For a hard link it is null, unless the
+    /// format can read the linked file's data again for a link whose file this extraction did not write.</param>
     void Accept(ForeignEntry entry, string relativePath, Func<EntryContent>? open);
     /// <summary>The entry could not be read at all (an earlier entry of a solid block was damaged…).</summary>
     void Fail(ForeignEntry entry, string message);
@@ -72,14 +78,17 @@ internal interface IEntrySink
 
 /// <summary>Progress by the convention of <see cref="IArchiveSource"/> (rule 6): output bytes against the total when
 /// every selected size is known, else archive bytes read with totals of 0.</summary>
-internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, long bytesTotal, int filesTotal, Func<long> archiveBytesRead)
+/// <param name="totalKnown">Every selected file's size is known, so the totals are exact (0 of 0 for an empty
+/// selection); otherwise progress counts archive bytes read. By default, known when either total is above 0.</param>
+internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, long bytesTotal, int filesTotal, Func<long> archiveBytesRead,
+    bool? totalKnown = null)
 {
     private long _output, _lastTick;
     private int _files;
     private string? _current;
     private bool _checking;
 
-    public bool KnownTotal => bytesTotal > 0 || filesTotal > 0;
+    public bool KnownTotal => totalKnown ?? (bytesTotal > 0 || filesTotal > 0);
 
     public void Output(long bytes)
     {
@@ -101,16 +110,15 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
         Maybe(force: true);
     }
 
-    /// <summary>The password check: bytes decoded of the entry being checked.</summary>
+    /// <summary>The password check: bytes decoded of the entry being checked, reported beside the unchanged totals.</summary>
     public void Checking(long done, long total)
     {
         if (progress is null) return;
         long now = Environment.TickCount64;
         if (now - _lastTick < 100) return;
         _lastTick = now;
-        progress.Report(KnownTotal
-            ? new ExtractProgress(Math.Min(done, Math.Max(total, 0)), Math.Max(total, 0), 0, filesTotal, null, CheckingPassword: true)
-            : new ExtractProgress(archiveBytesRead(), 0, 0, 0, null, CheckingPassword: true));
+        total = Math.Max(total, 0);
+        progress.Report(Report(CheckingPassword: true) with { CheckDone = Math.Min(Math.Max(done, 0), total), CheckTotal = total });
     }
 
     public void FileDone()
@@ -127,14 +135,16 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
             : new ExtractProgress(archiveBytesRead(), 0, _files, 0, null));
     }
 
+    private ExtractProgress Report(bool CheckingPassword) => KnownTotal
+        ? new ExtractProgress(Math.Min(_output, bytesTotal), bytesTotal, Math.Min(_files, filesTotal), filesTotal, _current, CheckingPassword)
+        : new ExtractProgress(archiveBytesRead(), 0, _files, 0, _current, CheckingPassword);
+
     private void Maybe(bool force = false)
     {
         if (progress is null) return;
         long now = Environment.TickCount64;
         if (!force && now - _lastTick < 100) return;
         _lastTick = now;
-        progress.Report(KnownTotal
-            ? new ExtractProgress(Math.Min(_output, bytesTotal), bytesTotal, Math.Min(_files, filesTotal), filesTotal, _current, _checking)
-            : new ExtractProgress(archiveBytesRead(), 0, _files, 0, _current, _checking));
+        progress.Report(Report(_checking));
     }
 }

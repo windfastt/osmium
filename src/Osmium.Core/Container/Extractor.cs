@@ -68,6 +68,9 @@ public sealed record ExtractOptions
     public bool KeepBroken { get; init; }
     public int MaxParallelBlocks { get; init; } = Math.Max(1, Environment.ProcessorCount);
     public long MemoryBudget { get; init; } = MemoryBudgets.Default();
+    /// <summary>While paused, no block is decoded and nothing is written: decoding stops at its next checkpoint, and
+    /// each block waits before it starts and before its pieces are written.</summary>
+    public PauseGate? Gate { get; init; }
     /// <summary>
     /// Maps an entry's archive path to its output path relative to the destination ("docs/a.txt" → "a.txt"); null
     /// leaves the entry out, and it is not counted anywhere. The result still goes through <see cref="PathSafety.Resolve"/>,
@@ -96,6 +99,11 @@ public sealed record ExtractOptions
     internal Action<long>? OnWritten { get; init; }
     /// <summary>Called with a block's frame number and the memory reserved for decoding it (tests).</summary>
     internal Action<int, long>? OnReserve { get; init; }
+    /// <summary>Test: the most bytes of file pieces held until the pieces before them are hashed; null: a quarter of
+    /// <see cref="MemoryBudget"/>. A file that would hold more is verified afterwards, one block at a time.</summary>
+    internal long? MaxPendingBytes { get; init; }
+    /// <summary>Test: called with the bytes held after each change (tests).</summary>
+    internal Action<long>? OnPending { get; init; }
 }
 
 /// <summary>
@@ -103,10 +111,12 @@ public sealed record ExtractOptions
 /// counts the output bytes written or checked; .osa archives always know their sizes, so for them BytesTotal is the
 /// selection's total and the last report has BytesDone equal to it. When a source does not know the total, BytesTotal
 /// and FilesTotal are 0 and BytesDone counts archive bytes read so far. An empty selection reports (0, 0) once.
-/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null).
+/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null); it
+/// is a phase of its own, with the totals unchanged, and <see cref="CheckDone"/> of <see cref="CheckTotal"/> bytes of
+/// the entry being checked (0 of 0 when that is not known).
 /// </summary>
 public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current,
-    bool CheckingPassword = false);
+    bool CheckingPassword = false, long CheckDone = 0, long CheckTotal = 0);
 
 /// <param name="FilesFailed">Files not written because of damage, an I/O error, a replacement that was refused or a
 /// name that was taken in <see cref="OverwriteMode.Fail"/>; unsafe paths are not among them (<see cref="SkippedUnsafe"/>).</param>
@@ -172,6 +182,8 @@ public static class Extractor
         public XxHash128? Running;                       // test mode: incremental hash in file order
         public int NextSeg;
         public Dictionary<int, byte[]>? Pending;           // test mode: segments that arrived early
+        public long PendingBytes;                          // test mode: their bytes
+        public bool Deferred;                              // test mode: verified afterwards, one block at a time
 
         private static long[] Offsets(ArchiveEntry e)
         {
@@ -319,6 +331,8 @@ public static class Extractor
         var unauthenticated = new ConcurrentDictionary<int, bool>();
         int attempted = 0;
         bool finished = false;
+        var pending = test ? new PendingBudget(options.MaxPendingBytes ?? options.MemoryBudget / 4, options.OnPending) : null;
+        var deferred = new ConcurrentQueue<FileState>();
         void CompleteEmptyFiles()
         {
             foreach (var f in files.Where(f => f.Entry.Segments.Count == 0))
@@ -338,6 +352,7 @@ public static class Extractor
                     new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelBlocks), CancellationToken = ct },
                     frame =>
                     {
+                        options.Gate?.WaitIfPaused(ct);
                         Interlocked.Increment(ref attempted);
                         var info = reader.Blocks[frame];
                         // Every stage of the pipeline holds its whole output: reserve for the largest, which the descriptor
@@ -349,7 +364,7 @@ public static class Extractor
                         byte[]? raw = null;
                         try
                         {
-                            raw = reader.ReadBlock(frame, new CodecContext { Token = ct });
+                            raw = reader.ReadBlock(frame, new CodecContext { Token = ct, Gate = options.Gate });
                         }
                         catch (NewerVersionException ex)
                         {
@@ -365,6 +380,7 @@ public static class Extractor
                         {
                             errors.Enqueue($"block {frame}: {ex.Message}");
                         }
+                        options.Gate?.WaitIfPaused(ct);
                         foreach (var (f, segIdx) in byFrame[frame])
                         {
                             var seg = f.Entry.Segments[segIdx];
@@ -375,15 +391,19 @@ public static class Extractor
                                     // Once per file, by its path: the block's line above says why.
                                     if (!f.Failed) errors.Enqueue($"{f.Entry.Path}: not {(test ? "verified" : "extracted")}: {BlockProblem(frame)}");
                                     f.Failed = true;
+                                    f.Pending = null;
+                                    pending?.Release(f.PendingBytes);
+                                    f.PendingBytes = 0;
                                 }
                                 else if (!f.Failed)
                                 {
-                                    WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root);
+                                    WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root, pending);
                                     if (!test) options.OnWritten?.Invoke(seg.Length);
                                 }
                                 f.Remaining--;
                                 Interlocked.Add(ref done, seg.Length);
-                                if (f.Remaining == 0)
+                                if (f.Remaining == 0 && f.Deferred && !f.Failed) deferred.Enqueue(f); // verified afterwards
+                                else if (f.Remaining == 0)
                                 {
                                     bool good = Complete(f, null) && !f.Failed;
                                     if (good) Interlocked.Increment(ref ok); else Interlocked.Increment(ref failed);
@@ -403,6 +423,13 @@ public static class Extractor
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(full); // the reserve must stay free: stop
             }
             if (encrypted && attempted > 0 && unauthenticated.Count == attempted) throw new ModifiedArchiveException();
+            // Files whose early pieces would have held too much: hashed in file order now, one block decoded at a time.
+            foreach (var f in deferred.OrderBy(f => f.Entry.Path, StringComparer.Ordinal))
+            {
+                bool good = VerifyInOrder(f) && Complete(f, null);
+                if (good) ok++; else failed++;
+                filesDone++;
+            }
             if (encrypted) CompleteEmptyFiles();
             if (!unauthenticated.IsEmpty)
             {
@@ -441,6 +468,44 @@ public static class Extractor
         };
 
         string OutPath(ArchiveEntry e) => mapped.TryGetValue(e, out var p) ? p : e.Path;
+
+        // Hashes a deferred file's pieces in file order, decoding each block it uses once per run of pieces in it, within
+        // the memory budget: at most one block is held at a time.
+        bool VerifyInOrder(FileState f)
+        {
+            var hash = new XxHash128();
+            MemoryGate.Lease? lease = null;
+            byte[]? raw = null;
+            int rawFrame = -1;
+            try
+            {
+                foreach (var seg in f.Entry.Segments)
+                {
+                    if (seg.Frame != rawFrame)
+                    {
+                        raw = null;
+                        lease?.Dispose();
+                        var info = reader.Blocks[seg.Frame];
+                        lease = budget.Acquire(Math.Min(options.MemoryBudget, SalvageRun.DecodeCharge(info.Descriptor, info.DecodeMemory + info.RawSize * 2)), ct);
+                        raw = reader.ReadBlock(seg.Frame, new CodecContext { Token = ct });
+                        rawFrame = seg.Frame;
+                    }
+                    hash.Append(raw.AsSpan((int)seg.Offset, (int)seg.Length));
+                }
+            }
+            catch (Exception ex) when (ex is not ModifiedArchiveException && ex is CorruptDataException or InvalidDataException or IOException)
+            {
+                errors.Enqueue($"{f.Entry.Path}: not verified: block {(rawFrame < 0 ? f.Entry.Segments[0].Frame : rawFrame)}: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                lease?.Dispose();
+            }
+            f.Running = hash;
+            f.NextSeg = f.Entry.Segments.Count;
+            return true;
+        }
 
         string BlockProblem(int frame) =>
             newerFrames.ContainsKey(frame) ? $"block {frame} needs a newer version of Osmium"
@@ -617,16 +682,50 @@ public static class Extractor
         }
     }
 
-    private static void WriteSegment(FileState f, int segIdx, ReadOnlySpan<byte> data, bool test, ConcurrentQueue<string> errors, string? root)
+    /// <summary>Test: the bytes of file pieces held until the pieces before them are hashed, across all files.</summary>
+    private sealed class PendingBudget(long cap, Action<long>? report)
+    {
+        private long _held;
+
+        /// <summary>Holds <paramref name="bytes"/> more, unless that would pass the cap.</summary>
+        public bool TryHold(long bytes)
+        {
+            long held = Interlocked.Add(ref _held, bytes);
+            if (held > cap)
+            {
+                Interlocked.Add(ref _held, -bytes);
+                return false;
+            }
+            report?.Invoke(held);
+            return true;
+        }
+
+        public void Release(long bytes) => report?.Invoke(Interlocked.Add(ref _held, -bytes));
+    }
+
+    private static void WriteSegment(FileState f, int segIdx, ReadOnlySpan<byte> data, bool test, ConcurrentQueue<string> errors, string? root,
+        PendingBudget? pending)
     {
         if (test)
         {
             // Blocks decode in parallel, so segments can arrive out of file order: hash in order and park
-            // early arrivals until their predecessors have been hashed.
+            // early arrivals until their predecessors have been hashed. A file whose early pieces would pass the
+            // bound lets go of them and is verified afterwards, one block at a time.
+            if (f.Deferred) return;
             f.Running ??= new XxHash128();
             if (segIdx != f.NextSeg)
             {
+                if (!pending!.TryHold(data.Length))
+                {
+                    f.Deferred = true;
+                    f.Running = null;
+                    f.Pending = null;
+                    pending.Release(f.PendingBytes);
+                    f.PendingBytes = 0;
+                    return;
+                }
                 (f.Pending ??= [])[segIdx] = data.ToArray();
+                f.PendingBytes += data.Length;
                 return;
             }
             f.Running.Append(data);
@@ -635,6 +734,8 @@ public static class Extractor
             {
                 f.Running.Append(early);
                 f.NextSeg++;
+                f.PendingBytes -= early.Length;
+                pending!.Release(early.Length);
             }
             return;
         }

@@ -428,6 +428,12 @@ internal static class SevenZipHeader
         return list;
     }
 
+    /// <summary>What a name's string costs beyond its characters.</summary>
+    private const long NameCost = 32;
+
+    private static NotSupportedException External(string what) =>
+        new($"This 7z archive keeps its file {what} elsewhere, which Osmium cannot read.");
+
     private static void ReadFiles(Reader r, SzDatabase db, Parse p)
     {
         var limits = p.Limits;
@@ -460,13 +466,16 @@ internal static class SevenZipHeader
                         files[i].Name = q.Utf16z();
                         nameChars += files[i].Name.Length;
                         if (nameChars * 2 > limits.MemoryBudgetBytes / 4) throw TooLarge();
+                        // Each name is a string of its own, charged with the file list.
+                        p.Charge(1, NameCost + 2L * files[i].Name.Length);
                         p.Tick();
                     }
+                    if (q.Remaining != 0) throw Corrupt("damaged header (file names)");
                     break;
                 case 0x14:
                 {
                     var defined = q.AllOrBits(n);
-                    if (q.Byte() != 0) throw Corrupt("damaged header");
+                    if (q.Byte() != 0) throw External("times");
                     for (int i = 0; i < n; i++)
                         if (defined[i]) files[i].ModifiedUtc = FileTime((long)q.UInt64());
                     break;
@@ -474,7 +483,7 @@ internal static class SevenZipHeader
                 case 0x15:
                 {
                     var defined = q.AllOrBits(n);
-                    if (q.Byte() != 0) throw Corrupt("damaged header");
+                    if (q.Byte() != 0) throw External("attributes");
                     for (int i = 0; i < n; i++)
                         if (defined[i]) files[i].Attributes = q.UInt32();
                     break;
@@ -528,6 +537,8 @@ internal static class SevenZipHeader
     /// <summary>A cursor over header bytes; every read checks what remains.</summary>
     internal sealed class Reader(byte[] data, int start = 0, int end = -1)
     {
+        private static readonly UnicodeEncoding StrictUtf16 = new(bigEndian: false, byteOrderMark: false, throwOnInvalidBytes: true);
+
         private int _p = start;
         private readonly int _end = end < 0 ? data.Length : end;
 
@@ -643,7 +654,9 @@ internal static class SevenZipHeader
                 if (data[_p] == 0 && data[_p + 1] == 0) break;
                 _p += 2;
             }
-            string name = Encoding.Unicode.GetString(data, s, _p - s);
+            string name;
+            try { name = StrictUtf16.GetString(data, s, _p - s); }
+            catch (DecoderFallbackException) { throw Corrupt("damaged header (a file name is not valid UTF-16)"); }
             _p += 2;
             return name;
         }

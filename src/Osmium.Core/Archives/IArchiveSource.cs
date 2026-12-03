@@ -26,12 +26,12 @@ public sealed record ArchiveItem(int Index, string Path, bool IsDirectory, long?
     public bool IsLink { get; init; }
     /// <summary>Where a link points, for display only (unchecked, like <see cref="Path"/>).</summary>
     public string? LinkTarget { get; init; }
-    /// <summary>A device, FIFO, sparse or multi-volume part: never extracted.</summary>
+    /// <summary>A device, FIFO, sparse or multi-volume part, or a deletion marker of an update: never extracted.</summary>
     public bool IsSpecial { get; init; }
 }
 
 /// <summary>One line of an archive's properties ("Format", ".osa 1.0"). Values that come from the archive (creator,
-/// comment) are as stored: escape them with <c>DisplayText.Escape</c> before showing them.</summary>
+/// comment) are as stored: show them through <c>DisplayText.Escape(value, DisplayText.MetadataMax)</c>.</summary>
 public sealed record ArchiveDetail(string Label, string Value);
 
 public sealed record ArchiveOpenOptions
@@ -100,6 +100,9 @@ public sealed record ArchiveExtractRequest
     public bool RestoreAttributes { get; init; } = true;
     /// <summary>Null: the limits given to Open.</summary>
     public ImportLimits? Limits { get; init; }
+    /// <summary>While paused, nothing is decoded or written: the work stops at its next checkpoint (between entries
+    /// and blocks, and every MiB of decoded data) until it is resumed or cancelled.</summary>
+    public Osmium.Core.Pipeline.PauseGate? Gate { get; init; }
     /// <summary>Full paths an earlier pass of the same operation wrote into this destination (the second pass after
     /// "Extract anyway"). They count as written by this run: a target equal to one of them, by the source's name
     /// comparison, gets a free name in every overwrite mode and is never replaced or skipped as existing.</summary>

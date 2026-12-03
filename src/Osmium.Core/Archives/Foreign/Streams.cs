@@ -99,9 +99,25 @@ internal sealed class FileSlice : Stream
         _bufferLength = got;
     }
 
+    private int _uncounted;
+
+    /// <summary>Runs a scan of the layout whose reads are not progress (the decoding pass reads the same bytes again);
+    /// afterwards the buffer is dropped so that every byte the decoding reads is counted.</summary>
+    public T Uncounted<T>(Func<T> scan)
+    {
+        _uncounted++;
+        try { return scan(); }
+        finally
+        {
+            _uncounted--;
+            _bufferStart = -1;
+            _bufferLength = 0;
+        }
+    }
+
     private void Account(int n)
     {
-        if (n <= 0) return;
+        if (n <= 0 || _uncounted > 0) return;
         BytesRead += n;
         OnRead?.Invoke(n);
     }
