@@ -404,11 +404,17 @@ public sealed class SecureChannel : IAsyncDisposable
         }
     }
 
-    public static async Task<SecureChannel> AcceptAsync(Stream s, ClusterKey key, string myName, int slots, long mem, CancellationToken ct)
+    /// <param name="refuse">When set, the coordinator is refused with this reason once its hello has been read.</param>
+    public static async Task<SecureChannel> AcceptAsync(Stream s, ClusterKey key, string myName, int slots, long mem, CancellationToken ct, string? refuse = null)
     {
         var helloBytes = await ReadPlainAsync(s, ct);
         int? version = VersionOf(helloBytes);
         if (version is null) throw new InvalidDataException("Not an Osmium peer.");
+        if (refuse is not null)
+        {
+            await WritePlainAsync(s, [Protocol.Reject, .. Encoding.UTF8.GetBytes(refuse)], ct);
+            throw new InvalidDataException("Refused: " + refuse + ".");
+        }
         if (version != Protocol.Version)
         {
             await WritePlainAsync(s, [Protocol.Reject, .. Encoding.UTF8.GetBytes(

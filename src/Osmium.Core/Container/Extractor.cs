@@ -689,6 +689,19 @@ public sealed class MemoryGate(long capacity)
         return new Lease(this, bytes);
     }
 
+    /// <summary>Takes <paramref name="bytes"/> only if they fit the capacity now, without waiting.</summary>
+    public bool TryAcquire(long bytes, out Lease lease)
+    {
+        bytes = Math.Max(0, bytes);
+        lock (_lock)
+        {
+            if (_used + bytes > capacity) { lease = default; return false; }
+            _used += bytes;
+        }
+        lease = new Lease(this, bytes);
+        return true;
+    }
+
     private void Release(long bytes)
     {
         lock (_lock)
