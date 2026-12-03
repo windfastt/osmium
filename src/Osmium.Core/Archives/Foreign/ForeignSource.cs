@@ -141,19 +141,19 @@ internal abstract class ForeignSource : IArchiveSource
     public ArchiveExtractResult Extract(string destination, ArchiveExtractRequest request, IProgress<ExtractProgress>? progress, CancellationToken ct)
     {
         var limits = request.Limits ?? Options.Limits;
-        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite,
+        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite, request.Gate,
             (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, ct));
     }
 
     public ArchiveExtractResult Test(Func<ArchiveItem, bool>? select, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
-        Execute(Options.Limits, null, select, null, progress, ct, null, OverwriteMode.Rename, (op, _) => new EntryTester(op.Progress));
+        Execute(Options.Limits, null, select, null, progress, ct, null, OverwriteMode.Rename, null, (op, _) => new EntryTester(op.Progress));
 
     private ArchiveExtractResult Execute(ImportLimits limits, IReadOnlySet<int>? indices, Func<ArchiveItem, bool>? select,
         string? stripPrefix, IProgress<ExtractProgress>? progress, CancellationToken ct, string? destination, OverwriteMode overwrite,
-        Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
+        Osmium.Core.Pipeline.PauseGate? gate, Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
     {
         ct.ThrowIfCancellationRequested();
-        var guard = new LimitGuard(limits, FileLength, ct);
+        var guard = new LimitGuard(limits, FileLength, ct, gate);
         // Checked for empty parts, then compared as cleaned paths on both sides: TAR names often start with "./".
         string? prefix = StripPrefixRule.Normalize(stripPrefix) is { } valid ? ArchiveSources.CleanPath(valid) : null;
         if (string.IsNullOrEmpty(prefix)) prefix = null;

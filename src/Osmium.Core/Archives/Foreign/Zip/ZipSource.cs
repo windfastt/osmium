@@ -122,7 +122,7 @@ internal sealed class ZipSource : ForeignSource
     {
         foreach (var e in Entries)
         {
-            op.Token.ThrowIfCancellationRequested();
+            op.Guard.Checkpoint();
             if (op.Selected(e) is not { } rel) continue;
             var r = _records[e.Index];
             if (e.HasData && r.Damaged is { } damaged && e.Unsafe is null && e.Unsupported is null)

@@ -314,7 +314,7 @@ internal sealed class SevenZipSource : ForeignSource
         }
         for (int folder = 0; folder < _db.Folders.Count; folder++)
         {
-            op.Token.ThrowIfCancellationRequested();
+            op.Guard.Checkpoint();
             if (!byFolder.TryGetValue(folder, out var files)) continue;
             var wanted = files.Where(i => op.Selected(Entries[i]) is not null).ToList();
             if (wanted.Count == 0) continue;

@@ -118,6 +118,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             MapPath = map,
             BeforeReplace = request.BeforeReplace,
             WrittenEarlier = request.WrittenEarlier,
+            Gate = request.Gate,
         }, progress, ct);
         return Map(result);
     }

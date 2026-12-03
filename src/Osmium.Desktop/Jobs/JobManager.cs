@@ -1000,7 +1000,7 @@ public sealed class JobManager : IDisposable
         var limits = ImportLimits.Default with { MemoryBudgetBytes = MemoryBudget(s) };
         var st = new OpenState { FirstPassword = password };
         password = null;
-        // A queued job that was paused waits here; once it runs it cannot stop in the middle.
+        // A queued job that was paused waits here; once it runs, extraction stops at its next checkpoint while paused.
         j.Gate.WaitIfPaused(ct);
 
         var progress = new SyncProgress<ExtractProgress>(p =>
@@ -1157,7 +1157,7 @@ public sealed class JobManager : IDisposable
         var before = st.AllowLargeExpansion ? null : Existing(target);
         var request = new ArchiveExtractRequest
         {
-            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace,
+            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace, Gate = j.Gate,
             Limits = limits with { AllowLargeExpansion = st.AllowLargeExpansion, MemoryBudgetBytes = st.MemoryBudget ?? limits.MemoryBudgetBytes },
         };
         try

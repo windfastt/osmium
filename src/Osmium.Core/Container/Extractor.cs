@@ -68,6 +68,9 @@ public sealed record ExtractOptions
     public bool KeepBroken { get; init; }
     public int MaxParallelBlocks { get; init; } = Math.Max(1, Environment.ProcessorCount);
     public long MemoryBudget { get; init; } = MemoryBudgets.Default();
+    /// <summary>While paused, no block is decoded and nothing is written: decoding stops at its next checkpoint, and
+    /// each block waits before it starts and before its pieces are written.</summary>
+    public PauseGate? Gate { get; init; }
     /// <summary>
     /// Maps an entry's archive path to its output path relative to the destination ("docs/a.txt" → "a.txt"); null
     /// leaves the entry out, and it is not counted anywhere. The result still goes through <see cref="PathSafety.Resolve"/>,
@@ -347,6 +350,7 @@ public static class Extractor
                     new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelBlocks), CancellationToken = ct },
                     frame =>
                     {
+                        options.Gate?.WaitIfPaused(ct);
                         Interlocked.Increment(ref attempted);
                         var info = reader.Blocks[frame];
                         // Every stage of the pipeline holds its whole output: reserve for the largest, which the descriptor
@@ -358,7 +362,7 @@ public static class Extractor
                         byte[]? raw = null;
                         try
                         {
-                            raw = reader.ReadBlock(frame, new CodecContext { Token = ct });
+                            raw = reader.ReadBlock(frame, new CodecContext { Token = ct, Gate = options.Gate });
                         }
                         catch (NewerVersionException ex)
                         {
@@ -374,6 +378,7 @@ public static class Extractor
                         {
                             errors.Enqueue($"block {frame}: {ex.Message}");
                         }
+                        options.Gate?.WaitIfPaused(ct);
                         foreach (var (f, segIdx) in byFrame[frame])
                         {
                             var seg = f.Entry.Segments[segIdx];

@@ -100,6 +100,9 @@ public sealed record ArchiveExtractRequest
     public bool RestoreAttributes { get; init; } = true;
     /// <summary>Null: the limits given to Open.</summary>
     public ImportLimits? Limits { get; init; }
+    /// <summary>While paused, nothing is decoded or written: the work stops at its next checkpoint (between entries
+    /// and blocks, and every MiB of decoded data) until it is resumed or cancelled.</summary>
+    public Osmium.Core.Pipeline.PauseGate? Gate { get; init; }
     /// <summary>Full paths an earlier pass of the same operation wrote into this destination (the second pass after
     /// "Extract anyway"). They count as written by this run: a target equal to one of them, by the source's name
     /// comparison, gets a free name in every overwrite mode and is never replaced or skipped as existing.</summary>

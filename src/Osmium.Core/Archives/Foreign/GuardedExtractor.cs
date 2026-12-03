@@ -155,7 +155,7 @@ internal sealed class GuardedExtractor : IEntrySink
 
     public void Accept(ForeignEntry e, string relativePath, Func<EntryContent>? open)
     {
-        _ct.ThrowIfCancellationRequested();
+        _guard.Checkpoint();
         if (e.Type == EntryType.Anti)
         {
             _warnings.Add($"{Esc(e.Path)}: a deletion marker of an update, not a file; skipped");
@@ -294,6 +294,7 @@ internal sealed class GuardedExtractor : IEntrySink
                 var buf = new byte[CopyBuffer];
                 while (true)
                 {
+                    _guard.Gate?.WaitIfPaused(_ct);
                     int n = ReadContent(content.Stream, buf);
                     if (n == 0) break;
                     fs.Write(buf, 0, n);
