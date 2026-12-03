@@ -582,6 +582,20 @@ public sealed class JobArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task AZipJobCountsAnInputTheScanSkippedOnce()
+    {
+        string dir = Folder(("a.txt", "kept"));
+        string missing = Path.Combine(_root, "missing.txt");
+        using var jm = Manager();
+        var j = await Run(jm, new JobRequest { Kind = JobKind.Compress, Inputs = [dir, missing], Output = Path.Combine(_root, "skipped.zip") });
+        Assert.Equal(JobState.Completed, j.State);
+        Assert.Equal(1, j.LeftOut);
+        Assert.Single(j.LeftOutDetails);
+        Assert.Contains("missing.txt", j.LeftOutDetails[0]);
+        lock (j.Log) Assert.Single(j.Log, l => l.StartsWith("left out: ", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public async Task ACompressJobCountsALinkItDidNotFollowAsLeftOut()
     {
         string dir = Folder(("a.txt", string.Concat(Enumerable.Repeat("left out ", 300))));

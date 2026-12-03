@@ -733,7 +733,8 @@ public sealed class JobManager : IDisposable
         j.Out = zip.BytesOut;
         j.Output = zip.OutputPath;
         lock (j.Log) j.Log.AddRange(zip.Warnings.Select(w => "warning: " + w));
-        LeftOutOfScan(j, scan, zip.LeftOut, zip.Warnings);
+        // The ZIP result already counts the scan's skipped inputs, and its warnings start with them: each is recorded once.
+        LeftOutOfScan(j, scan, zip.LeftOut - scan.Skipped.Count, [.. zip.Warnings.Skip(scan.Skipped.Count)]);
         if (recycle) j.Add("kept the originals: the Recycle Bin option applies to .osa archives");
     }
 
