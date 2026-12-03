@@ -212,6 +212,9 @@ public sealed class ForeignFormatTests : IDisposable
             if (sig == 0x02014b50) BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(i + 24), 0x7FFFFFFF);
         }
         File.WriteAllBytes(path, bytes);
+        // The 2 GiB claim must reach the expansion rule, not the free-space check that comes first: the destination has
+        // room for it here, whatever this machine's disk has free (--force never lifts the free-space check).
+        using var room = Osmium.Core.Archives.Foreign.FreeSpace.Simulate(_ => (1L << 40, 1L << 40));
         // The message formats its number for the user's culture; this test reads it in a fixed one.
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;
