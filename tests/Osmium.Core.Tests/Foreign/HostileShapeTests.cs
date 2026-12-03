@@ -310,6 +310,19 @@ public class HostileShapeTests
     }
 
     [Fact]
+    public void AZipFolderEntryWithAnEmptyDeflateStreamIsNotReported()
+    {
+        using var t = new TempDir();
+        // Java's ZipOutputStream deflates folder entries: an empty stream of 2 bytes, nothing in it.
+        var z = new ZipCraft();
+        z.Add("META-INF/", [], deflate: true).Stored = [0x03, 0x00];
+        z.Add("dir/", [], deflate: false);
+        using var s = OpenZip(t, z);
+        Assert.Equal(2, s.Items.Count);
+        Assert.DoesNotContain(s.Warnings, w => w.Contains("folder entry that holds data", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AZipModeFieldIsReadOnlyFromUnixHosts()
     {
         using var t = new TempDir();

@@ -60,8 +60,11 @@ internal sealed class ZipSource : ForeignSource
         _records = dir.Records;
         _comment = dir.Comment;
         SetEntries(_records.ConvertAll(Make), complete: true);
+        // Only data a folder really holds: Java deflates folder entries into an empty stream of 2 bytes, and
+        // encryption adds its own header bytes around nothing.
         foreach (var e in Entries)
-            if (e.Type == EntryType.Directory && _records[e.Index].CompressedSize > 0)
+            if (e.Type == EntryType.Directory && _records[e.Index] is var r
+                && (r.UncompressedSize > 0 || r.Method == 0 && !r.Encrypted && r.CompressedSize > 0))
                 OpenWarnings.Add($"'{DisplayText.Escape(e.Path)}' is a folder entry that holds data; the data is ignored");
     }
 
