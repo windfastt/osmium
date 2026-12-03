@@ -342,7 +342,7 @@ namespace Osmium.Cli
 
         // An error message may quote an archive (a name, a stored text): it is shown escaped.
         private static int Fail(Exception e) =>
-            Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1" ? e.ToString() : Esc(e.Message));
+            Fail(Environment.GetEnvironmentVariable("OSMIUM_DEBUG") == "1" ? e.ToString() : Osmium.Core.Text.DisplayText.Message(e.Message));
 
         private static void Usage() => Console.WriteLine("""
             Osmium — maximum-ratio archiver
@@ -632,7 +632,7 @@ namespace Osmium.Cli
         private static OsaReader Open(Args a, string path)
         {
             var r = OsaReader.Open(path, ReadOptions(a));
-            foreach (var w in r.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
+            foreach (var w in r.Warnings) Console.Error.WriteLine("warning: " + Msg(w));
             return r;
         }
 
@@ -730,8 +730,8 @@ namespace Osmium.Cli
             var res = Extractor.Extract(r, dest, sel, new ExtractOptions { Overwrite = mode, MemoryBudget = a.Size("mem", MemoryBudgets.Default()) },
                 new Progress<ExtractProgress>(p => progress.Update($"Extracting {Fmt.Pct(p.BytesDone, p.BytesTotal)}  {p.FilesDone}/{p.FilesTotal} files")), ct);
             progress.Done();
-            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
-            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
+            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Msg(e));
+            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Msg(w));
             int newer = res.FilesNeedingNewerVersion, damaged = res.FilesFailed - newer;
             Console.WriteLine($"Extracted {res.FilesOk} file(s) to {dest} in {sw.Elapsed.TotalSeconds:F1}s{(res.FilesSkipped > 0 ? $", {res.FilesSkipped} skipped" : "")}" +
                               $"{(res.SkippedUnsafe > 0 ? $", {res.SkippedUnsafe} refused (unsafe names)" : "")}" +
@@ -797,7 +797,7 @@ namespace Osmium.Cli
         }
 
         internal static string DerivedLink(string dest) =>
-            $"{Esc(dest)} is a link: give the destination folder to extract into explicitly.";
+            $"{Msg(dest)} is a link: give the destination folder to extract into explicitly.";
 
         /// <summary>"N file(s) damaged, M file(s) need a newer version of Osmium" for a test or extract that did not verify.</summary>
         private static string FailureSummary(ExtractResult res)
@@ -822,8 +822,8 @@ namespace Osmium.Cli
             var progress = new ProgressLine(a.Has("quiet"));
             var res = Extractor.Test(r, sel, new Progress<ExtractProgress>(p => progress.Update($"Testing {Fmt.Pct(p.BytesDone, p.BytesTotal)}")), ct);
             progress.Done();
-            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
-            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Esc(w));
+            foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Msg(e));
+            foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Msg(w));
             bool ok = res.FilesFailed == 0 && res.Errors.Count == 0;
             if (!ok)
             {
@@ -858,8 +858,8 @@ namespace Osmium.Cli
                 Progress = p => progress.Update($"{p.Phase} {Fmt.Pct(p.Done, p.Total)}"),
             }, ct);
             progress.Done();
-            if (res.Refused is not null) return Fail(Esc(res.Refused) + "; re-run with --force to continue.");
-            foreach (var line in res.Summary()) Console.WriteLine(Esc(line));
+            if (res.Refused is not null) return Fail(Msg(res.Refused) + "; re-run with --force to continue.");
+            foreach (var line in res.Summary()) Console.WriteLine(Msg(line));
             return res.ExitCode; // 0 everything recovered, 2 something was lost
         }
 
@@ -901,11 +901,11 @@ namespace Osmium.Cli
             }
             using var r = Open(a, a.Positional[0]);
             Console.WriteLine($"Archive:      {r.Path}");
-            Console.WriteLine($"Format:       .osa {Osa.Major}.{r.Header.Minor}   created by {Esc(r.Creator ?? "?")}");
+            Console.WriteLine($"Format:       .osa {Osa.Major}.{r.Header.Minor}   created by {Osmium.Core.Text.DisplayText.Escape(r.Creator ?? "?", Osmium.Core.Text.DisplayText.MetadataMax)}");
             Console.WriteLine($"Spare copy:   {SpareCopyText(r.SpareCopyStatus)}");
             Console.WriteLine($"Encrypted:    {EncryptedText(r)}");
             Console.WriteLine($"Experimental: {(r.Header.Experimental ? "yes" : "no")}");
-            Console.WriteLine($"Profile:      {Esc(r.Index.MetaString("profile") ?? "?")}");
+            Console.WriteLine($"Profile:      {Osmium.Core.Text.DisplayText.Escape(r.Index.MetaString("profile") ?? "?", Osmium.Core.Text.DisplayText.MetadataMax)}");
             Console.WriteLine($"Content:      {r.Entries.Count(e => !e.IsDirectory):N0} files, {r.Entries.Count(e => e.IsDirectory):N0} dirs, {Fmt.Bytes(r.TotalUnpacked)}");
             Console.WriteLine($"Archive size: {Fmt.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
             Console.WriteLine($"Dedup:        {Fmt.Bytes(r.TotalUnpacked - r.TotalStoredRaw)} saved by deduplication");
@@ -914,7 +914,7 @@ namespace Osmium.Cli
             foreach (var b in r.Blocks)
                 Console.WriteLine($"  #{b.Frame,-4} {Fmt.Bytes(b.RawSize),10} → {Fmt.Bytes(b.PackedSize),10}  {Esc(b.Descriptor.Spec.ToString())}");
             if (r.NewerVersion is { } newer)
-                Console.WriteLine($"Note: {Esc(newer.Message)} Blocks marked \"needs a newer Osmium\" cannot be extracted by this version; the others can.");
+                Console.WriteLine($"Note: {Msg(newer.Message)} Blocks marked \"needs a newer Osmium\" cannot be extracted by this version; the others can.");
             return 0;
         }
 

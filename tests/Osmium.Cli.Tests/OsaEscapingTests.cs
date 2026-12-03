@@ -22,7 +22,7 @@ public sealed class OsaEscapingTests : IDisposable
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);
 
-    private string Crafted(string name, string[] paths, string? planLine = null, bool damaged = false)
+    private string Crafted(string name, string[] paths, string? planLine = null, bool damaged = false, string profile = Hostile)
     {
         string path = P(name);
         var data = Encoding.UTF8.GetBytes("crafted content for escaping\n");
@@ -30,7 +30,7 @@ public sealed class OsaEscapingTests : IDisposable
         {
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            var meta = new Dictionary<string, byte[]> { ["profile"] = Encoding.UTF8.GetBytes(Hostile) };
+            var meta = new Dictionary<string, byte[]> { ["profile"] = Encoding.UTF8.GetBytes(profile) };
             if (planLine is not null) meta["plan"] = Encoding.UTF8.GetBytes(System.Text.Json.JsonSerializer.Serialize(new[] { planLine }));
             w.Finish([.. paths.Select(p => new ArchiveEntry
             {
@@ -66,6 +66,17 @@ public sealed class OsaEscapingTests : IDisposable
         Assert.Contains("Profile:      a\\u001b[2J", info.Output);
         var explain = await CliRunner.RunAsync(["explain", archive]);
         Assert.Contains("group 0: a\\u001b", explain.Output);
+    }
+
+    [Fact]
+    public async Task AHugeProfileIsShownCapped()
+    {
+        string archive = Crafted("huge.osa", ["plain.txt"], profile: "\u200b" + new string('p', 100_000));
+        var info = await CliRunner.RunAsync(["info", archive]);
+        Assert.Equal(0, info.ExitCode);
+        string line = info.Output.Split('\n').Single(l => l.StartsWith("Profile:", StringComparison.Ordinal)).TrimEnd('\r');
+        Assert.StartsWith("Profile:      <U+200B>ppp", line);
+        Assert.Equal(14 + Osmium.Core.Text.DisplayText.MetadataMax, line.Length);
     }
 
     [Fact]

@@ -105,6 +105,10 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Password protection:** checking the password of an archive protected with PBKDF2 (Compatible) no longer waits
   for another job's Argon2id key derivation; an archive is never made with more key-derivation work than the Maximum
   preset; and ZIP and 7z archives wipe the ZipCrypto password and the 7z keys they keep once they are closed.
+- **Names shown in the app and the CLI:** invisible, bidirectional, joining and look-alike characters in names are
+  shown as `<U+202E>`-style markers in every view, while emoji sequences and joined scripts stay readable; a backslash
+  in a name is no longer shown twice escaped in error lines. Long archive comments, creators and profiles are capped
+  where they are shown, and tray names are never cut inside a character or a marker.
 
 ### Added
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line

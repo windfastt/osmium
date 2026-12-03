@@ -198,7 +198,7 @@ public partial class TuneDialog : ThemedDialog
         catch (OperationCanceledException) { }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            if (!ct.IsCancellationRequested) _info.Text = "The file could not be read: " + DisplayText.Escape(e.Message);
+            if (!ct.IsCancellationRequested) _info.Text = "The file could not be read: " + DisplayText.Message(e.Message);
         }
     }
 
@@ -328,7 +328,7 @@ public partial class TuneDialog : ThemedDialog
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or InvalidOperationException or ArgumentException)
         {
-            if (!_life.IsCancellationRequested) ShowResult(DisplayText.Escape(e.Message));
+            if (!_life.IsCancellationRequested) ShowResult(DisplayText.Message(e.Message));
         }
         finally
         {

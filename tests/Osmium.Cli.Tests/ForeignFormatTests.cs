@@ -148,6 +148,20 @@ public sealed class ForeignFormatTests : IDisposable
     }
 
     [Fact]
+    public async Task TheCommentIsShownEscapedOnceAndCapped()
+    {
+        string path = Zip("comment.zip", Tree);
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            zip.Comment = "made \u001b[31mred \u200b" + new string('x', 5000);
+        var r = await CliRunner.RunAsync(["info", path]);
+        Assert.Equal(0, r.ExitCode);
+        string line = r.Output.Split('\n').Single(l => l.StartsWith("Comment:", StringComparison.Ordinal)).TrimEnd('\r');
+        Assert.StartsWith("Comment:      made \\u001b[31mred <U+200B>xxx", line);
+        Assert.EndsWith("x…", line);
+        Assert.Equal(14 + Osmium.Core.Text.DisplayText.MetadataMax, line.Length);
+    }
+
+    [Fact]
     public async Task ControlCharactersInNamesAreShownEscaped()
     {
         string path = Zip("esc.zip", [("bad\u001b[2Jname.txt", "x"), ("‮txt.exe", "y")]);
@@ -157,6 +171,25 @@ public sealed class ForeignFormatTests : IDisposable
         Assert.DoesNotContain('‮', r.Output);
         Assert.Contains("bad\\u001b[2Jname.txt", r.Output);
         Assert.Contains("<U+202E>txt.exe", r.Output);
+    }
+
+    [Fact]
+    public async Task AnErrorLineShowsTheEscapedNameOnce()
+    {
+        string path = Zip("crc.zip", [("bad\u001b[2J​name.txt", "some text that will not match its checksum")]);
+        var bytes = File.ReadAllBytes(path);
+        for (int i = 0; i + 4 <= bytes.Length; i++)
+        {
+            uint sig = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(i));
+            if (sig == 0x04034b50) bytes[i + 14] ^= 0xFF;
+            if (sig == 0x02014b50) bytes[i + 16] ^= 0xFF;
+        }
+        File.WriteAllBytes(path, bytes);
+        var r = await CliRunner.RunAsync(["t", path]);
+        Assert.NotEqual(0, r.ExitCode);
+        Assert.Contains("bad\\u001b[2J<U+200B>name.txt", r.Error);
+        Assert.DoesNotContain("u005c", r.Error);
+        Assert.DoesNotContain("<U+003C>", r.Error);
     }
 
     [Fact]

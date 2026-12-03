@@ -371,7 +371,7 @@ internal sealed class SevenZipSource : ForeignSource
                 {
                     EntryDataException => "not read: an earlier file of its solid block is damaged",
                     NotSupportedException => "not read: " + ex.Message,
-                    _ => $"not read: damaged data ({DisplayText.Escape(ForeignErrors.Reason(ex))})",
+                    _ => $"not read: damaged data ({DisplayText.Message(ForeignErrors.Reason(ex))})",
                 };
                 foreach (int i in wanted)
                     if (!accepted.Contains(i)) op.Sink.Fail(Entries[i], message);

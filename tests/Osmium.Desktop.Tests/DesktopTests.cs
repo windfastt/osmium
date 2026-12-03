@@ -175,6 +175,32 @@ public class DesktopTests
     }
 
     [Fact]
+    public void TrayTextNeverCutsACharacterInTwo()
+    {
+        string s = string.Concat(Enumerable.Repeat("a\U0001F600", 40));
+        for (int max = 1; max <= s.Length; max++)
+        {
+            string t = TrayText.Truncate(s, max);
+            Assert.True(t.Length <= max, $"{max}: {t.Length}");
+            for (int i = 0; i < t.Length; i++)
+                Assert.False(char.IsSurrogate(t[i]) && !(char.IsHighSurrogate(t[i]) && i + 1 < t.Length && char.IsLowSurrogate(t[i + 1]))
+                    && !(char.IsLowSurrogate(t[i]) && i > 0 && char.IsHighSurrogate(t[i - 1])), $"{max}: lone surrogate at {i}");
+        }
+    }
+
+    [Fact]
+    public void TrayTextNeverCutsAMarkerOfAJobName()
+    {
+        var name = "report" + string.Concat(Enumerable.Repeat("‮​", 100));
+        var j = new JobSnapshot(Guid.NewGuid(), name, JobKind.Compress, JobState.Running, "Compressing", 0.37, 100, 50, 200,
+            TimeSpan.FromSeconds(10), null, null, null, null, DateTime.Now, []);
+        var marker = new System.Text.RegularExpressions.Regex(@"<(?!U\+[0-9A-F]{4,6}>)|<U\+[0-9A-F]{4,6}(?![0-9A-F>])|<U\+[0-9A-F]{0,3}$");
+        Assert.DoesNotMatch(marker, TrayText.Tooltip([j]));
+        foreach (var state in new[] { JobState.Completed, JobState.Failed, JobState.Canceled })
+            Assert.DoesNotMatch(marker, TrayText.Completion(j with { State = state, Error = "x" }).Body);
+    }
+
+    [Fact]
     public void WatchEngineWaitsForFilesToSettle()
     {
         var now = new DateTime(2026, 1, 1);
