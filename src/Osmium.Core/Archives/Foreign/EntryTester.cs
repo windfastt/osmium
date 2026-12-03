@@ -16,6 +16,11 @@ internal sealed class EntryTester(ProgressReporter progress) : IEntrySink
 
     public void Accept(ForeignEntry e, string relativePath, Func<EntryContent>? open)
     {
+        if (e.Type == EntryType.Anti)
+        {
+            _warnings.Add(e.AntiWarning());
+            return;
+        }
         if (e.Unsafe is { } why && e.HasData)
         {
             _unsafe++;

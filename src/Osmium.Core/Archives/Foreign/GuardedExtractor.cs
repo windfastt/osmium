@@ -158,7 +158,7 @@ internal sealed class GuardedExtractor : IEntrySink
         _guard.Checkpoint();
         if (e.Type == EntryType.Anti)
         {
-            _warnings.Add($"{Esc(e.Path)}: a deletion marker of an update, not a file; skipped");
+            _warnings.Add(e.AntiWarning());
             return;
         }
         if (e.Unsafe is { } overlap) { Refuse(ref _unsafe, e, overlap); return; }

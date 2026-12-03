@@ -26,7 +26,7 @@ public sealed record ArchiveItem(int Index, string Path, bool IsDirectory, long?
     public bool IsLink { get; init; }
     /// <summary>Where a link points, for display only (unchecked, like <see cref="Path"/>).</summary>
     public string? LinkTarget { get; init; }
-    /// <summary>A device, FIFO, sparse or multi-volume part: never extracted.</summary>
+    /// <summary>A device, FIFO, sparse or multi-volume part, or a deletion marker of an update: never extracted.</summary>
     public bool IsSpecial { get; init; }
 }
 

@@ -1,4 +1,5 @@
 using Osmium.Core.Container;
+using Osmium.Core.Text;
 
 namespace Osmium.Core.Archives.Foreign;
 
@@ -40,8 +41,12 @@ internal sealed class ForeignEntry
     {
         IsLink = Type is EntryType.SymbolicLink or EntryType.HardLink,
         LinkTarget = LinkTarget,
-        IsSpecial = Type == EntryType.Special,
+        // A deletion marker of an update is listed, but never as a file.
+        IsSpecial = Type is EntryType.Special or EntryType.Anti,
     };
+
+    /// <summary>The warning Extract and Test give for a deletion marker.</summary>
+    public string AntiWarning() => $"{DisplayText.Escape(Path)}: a deletion marker of an update, not a file; skipped";
 }
 
 /// <summary>A file's data as the format decodes it. Reading <see cref="Stream"/> to its end also checks it: a file

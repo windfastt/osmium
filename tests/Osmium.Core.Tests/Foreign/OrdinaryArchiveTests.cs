@@ -117,6 +117,23 @@ public class OrdinaryArchiveTests
         Assert.Equal(prefix + "/name.txt", s.Items.Single().Path);
     }
 
+    [Fact]
+    public void A7zDeletionMarkerIsNotListedAsAFileAndTestWarnsAboutIt()
+    {
+        using var t = new TempDir();
+        // f0.bin has data; f1.bin is an empty stream marked as a deletion (property 0x10, one bit for one empty stream).
+        string path = ForeignData.Write(t, "anti.7z", SevenZipCraft.Build([SevenZipCraft.Plain(Hello)], emptyFiles: 1, fileProperties: [0x10, 0x01, 0x80]));
+        using var s = ArchiveSources.Open(path, null, Ct);
+        var marker = s.Items.Single(i => i.Path == "f1.bin");
+        Assert.True(marker.IsSpecial);
+        Assert.Null(marker.Size);
+        var r = s.Test(null, null, Ct);
+        Assert.Equal(1, r.FilesOk);
+        Assert.Contains(r.Warnings, w => w.Contains("f1.bin", StringComparison.Ordinal) && w.Contains("deletion marker", StringComparison.Ordinal));
+        var x = s.Extract(t.Sub("out"), new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal(r.Warnings, x.Warnings);
+    }
+
     private static IArchiveSource OpenZip(TempDir t, ZipCraft z) => ArchiveSources.Open(ForeignData.Write(t, "z.zip", z.Build()), null, Ct);
 
     private static byte[] UnixTime(uint seconds) => [0x55, 0x54, 5, 0, 1, .. BitConverter.GetBytes(seconds)];
