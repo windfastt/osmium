@@ -22,6 +22,8 @@ public sealed class TextFilter : MethodBase
     private const byte Magic = (byte)'T';
     private const byte Version = 1;
     private const int MinWord = 2, MaxWord = 32;
+    /// <summary>Pause and cancel are checked by a running byte count, at least once per MiB of every pass.</summary>
+    private const int CheckEvery = 1 << 20, CheckMask = CheckEvery - 1;
 
     public override int Id => MethodIds.Text;
     public override string Name => "text";
@@ -55,7 +57,11 @@ public sealed class TextFilter : MethodBase
         var data = input.Span;
         // 1. byte frequencies → reserved bytes
         var freq = new long[256];
-        foreach (var b in data) freq[b]++;
+        for (int i = 0; i < data.Length; i++)
+        {
+            if ((i & CheckMask) == 0) ctx.Checkpoint(0);
+            freq[data[i]]++;
+        }
         var candidates = Enumerable.Range(0, 256).Where(b => !IsLetter((byte)b))
             .OrderBy(b => freq[b]).ThenBy(b => b).Select(b => (byte)b).ToList();
         byte esc = candidates[0], fc = candidates[1], fu = candidates[2];
@@ -67,7 +73,7 @@ public sealed class TextFilter : MethodBase
 
         // 2. word statistics on lowercase forms of non-mixed words
         var counts = new Dictionary<string, int>(StringComparer.Ordinal);
-        ForEachWord(data, (w, c) =>
+        ForEachWord(data, ctx, (w, c) =>
         {
             if (c == Case.Mixed || w.Length < MinWord || w.Length > MaxWord) return;
             string key = Encoding.ASCII.GetString(w).ToLowerInvariant();
@@ -106,8 +112,14 @@ public sealed class TextFilter : MethodBase
         // 4. body
         Span<byte> lower = stackalloc byte[MaxWord];
         int i0 = 0;
+        long nextCheck = CheckEvery;
         while (i0 < data.Length)
         {
+            if (i0 >= nextCheck)
+            {
+                ctx.Checkpoint(data.Length / 3 + i0 * 2L / 3);
+                nextCheck = i0 + (long)CheckEvery;
+            }
             byte c = data[i0];
             if (!IsLetter(c))
             {
@@ -147,7 +159,6 @@ public sealed class TextFilter : MethodBase
                 }
             }
             i0 = j;
-            if ((i0 & 0xFFFFF) < (j - i0 + 1)) ctx.Checkpoint(data.Length / 3 + i0 * 2 / 3);
         }
         ctx.Checkpoint(data.Length);
         return ms.ToArray();
@@ -155,11 +166,17 @@ public sealed class TextFilter : MethodBase
 
     private delegate void WordAction(ReadOnlySpan<byte> word, Case kind);
 
-    private static void ForEachWord(ReadOnlySpan<byte> data, WordAction action)
+    private static void ForEachWord(ReadOnlySpan<byte> data, CodecContext ctx, WordAction action)
     {
         int i = 0;
+        long nextCheck = CheckEvery;
         while (i < data.Length)
         {
+            if (i >= nextCheck)
+            {
+                ctx.Checkpoint(i / 3);
+                nextCheck = i + (long)CheckEvery;
+            }
             if (!IsLetter(data[i])) { i++; continue; }
             int j = i;
             while (j < data.Length && IsLetter(data[j])) j++;
@@ -205,6 +222,7 @@ public sealed class TextFilter : MethodBase
 
         var o = new byte[outputLength];
         int op = 0;
+        long nextCheck = CheckEvery;
         bool pendingCap = false, upperRun = false;
         void Emit(byte c)
         {
@@ -235,7 +253,11 @@ public sealed class TextFilter : MethodBase
                 case 5: EmitWord(n1 + (roleIndex[x] << 8) + Next()); break;
                 default: Emit(x); break;
             }
-            if ((op & 0xFFFFF) == 0) ctx.Checkpoint(op);
+            if (op >= nextCheck)
+            {
+                ctx.Checkpoint(op);
+                nextCheck = op + (long)CheckEvery;
+            }
         }
         if (pos != src.Length) throw new InvalidDataException("Trailing bytes after text filter stream.");
         ctx.Checkpoint(outputLength);
