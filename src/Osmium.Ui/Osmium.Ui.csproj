@@ -46,10 +46,9 @@
       <ResolvedFileToPublish Remove="@(ResolvedFileToPublish)" Condition="'%(Extension)' == '.pdb' and '%(ResolvedFileToPublish.NuGetPackageId)' != ''" />
     </ItemGroup>
   </Target>
-  <!-- bcrypt.dll is neither a KnownDLL nor an API set, so it is not a static import: Windows would resolve it before Main
-       restricts the search order. It is delay-loaded instead; Main loads it from System32 first (NativeLoading). -->
-  <ItemGroup Condition="'$(PublishAot)' == 'true' and $(RuntimeIdentifier.StartsWith('win'))">
-    <LinkerArg Include="/DELAYLOAD:bcrypt.dll" />
-    <LinkerArg Include="delayimp.lib" />
-  </ItemGroup>
+  <!-- System libraries that are neither KnownDLLs nor API sets are delay-loaded (one list for both executables). -->
+  <PropertyGroup>
+    <OsmiumDelayLoadLink>true</OsmiumDelayLoadLink>
+  </PropertyGroup>
+  <Import Project="..\NativeImports.props" />
 </Project>
