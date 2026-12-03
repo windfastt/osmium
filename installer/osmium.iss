@@ -61,7 +61,7 @@ SignedUninstaller=yes
 [Tasks]
 Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 Name: startup; Description: "Start Osmium in the notification area when I sign in"; GroupDescription: "Integration:"
-Name: contextmenu; Description: "Add Osmium to the Explorer context menu"; GroupDescription: "Integration:"
+Name: contextmenu; Description: "Add Osmium to the Explorer menu of files, folders and archives"; GroupDescription: "Integration:"
 Name: assoc; Description: "Open .osa archives with Osmium"; GroupDescription: "Integration:"
 Name: sendto; Description: "Add Osmium to the ""Send to"" menu"; GroupDescription: "Integration:"; Flags: unchecked; Check: not IsAdminInstallMode
 Name: addtopath; Description: "Add the 'osmium' command-line tool to PATH"; GroupDescription: "Command line:"; Flags: unchecked
@@ -77,6 +77,7 @@ Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Name: "{autoprograms}\Osmium"; Filename: "{app}\{#AppExe}"; AppUserModelID: "Osmium.Desktop"; Comment: "Maximum-ratio file compressor"
 Name: "{autodesktop}\Osmium"; Filename: "{app}\{#AppExe}"; Tasks: desktopicon
 Name: "{usersendto}\Osmium (compress)"; Filename: "{app}\{#AppExe}"; Parameters: "--shell sendto"; Tasks: sendto
+Name: "{usersendto}\Osmium (ZIP)"; Filename: "{app}\{#AppExe}"; Parameters: "--shell zip"; Tasks: sendto
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "--tray"; Description: "Start Osmium"; Flags: postinstall nowait skipifsilent runasoriginaluser
@@ -200,9 +201,25 @@ begin
     RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\*\shell\Osmium');
     RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\Directory\shell\Osmium');
     RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\Directory\Background\shell\Osmium');
+    { Only Osmium's own value: other programs may list themselves for .osa too. }
+    RegDeleteValue(HKA, 'Software\Classes\.osa\OpenWithProgids', 'Osmium.Archive');
+    { Every extension any version registered a menu for (kept equal to the app's list by a test). }
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.osa\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.zip\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.7z\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.tar\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.gz\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.tgz\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.tbz\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.tbz2\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.bz2\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.xz\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.txz\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.zst\shell\Osmium');
+    RegDeleteKeyIncludingSubkeys(HKA, 'Software\Classes\SystemFileAssociations\.tzst\shell\Osmium');
     RegDeleteValue(HKA, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Osmium');
     RemoveFromPath(ExpandConstant('{app}'));
-    if (not UninstallSilent) and (MsgBox('Also remove Osmium settings, rules, job history and logs?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
+    if (not UninstallSilent) and (MsgBox('Also remove Osmium settings, rules, job history, logs and any kept copies of files you changed after opening them from an archive?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES) then
     begin
       DelTree(ExpandConstant('{userappdata}\Osmium'), True, True, True);
       DelTree(ExpandConstant('{localappdata}\Osmium'), True, True, True);
