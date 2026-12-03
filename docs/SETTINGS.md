@@ -12,7 +12,7 @@ Appearance, startup and notifications.
 
 | Setting | Default | Range / choices | Notes |
 |---|---|---|---|
-| **Theme**<br>Follow Windows, or force light/dark. | System | System · Light · Dark | restart |
+| **Theme**<br>Follow Windows, or force light/dark. | System | System · Light · Dark |  |
 | **Start with Windows**<br>Start Osmium in the notification area when you sign in. | on |  |  |
 | **Close button**<br>What the window's close button does. | MinimizeToTray | MinimizeToTray · Exit |  |
 | **Notifications**<br>Balloon notifications when jobs finish. | All | All · FailuresOnly · None |  |

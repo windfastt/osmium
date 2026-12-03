@@ -19,6 +19,7 @@ internal static partial class Cli
     }
 
     private static string Esc(string s) => DisplayText.Escape(s);
+    private static string Msg(string s) => DisplayText.Message(s);
 
     private static IArchiveSource OpenForeign(Args a, string path, CancellationToken ct) =>
         ArchiveSources.Open(path, new ArchiveOpenOptions
@@ -29,7 +30,7 @@ internal static partial class Cli
 
     private static void PrintWarnings(IEnumerable<string> warnings)
     {
-        foreach (var w in warnings) Console.Error.WriteLine("warning: " + Esc(w));
+        foreach (var w in warnings) Console.Error.WriteLine("warning: " + Msg(w));
     }
 
     /// <summary>--include was given and matches no file of an archive whose list is complete.</summary>
@@ -77,7 +78,7 @@ internal static partial class Cli
         using var s = OpenForeign(a, path, ct);
         PrintWarnings(s.Warnings);
         Console.WriteLine($"{"Archive:",-14}{s.Path}");
-        foreach (var d in s.Details) Console.WriteLine($"{d.Label + ":",-14}{Esc(d.Value)}");
+        foreach (var d in s.Details) Console.WriteLine($"{d.Label + ":",-14}{DisplayText.Escape(d.Value, DisplayText.MetadataMax)}");
         return 0;
     }
 
@@ -103,7 +104,7 @@ internal static partial class Cli
         if (NoneIncluded(a, s)) return NothingIncluded();
         var res = s.Test(Include(a), new Progress<ExtractProgress>(p => progress.Update(ProgressText("Testing", p))), ct);
         progress.Done();
-        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
+        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Msg(e));
         PrintWarnings(res.Warnings);
         // Any error printed above (also one about no file in particular) means the test did not pass.
         bool good = res.FilesFailed == 0 && res.LeftOut == 0 && res.Errors.Count == 0;
@@ -132,7 +133,7 @@ internal static partial class Cli
         var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = mode, Select = Include(a) },
             new Progress<ExtractProgress>(p => progress.Update(ProgressText("Extracting", p))), ct);
         progress.Done();
-        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Esc(e));
+        foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Msg(e));
         PrintWarnings(res.Warnings);
         var parts = new List<string>();
         if (res.SkippedExisting > 0) parts.Add($"{res.SkippedExisting} skipped (already there)");

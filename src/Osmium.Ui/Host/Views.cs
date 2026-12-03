@@ -36,6 +36,9 @@ public interface ISettingsView
     OsmiumSettings Current { get; }
     /// <summary>Whether a cluster key is set.</summary>
     bool ClusterKeySet { get; }
+    /// <summary>What the last load of settings.json repaired or could not take (a value from a newer version, a damaged
+    /// or unreadable file), for the Settings page to show; empty when nothing.</summary>
+    IReadOnlyList<string> Warnings => [];
     event Action? Changed;
     /// <summary>Applies edits in the tray process, which takes only the edited keys and validates them as today;
     /// completes with the outcome.</summary>
@@ -47,8 +50,11 @@ public interface ISettingsView
 /// <summary>rules.json, which only the tray process writes.</summary>
 public interface IRulesView
 {
-    /// <summary>The rules document's text (the built-in example when there is none).</summary>
+    /// <summary>The rules document's text (the built-in example when there is none). Throws
+    /// <see cref="HostRefusedException"/> with the tray's reason when it will not hand the document over (too large).</summary>
     Task<string> LoadAsync();
+    /// <summary>rules.json was saved (by any page or the tray): pages that show it load it again. Raised on the UI thread.</summary>
+    event Action? Changed { add { } remove { } }
     /// <summary>Saves the document; null when saved, otherwise why not (the document is checked as today).</summary>
     Task<string?> SaveAsync(string json);
 }
@@ -58,6 +64,8 @@ public interface IClusterView
 {
     ClusterState State { get; }
     event Action? Changed;
+    /// <summary>Saves a new cluster key; throws <see cref="HostRefusedException"/> with the reason when it is refused
+    /// (an invalid key).</summary>
     Task SaveKeyAsync(string key);
     /// <summary>The cluster key itself, only when the user presses Show or Copy.</summary>
     Task<string> RevealKeyAsync();
@@ -88,6 +96,9 @@ public interface ILogView
     IReadOnlyList<LogEntry> Entries { get; }
     event Action? Changed;
 }
+
+/// <summary>The tray process refused a request; <see cref="Exception.Message"/> is its reason, for the user.</summary>
+public sealed class HostRefusedException(string reason) : InvalidOperationException(reason);
 
 /// <summary>The tray process does not run (the link is down): the action waits until it runs again.</summary>
 public sealed class HostUnavailableException()

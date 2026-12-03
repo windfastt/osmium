@@ -371,7 +371,7 @@ internal sealed class SevenZipSource : ForeignSource
                 {
                     EntryDataException => "not read: an earlier file of its solid block is damaged",
                     NotSupportedException => "not read: " + ex.Message,
-                    _ => $"not read: damaged data ({DisplayText.Escape(ForeignErrors.Reason(ex))})",
+                    _ => $"not read: damaged data ({DisplayText.Message(ForeignErrors.Reason(ex))})",
                 };
                 foreach (int i in wanted)
                     if (!accepted.Contains(i)) op.Sink.Fail(Entries[i], message);
@@ -404,7 +404,16 @@ internal sealed class SevenZipSource : ForeignSource
         return d;
     }
 
-    public override void Dispose() => _handle.Dispose();
+    /// <summary>Closes the archive and wipes the AES keys it kept.</summary>
+    public override void Dispose()
+    {
+        lock (_keys)
+        {
+            foreach (var key in _keys.Values) System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+            _keys.Clear();
+        }
+        _handle.Dispose();
+    }
 
     private sealed class NonClosing(Stream inner) : ReadOnlyStream
     {

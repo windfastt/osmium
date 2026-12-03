@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Reflection;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using Osmium.Core.Crypto;
@@ -22,7 +23,10 @@ public enum PasswordProtection { Standard, Strong, Maximum, Compatible }
 [SettingsCategory("General", Order = 0, Glyph = "", Description = "Appearance, startup and notifications.")]
 public sealed class GeneralSettings
 {
-    [Setting("Theme", Description = "Follow Windows, or force light/dark.", Order = 0, RequiresRestart = true)]
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
+    [Setting("Theme", Description = "Follow Windows, or force light/dark.", Order = 0)]
     public ThemeMode Theme { get; set; } = ThemeMode.System;
     [Setting("Start with Windows", Description = "Start Osmium in the notification area when you sign in.", Order = 1)]
     public bool StartWithWindows { get; set; } = true;
@@ -43,6 +47,9 @@ public sealed class GeneralSettings
 [SettingsCategory("Compression", Order = 1, Glyph = "", Description = "Defaults for new archives.")]
 public sealed class CompressionSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Default profile", Description = "Store → Insane: higher profiles try more algorithms and take longer.", Order = 0, Keywords = "level preset")]
     public ProfileName Profile { get; set; } = ProfileName.Balanced;
     [Setting("Decode-speed weight", Description = "Penalise pipelines that are slow to extract (context mixing decompresses at about 0.3 MB/s).", Order = 1)]
@@ -76,6 +83,9 @@ public sealed class CompressionSettings
 [SettingsCategory("Codecs", Order = 2, Glyph = "", Description = "Which algorithms the planner may use, and their resource limits.")]
 public sealed class CodecSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Allow context mixing (CM)", Description = "Osmium CM (cm2; cm in older archives and explicit pipelines): smallest output, but compresses AND extracts slowly.", Order = 0)]
     public bool AllowCm { get; set; } = true;
     [Setting("Allow PPMd", Order = 1)] public bool AllowPpmd { get; set; } = true;
@@ -94,6 +104,9 @@ public sealed class CodecSettings
 [SettingsCategory("Filters", Order = 3, Glyph = "", Description = "Reversible pre-processing that makes data more compressible.")]
 public sealed class FilterSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("x86/x64 branch converter", Description = "For .exe/.dll/.so: CALL/JMP targets (x86), and for x64 code RIP-relative addresses too (x86v2).", Order = 0)] public bool X86 { get; set; } = true;
     [Setting("ARM64 branch converter", Order = 1)] public bool Arm64 { get; set; } = true;
     [Setting("Delta (records, tables)", Order = 2)] public bool Delta { get; set; } = true;
@@ -106,6 +119,9 @@ public sealed class FilterSettings
 [SettingsCategory("Analysis", Order = 4, Glyph = "", Description = "How hard the planner searches for the best pipeline.")]
 public sealed class AnalysisSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Sample windows per file", Description = "0 = profile default. More windows = better detection, slower start.", Min = 0, Max = 512, Order = 0)]
     public int SampleWindows { get; set; }
     [Setting("Candidates per group", Description = "0 = profile default. Upper bound of pipelines raced by successive halving.", Min = 0, Max = 200, Order = 1)]
@@ -119,6 +135,9 @@ public sealed class AnalysisSettings
 [SettingsCategory("Performance", Order = 5, Glyph = "", Description = "CPU, memory and power.")]
 public sealed class PerformanceSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Threads", Description = "0 = all logical processors.", Min = 0, Max = 512, Order = 0)]
     public int Threads { get; set; }
     [Setting("Memory limit", Description = "0 = automatic (70 % of free RAM).", Min = 0, Max = 1_048_576, Unit = " MiB", Order = 1)]
@@ -134,6 +153,9 @@ public sealed class PerformanceSettings
 [SettingsCategory("Security", Order = 6, Glyph = "", Description = "Encryption defaults.")]
 public sealed class SecuritySettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Encrypt new archives by default", Description = "Ticks Encrypt on the Compress page, and Explorer quick-compress asks for a password. Watch folders pause while it is on, because they cannot ask for one.", Order = 0)]
     public bool EncryptByDefault { get; set; }
     [Setting("Password protection", Description = "How much work every password guess costs, for new encrypted archives. Standard: Argon2id with 1 GiB of memory, about a second to open. Strong: 2 GiB, about three times as long. Maximum: 4 GiB, about six times as long; PCs with less than 8 GB of memory may not open it. Compatible: PBKDF2, which Osmium 0.1 can open, but guessing is far cheaper.", Order = 1)]
@@ -188,6 +210,9 @@ public sealed class SecuritySettings
 [SettingsCategory("Integration", Order = 7, Glyph = "", Description = "Explorer and Windows integration.")]
 public sealed class IntegrationSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Explorer context menu", Description = "\"Osmium\" submenu on files, folders and archives (under \"Show more options\" on Windows 11).", Order = 0)]
     public bool ContextMenu { get; set; } = true;
     [Setting("Open .osa archives with Osmium", Order = 1)]
@@ -200,6 +225,9 @@ public sealed class IntegrationSettings
 
 public sealed class WatchFolderConfig
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     public bool Enabled { get; set; } = true;
     public string Path { get; set; } = "";
     public bool IncludeSubfolders { get; set; } = true;
@@ -215,6 +243,9 @@ public sealed class WatchFolderConfig
 [SettingsCategory("Watch folders", Order = 8, Glyph = "", Description = "Automatically compress files that appear in folders.")]
 public sealed class WatchSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Enable watch folders", Order = 0)]
     public bool Enabled { get; set; }
     public List<WatchFolderConfig> Folders { get; set; } = [];
@@ -223,6 +254,9 @@ public sealed class WatchSettings
 [SettingsCategory("Cluster", Order = 9, Glyph = "", Description = "Share compression work between PCs on your network.")]
 public sealed class ClusterSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Use cluster workers for my jobs", Order = 0)]
     public bool UseWorkers { get; set; }
     [Setting("Find workers automatically (LAN)", VisibleWhen = "UseWorkers", Order = 1)]
@@ -270,6 +304,9 @@ public sealed class ClusterSettings
 [SettingsCategory("Experimental", Order = 10, Glyph = "", Description = "Features that may be very slow, use huge memory, or change in future versions. Archives made with them are flagged.")]
 public sealed class ExperimentalSettings
 {
+    /// <summary>Keys this version does not know (a newer version's) are kept and written back.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [Setting("Enable experimental features", Description = "Master switch for everything on this page.", Order = 0,
         WarningText = "Experimental features can take days, use many GB of RAM, and produce archives flagged as experimental.")]
     public bool Enabled { get; set; }
@@ -300,10 +337,22 @@ public sealed class OsmiumSettings
     /// <summary>Unknown properties from newer versions survive a round-trip.</summary>
     [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
 
-    public OsmiumSettings Clone() => JsonSerializer.Deserialize(JsonSerializer.Serialize(this, SettingsStore.Info), SettingsStore.Info)!;
+    public OsmiumSettings Clone()
+    {
+        var copy = JsonSerializer.Deserialize(JsonSerializer.Serialize(this, SettingsStore.Info), SettingsStore.Info)!;
+        SettingsNormalizer.Normalize(copy);
+        return copy;
+    }
 }
 
-/// <summary>Atomic JSON persistence with corrupt-file recovery.</summary>
+/// <summary>
+/// settings.json, written atomically. The file is never lost and never stops the start: only a file that is not valid
+/// JSON, or holds no settings object, counts as damaged (it is copied aside under a unique name, and defaults are used);
+/// in valid JSON a value that cannot be read (the wrong type, a number too large) takes its default with a warning and
+/// everything else is kept. A file that cannot be read (locked, no access) is tried again briefly, then the defaults
+/// are used <b>without</b> saving over it until a later load reads it. Null sections, numbers out of range and enum
+/// values from a newer version are repaired on load (<see cref="SettingsNormalizer"/>), and unknown keys are kept.
+/// </summary>
 public sealed class SettingsStore(string path)
 {
     /// <summary>The options settings.json is read and written with (see <see cref="DesktopSettingsJson"/>).</summary>
@@ -311,26 +360,151 @@ public sealed class SettingsStore(string path)
 
     internal static JsonTypeInfo<OsmiumSettings> Info => DesktopSettingsJson.Default.OsmiumSettings;
 
+    /// <summary>How often and how long an unreadable file is tried again before the defaults are used.</summary>
+    internal static int ReadTries { get; set; } = 3;
+    internal static TimeSpan ReadPause { get; set; } = TimeSpan.FromMilliseconds(150);
+
     public string Path => path;
+
+    /// <summary>Why the last load used defaults (damaged or unreadable), or null.</summary>
     public string? LastError { get; private set; }
+
+    /// <summary>What the last load repaired or could not take from a newer version (the app shows it).</summary>
+    public IReadOnlyList<string> Warnings { get; private set; } = [];
+
+    /// <summary>The file could not be read: the defaults are in use and the file is not saved over until it can be read.</summary>
+    public bool Unreadable { get; private set; }
 
     public OsmiumSettings Load()
     {
-        if (!File.Exists(path)) return new OsmiumSettings();
+        LastError = null;
+        Warnings = [];
+        if (!File.Exists(path)) { Unreadable = false; return new OsmiumSettings(); }
+        string text;
+        try { text = ReadWithRetries(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Unreadable = true;
+            LastError = $"settings.json could not be read ({e.Message}); the defaults are used and the file is left as it is.";
+            return new OsmiumSettings();
+        }
+        Unreadable = false;
+        JsonObject root;
         try
         {
-            return JsonSerializer.Deserialize(File.ReadAllText(path), Info) ?? new OsmiumSettings();
+            var node = JsonNode.Parse(text, documentOptions: new JsonDocumentOptions { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip });
+            root = node as JsonObject ?? throw new JsonException("it holds no settings object");
         }
-        catch (Exception e) when (e is JsonException or IOException or NotSupportedException)
+        catch (JsonException e) { return Damaged(e.Message); }
+        // Valid JSON is never damage: a value that cannot be read is dropped (its setting keeps the default) and named.
+        var dropped = new List<string>();
+        OsmiumSettings? s = null;
+        while (s is null)
         {
-            LastError = e.Message;
-            try { File.Copy(path, path + ".bad-" + DateTime.Now.ToString("yyyyMMdd-HHmmss"), overwrite: true); } catch (IOException) { }
-            return new OsmiumSettings();
+            try { s = root.Deserialize(Info) ?? new OsmiumSettings(); }
+            catch (JsonException e) when (dropped.Count < 1000 && Drop(root, e.Path) is { } name)
+            {
+                dropped.Add($"{name}: the value in settings.json could not be read, so the default is used.");
+            }
+            catch (JsonException e) { return Damaged(e.Message); }
+        }
+        Warnings = [.. dropped, .. SettingsNormalizer.Normalize(s)];
+        return s;
+    }
+
+    private OsmiumSettings Damaged(string why)
+    {
+        string? backup = BackUp();
+        LastError = backup is null
+            ? $"settings.json is damaged ({why}); the defaults are used. No copy of it could be kept."
+            : $"settings.json is damaged ({why}); the defaults are used. A copy was kept as {System.IO.Path.GetFileName(backup)}.";
+        return new OsmiumSettings();
+    }
+
+    /// <summary>Removes the value at <paramref name="path"/> (a serializer path such as <c>$.watch.folders[0].include</c>
+    /// or <c>$['a.b']</c>) from <paramref name="root"/>; the path without "$.", or null when there is no such value.</summary>
+    internal static string? Drop(JsonObject root, string? path)
+    {
+        if (path is null || !path.StartsWith('$')) return null;
+        var parts = new List<object>(); // string: a property; int: an array index
+        int i = 1;
+        while (i < path.Length)
+        {
+            if (path[i] == '.')
+            {
+                int end = i + 1;
+                while (end < path.Length && path[end] is not ('.' or '[')) end++;
+                parts.Add(path[(i + 1)..end]);
+                i = end;
+            }
+            else if (path[i] == '[' && i + 1 < path.Length && path[i + 1] == '\'')
+            {
+                int end = path.IndexOf("']", i + 2, StringComparison.Ordinal);
+                if (end < 0) return null;
+                parts.Add(path[(i + 2)..end]);
+                i = end + 2;
+            }
+            else if (path[i] == '[')
+            {
+                int end = path.IndexOf(']', i);
+                if (end < 0 || !int.TryParse(path.AsSpan(i + 1, end - i - 1), NumberStyles.None, CultureInfo.InvariantCulture, out int index)) return null;
+                parts.Add(index);
+                i = end + 1;
+            }
+            else return null;
+        }
+        if (parts.Count == 0) return null;
+        JsonNode? parent = root;
+        foreach (var part in parts.Take(parts.Count - 1))
+            parent = part is string name ? (parent as JsonObject)?[name] : parent is JsonArray a && (int)part < a.Count ? a[(int)part] : null;
+        switch (parts[^1], parent)
+        {
+            case (string name, JsonObject o) when o.ContainsKey(name): o.Remove(name); break;
+            case (int index, JsonArray a) when index < a.Count: a.RemoveAt(index); break;
+            default: return null;
+        }
+        return path.StartsWith("$.", StringComparison.Ordinal) ? path[2..] : path[1..];
+    }
+
+    private string ReadWithRetries()
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try { return File.ReadAllText(path); }
+            catch (Exception e) when ((e is IOException or UnauthorizedAccessException) && attempt < ReadTries)
+            {
+                Thread.Sleep(ReadPause);
+            }
         }
     }
 
+    /// <summary>Copies the damaged file aside under a name of its own; the copy's path, or null when that failed.</summary>
+    private string? BackUp()
+    {
+        string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", CultureInfo.InvariantCulture);
+        for (int n = 0; n < 100; n++)
+        {
+            string target = path + ".bad-" + stamp + (n == 0 ? "" : "-" + n.ToString(CultureInfo.InvariantCulture));
+            if (File.Exists(target)) continue;
+            try
+            {
+                File.Copy(path, target, overwrite: false);
+                return target;
+            }
+            catch (IOException) when (File.Exists(target)) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return null; }
+        }
+        return null;
+    }
+
+    /// <summary>Saves <paramref name="s"/> atomically. While the last load could not read the file, nothing is written
+    /// (<see cref="IOException"/>): settings made from the defaults it used are not the user's. <see cref="Load"/> again
+    /// first, and save the edit over what it reads.</summary>
     public void Save(OsmiumSettings s)
     {
+        if (Unreadable && File.Exists(path))
+            throw new IOException("settings.json could not be read, so it is not saved over until it has been read again.");
+        Unreadable = false;
         Osmium.Core.IO.AtomicFile.WriteAllText(path, JsonSerializer.Serialize(s, Info));
     }
 }

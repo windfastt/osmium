@@ -306,7 +306,8 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         UpdateButtons();
     }
 
-    private void Clear()
+    /// <summary>Empties the list (its Clear command; also the self-test between its jobs).</summary>
+    internal void Clear()
     {
         _analyzeCts?.Cancel();
         _sizeCts?.Cancel();

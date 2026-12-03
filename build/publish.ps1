@@ -51,13 +51,16 @@ Copy-Item (Join-Path $pack 'THIRD-PARTY-NOTICES.TXT') "$out/dotnet-THIRD-PARTY-N
 Copy-Item "$out/LICENSE.txt", "$out/THIRD-PARTY-NOTICES.txt", "$out/dotnet-LICENSE.txt", "$out/dotnet-THIRD-PARTY-NOTICES.txt" artifacts/
 
 Write-Host '== Portable ZIP'
-$portable = "artifacts/portable-$rid"
-Remove-Item -Recurse -Force $portable -ErrorAction SilentlyContinue
+# One top-level folder, so that unpacking never mixes Osmium's files into a folder that holds other programs' DLLs.
+$portableRoot = "artifacts/portable-$rid"
+$portable = "$portableRoot/Osmium"
+Remove-Item -Recurse -Force $portableRoot -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $portableRoot | Out-Null
 Copy-Item -Recurse $out $portable
 New-Item -ItemType Directory -Force "$portable/icons" | Out-Null
 Copy-Item assets/archive.ico, assets/osmium.ico "$portable/icons/"
 Set-Content "$portable/osmium.portable" 'Data is stored in .\data next to the executable.'
-Compress-Archive -Force -Path "$portable/*" -DestinationPath "artifacts/Osmium-$Version-$rid-portable.zip"
+Compress-Archive -Force -Path $portable -DestinationPath "artifacts/Osmium-$Version-$rid-portable.zip"
 
 if (-not $SkipInstaller) {
     Write-Host '== Installer'

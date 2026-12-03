@@ -31,7 +31,7 @@ public sealed record ArchiveItem(int Index, string Path, bool IsDirectory, long?
 }
 
 /// <summary>One line of an archive's properties ("Format", ".osa 1.0"). Values that come from the archive (creator,
-/// comment) are as stored: escape them with <c>DisplayText.Escape</c> before showing them.</summary>
+/// comment) are as stored: show them through <c>DisplayText.Escape(value, DisplayText.MetadataMax)</c>.</summary>
 public sealed record ArchiveDetail(string Label, string Value);
 
 public sealed record ArchiveOpenOptions

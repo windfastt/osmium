@@ -14,13 +14,13 @@ namespace Osmium.Ui.Tests.Compress;
 [Collection(nameof(CompressPageTests))]
 public sealed class JobsPageTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-jobs-page-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-jobs-page-");
 
     public JobsPageTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private static MainWindow Open(HostLink host, string theme)

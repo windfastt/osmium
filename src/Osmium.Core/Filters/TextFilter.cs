@@ -197,6 +197,11 @@ public sealed class TextFilter : MethodBase
             words[i] = src.AsSpan(pos, len).ToArray();
             pos += len;
         }
+        // Each byte left gives at most one dictionary word (or one byte): refuse a declared size the stream cannot fill
+        // before allocating it.
+        int longest = words.Length == 0 ? 1 : words.Max(w => w.Length);
+        if (outputLength > (long)(src.Length - pos) * longest)
+            throw new InvalidDataException($"Text filter stream of {src.Length} bytes cannot give {outputLength} bytes.");
 
         var o = new byte[outputLength];
         int op = 0;

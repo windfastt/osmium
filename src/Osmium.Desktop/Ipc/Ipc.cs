@@ -1,5 +1,9 @@
 using System.Buffers.Binary;
 using System.IO.Pipes;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text.Json;
 using System.Text.Json.Serialization.Metadata;
 using Osmium.Desktop.Serialization;
@@ -20,9 +24,33 @@ public sealed record IpcMessage
     public string? Page { get; init; }
 }
 
-public static class IpcProtocol
+public static partial class IpcProtocol
 {
     public const int MaxMessage = 4 << 20;
+
+    /// <summary>The most paths one message may carry (an Explorer selection; the coalescer caps a batch the same).</summary>
+    public const int MaxArgs = 10_000;
+
+    /// <summary>The kinds of message the running instance takes.</summary>
+    public static IReadOnlySet<string> Types { get; } = new HashSet<string>(StringComparer.Ordinal) { "invoke", "show", "quit", "ping" };
+
+    /// <summary>
+    /// Refuses a message that is not one a forwarding instance sends: an unknown kind, too many paths, and any path or
+    /// text that is null, empty, holds a NUL character or is not absolute (a relative path would be resolved against the
+    /// running instance's folder). Throws <see cref="InvalidDataException"/>.
+    /// </summary>
+    public static void Validate(IpcMessage m)
+    {
+        static bool Bad(string? s) => s is not null && (s.Length > 32_767 || s.Contains('\0'));
+        if (m.V != 1) return; // answered with a version error by the server
+        if (m.Type is null || !Types.Contains(m.Type)) throw new InvalidDataException("Unknown IPC message type.");
+        if (m.Args is null || m.Args.Length > MaxArgs) throw new InvalidDataException("Too many IPC arguments.");
+        foreach (var a in m.Args)
+            if (string.IsNullOrEmpty(a) || a.Contains('\0') || !Path.IsPathFullyQualified(a)) throw new InvalidDataException("IPC paths must be absolute.");
+        // Device and volume paths and alternate data streams are refused as on the command line.
+        if (m.Args.Any(a => Shell.ShellPaths.Accept(a) is null)) throw new InvalidDataException("IPC paths must name files or folders.");
+        if (Bad(m.Verb) || Bad(m.Profile) || Bad(m.Cwd) || Bad(m.Page)) throw new InvalidDataException("Invalid IPC text.");
+    }
     private static JsonTypeInfo<IpcMessage> Json => DesktopIpcJson.Default.IpcMessage;
 
     public static string PipeName(string userKey, int sessionId) => $"Osmium.App.{Sanitize(userKey)}.{sessionId}";
@@ -48,77 +76,149 @@ public static class IpcProtocol
         if (n <= 0 || n > MaxMessage) throw new InvalidDataException("Invalid IPC message length.");
         var body = new byte[n];
         await s.ReadExactlyAsync(body, ct);
-        var m = JsonSerializer.Deserialize(body, Json) ?? throw new InvalidDataException("Empty IPC message.");
-        // Only absolute paths are accepted: a relative path would be resolved against the tray app's directory.
-        if (m.Args.Any(a => !Path.IsPathFullyQualified(a))) throw new InvalidDataException("IPC paths must be absolute.");
-        // Device and volume paths and alternate data streams are refused as on the command line.
-        if (m.Args.Any(a => Shell.ShellPaths.Accept(a) is null)) throw new InvalidDataException("IPC paths must name files or folders.");
-        return m;
+        return JsonSerializer.Deserialize(body, Json) ?? throw new InvalidDataException("Empty IPC message.");
     }
 
-    /// <summary>Forwards a message to the primary instance. Returns false if no primary instance answered.</summary>
-    public static async Task<bool> ForwardAsync(string pipeName, IpcMessage m, TimeSpan timeout, CancellationToken ct = default)
+    /// <summary>
+    /// Forwards a message to the primary instance. Returns false if no primary instance answered. The client lets the
+    /// server identify it but never act as it (Identification impersonation level). <paramref name="connected"/> gets the
+    /// running instance's process id once connected (0 when it cannot be read), before the message is sent: the
+    /// forwarder hands the foreground right to that process only.
+    /// </summary>
+    public static async Task<bool> ForwardAsync(string pipeName, IpcMessage m, TimeSpan timeout, CancellationToken ct = default, Action<int>? connected = null)
     {
         try
         {
-            await using var c = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+            await using var c = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
+                TokenImpersonationLevel.Identification);
             await c.ConnectAsync((int)timeout.TotalMilliseconds, ct);
+            connected?.Invoke(OperatingSystem.IsWindows() && GetNamedPipeServerProcessId(c.SafePipeHandle, out uint pid) ? (int)pid : 0);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            deadline.CancelAfter(timeout);
+            ct = deadline.Token;
             await WriteAsync(c, m, ct);
             var reply = await ReadAsync(c, ct);
             return reply?.Type == "ok";
         }
-        catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException or InvalidDataException)
+        catch (Exception e) when (e is TimeoutException or IOException or UnauthorizedAccessException or InvalidDataException or OperationCanceledException)
         {
             return false;
         }
     }
+
+    [LibraryImport("kernel32.dll", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool GetNamedPipeServerProcessId(Microsoft.Win32.SafeHandles.SafePipeHandle pipe, out uint processId);
+
+    /// <summary>
+    /// The pipe the primary instance serves, on Windows: the current user may connect, the network may not, and only
+    /// the first instance may create the pipe (a process that created it first is refused instead of serving beside
+    /// it). <paramref name="first"/>: this is the server's first instance.
+    /// </summary>
+    [SupportedOSPlatform("windows")]
+    public static NamedPipeServerStream CreateServer(string pipeName, bool first, int maxInstances)
+    {
+        var security = new PipeSecurity();
+        var user = WindowsIdentity.GetCurrent().User ?? throw new UnauthorizedAccessException("The current user has no SID.");
+        security.AddAccessRule(new PipeAccessRule(user, PipeAccessRights.ReadWrite | PipeAccessRights.CreateNewInstance, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(WellKnownSidType.NetworkSid, null), PipeAccessRights.FullControl, AccessControlType.Deny));
+        var options = PipeOptions.Asynchronous | (first ? PipeOptions.FirstPipeInstance : PipeOptions.None);
+        return NamedPipeServerStreamAcl.Create(pipeName, PipeDirection.InOut, maxInstances, PipeTransmissionMode.Byte, options, 0, 0, security);
+    }
 }
 
 /// <summary>
-/// Pipe server for the primary instance. <paramref name="createPipe"/> lets the Windows app supply a pipe with a
-/// restrictive ACL (current user only, no network SID); tests use the default.
+/// The primary instance's pipe server. It stays up whatever a client does: each connection is handled with a deadline
+/// for its message, at most <see cref="MaxConcurrent"/> at once, every pipe instance is disposed on every path, and a
+/// failure to create the pipe is retried with a bounded back-off instead of ending the server. On Windows the pipe is
+/// created by <see cref="IpcProtocol.CreateServer"/> (current user only, no network, first instance only);
+/// <paramref name="createPipe"/> replaces that in tests.
 /// </summary>
-public sealed class IpcServer(string pipeName, Func<IpcMessage, Task> onMessage, Func<string, NamedPipeServerStream>? createPipe = null) : IAsyncDisposable
+public sealed class IpcServer(string pipeName, Func<IpcMessage, Task> onMessage, Func<string, bool, NamedPipeServerStream>? createPipe = null) : IAsyncDisposable
 {
+    /// <summary>Connections handled at the same time; further clients wait for a free one.</summary>
+    public const int MaxConcurrent = 4;
+
+    /// <summary>How long a connected client has to send its message.</summary>
+    public static TimeSpan ReadDeadline { get; set; } = TimeSpan.FromSeconds(5);
+
     private readonly CancellationTokenSource _cts = new();
+    private readonly SemaphoreSlim _slots = new(MaxConcurrent, MaxConcurrent);
     private Task? _loop;
+    private bool _first = true;
+
+    /// <summary>Raised when the first pipe instance could not be created because another process already serves the
+    /// name (the server then keeps trying).</summary>
+    public event Action<string>? Problem;
 
     public void Start() => _loop = Task.Run(() => LoopAsync(_cts.Token));
 
-    private NamedPipeServerStream Create() =>
-        createPipe?.Invoke(pipeName) ?? new NamedPipeServerStream(pipeName, PipeDirection.InOut, NamedPipeServerStream.MaxAllowedServerInstances,
-            PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+    private NamedPipeServerStream Create()
+    {
+        bool first = _first;
+        var pipe = createPipe?.Invoke(pipeName, first)
+            ?? (OperatingSystem.IsWindows()
+                ? IpcProtocol.CreateServer(pipeName, first, MaxConcurrent + 1)
+                : new NamedPipeServerStream(pipeName, PipeDirection.InOut, MaxConcurrent + 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly));
+        _first = false;
+        return pipe;
+    }
 
     private async Task LoopAsync(CancellationToken ct)
     {
+        var backOff = TimeSpan.FromMilliseconds(100);
         while (!ct.IsCancellationRequested)
         {
-            NamedPipeServerStream pipe;
+            try { await _slots.WaitAsync(ct); }
+            catch (OperationCanceledException) { return; }
+            NamedPipeServerStream? pipe = null;
             try
             {
                 pipe = Create();
                 await pipe.WaitForConnectionAsync(ct);
             }
-            catch (OperationCanceledException) { return; }
-            catch (IOException) { await Task.Delay(100, CancellationToken.None); continue; }
+            catch (OperationCanceledException)
+            {
+                pipe?.Dispose();
+                _slots.Release();
+                return;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                pipe?.Dispose();
+                _slots.Release();
+                Problem?.Invoke(e.Message);
+                try { await Task.Delay(backOff, ct); } catch (OperationCanceledException) { return; }
+                backOff = TimeSpan.FromTicks(Math.Min(backOff.Ticks * 2, TimeSpan.FromSeconds(5).Ticks));
+                continue;
+            }
+            backOff = TimeSpan.FromMilliseconds(100);
             _ = HandleAsync(pipe, ct);
         }
     }
 
     private async Task HandleAsync(NamedPipeServerStream pipe, CancellationToken ct)
     {
-        await using (pipe)
+        try
         {
-            try
+            await using (pipe)
             {
-                var m = await IpcProtocol.ReadAsync(pipe, ct);
-                if (m is null) return;
-                if (m.V != 1) { await IpcProtocol.WriteAsync(pipe, new IpcMessage { Type = "error", Verb = "version" }, ct); return; }
-                if (m.Type != "ping") await onMessage(m);
-                await IpcProtocol.WriteAsync(pipe, new IpcMessage { Type = "ok" }, ct);
+                using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                deadline.CancelAfter(ReadDeadline);
+                try
+                {
+                    var m = await IpcProtocol.ReadAsync(pipe, deadline.Token);
+                    if (m is null) return;
+                    if (m.V != 1) { await IpcProtocol.WriteAsync(pipe, new IpcMessage { Type = "error", Verb = "version" }, deadline.Token); return; }
+                    IpcProtocol.Validate(m); // a message no forwarder sends is dropped without an answer
+                    if (m.Type != "ping") await onMessage(m);
+                    await IpcProtocol.WriteAsync(pipe, new IpcMessage { Type = "ok" }, deadline.Token);
+                }
+                catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OperationCanceledException) { }
             }
-            catch (Exception e) when (e is IOException or InvalidDataException or JsonException or OperationCanceledException) { }
         }
+        finally { _slots.Release(); }
     }
 
     public async ValueTask DisposeAsync()
@@ -165,6 +265,9 @@ public sealed class InvocationCoalescer(TimeSpan window, TimeSpan maxWait, int m
             }
         }
     }
+
+    /// <summary>Whether invocations wait to be batched.</summary>
+    public bool HasPending { get { lock (_lock) return _pending.Count > 0; } }
 
     public List<InvocationBatch> Due()
     {

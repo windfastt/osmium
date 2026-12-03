@@ -24,16 +24,23 @@ public static class TrayText
     /// it goes (bidirectional controls, line breaks) are made visible.</summary>
     public static string Name(JobSnapshot j) => DisplayText.Escape(j.Name);
 
+    /// <summary><see cref="Name(JobSnapshot)"/> in at most <paramref name="max"/> characters, never cut inside a marker.</summary>
+    public static string Name(JobSnapshot j, int max) => DisplayText.Escape(j.Name, Math.Max(1, max));
+
     /// <summary>Text for a menu item: '&amp;' would otherwise underline the next letter instead of showing (file names).</summary>
     public static string MenuText(string s) => s.Replace("&", "&&", StringComparison.Ordinal);
 
     /// <summary>The question asked before Osmium exits, or null when nothing would be lost.</summary>
     /// <param name="jobsRunning">Jobs are queued or running (and "Confirm exit while jobs run" is on).</param>
     /// <param name="unsavedPages">Pages with unsaved edits, e.g. "Settings", "Rules".</param>
-    public static string? ExitQuestion(bool jobsRunning, IReadOnlyList<string> unsavedPages)
+    /// <param name="operations">The window's own operations that run (a Lab run…); exiting stops them.</param>
+    public static string? ExitQuestion(bool jobsRunning, IReadOnlyList<string> unsavedPages, IReadOnlyList<string>? operations = null)
     {
         var lines = new List<string>();
         if (jobsRunning) lines.Add("Jobs are still running. Exiting cancels them.");
+        if (operations is { Count: > 0 })
+            lines.Add(operations.Count == 1 ? $"{operations[0]} is still running. Exiting stops it."
+                : $"{string.Join(", ", operations.Take(operations.Count - 1))} and {operations[^1]} are still running. Exiting stops them.");
         if (unsavedPages.Count > 0)
         {
             string names = unsavedPages.Count == 1 ? unsavedPages[0] : string.Join(", ", unsavedPages.Take(unsavedPages.Count - 1)) + " and " + unsavedPages[^1];
@@ -69,7 +76,7 @@ public static class TrayText
         string head = j0.BytesTotal == 0 && j0.BytesIn > 0 ? $"Osmium — {what}: " : $"Osmium — {what} {Percent(j0.Fraction)}: ";
         // The queue count is kept whole; only the name is shortened.
         string tail = queued > 0 ? $" (+{queued} queued)" : "";
-        return Truncate(head + Truncate(Name(j0), Math.Max(8, TooltipMax - head.Length - tail.Length)) + tail, TooltipMax);
+        return Truncate(head + Name(j0, Math.Max(8, TooltipMax - head.Length - tail.Length)) + tail, TooltipMax);
     }
 
     /// <summary>
@@ -96,23 +103,24 @@ public static class TrayText
     /// file was.</summary>
     public static (string Title, string Body, bool Error) Completion(JobSnapshot j)
     {
-        string name = Name(j);
+        // Half a balloon at most, so what follows the name is never cut.
+        string name = Name(j, BalloonBodyMax / 2);
         string? left = j.State == JobState.Completed ? LeftOutText(j) : null;
         const string See = " Open Osmium to see the list.";
         return j.State switch
         {
             JobState.Completed when j.Kind == JobKind.Compress && left is not null => (
-                Truncate("Compression finished — " + left, BalloonTitleMax), WithOriginals(Truncate(name, BalloonBodyMax / 2) + "." + See, j.Recycle), false),
+                Truncate("Compression finished — " + left, BalloonTitleMax), WithOriginals(name + "." + See, j.Recycle), false),
             JobState.Completed when j.Kind == JobKind.Compress => (
                 Truncate("Compression finished", BalloonTitleMax),
                 WithOriginals($"{name} — {Bytes(j.BytesIn)} → {Bytes(j.BytesOut)} ({(1 - j.Ratio).ToString("P0", CultureInfo.InvariantCulture)} smaller) in {Duration(j.Elapsed)}", j.Recycle), false),
             JobState.Completed when j.Kind == JobKind.Test && left is not null =>
-                (Truncate("Archive read — " + left, BalloonTitleMax), Truncate(Truncate(name, BalloonBodyMax / 2) + "." + See, BalloonBodyMax), false),
+                (Truncate("Archive read — " + left, BalloonTitleMax), Truncate(name + "." + See, BalloonBodyMax), false),
             JobState.Completed when j.Kind == JobKind.Test && j.Unverified > 0 => ("Archive read",
                 Truncate($"{name} — read completely; {Count(j.Unverified, "file has", "files have")} no stored checksum.", BalloonBodyMax), false),
             JobState.Completed when j.Kind == JobKind.Test => ("Archive OK", Truncate($"{name} — every file verified.", BalloonBodyMax), false),
             JobState.Completed when left is not null =>
-                (Truncate("Extraction finished — " + left, BalloonTitleMax), Truncate(Truncate(name, BalloonBodyMax / 2) + "." + See, BalloonBodyMax), false),
+                (Truncate("Extraction finished — " + left, BalloonTitleMax), Truncate(name + "." + See, BalloonBodyMax), false),
             JobState.Completed => ("Extraction finished", Truncate($"{name} — {Bytes(j.BytesIn)} extracted in {Duration(j.Elapsed)}", BalloonBodyMax), false),
             JobState.Canceled => ("Job canceled", Truncate(j.Error is { } why ? $"{name}: {why}" : name, BalloonBodyMax), false),
             _ => (Truncate($"{j.Kind} failed", BalloonTitleMax), Truncate($"{name}: {j.Error}", BalloonBodyMax), true),

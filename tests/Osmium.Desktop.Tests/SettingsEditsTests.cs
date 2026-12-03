@@ -125,10 +125,29 @@ public class SettingsEditsTests
         // A category property that is neither a [Setting] nor a special edit key could be changed on the page
         // (e.g. by "Restore defaults") but would never be saved by Apply.
         foreach (var cat in typeof(OsmiumSettings).GetProperties().Where(p => p.PropertyType.GetCustomAttribute<SettingsCategoryAttribute>() is not null))
-            foreach (var p in cat.PropertyType.GetProperties())
+            foreach (var p in cat.PropertyType.GetProperties().Where(p => p.GetCustomAttribute<System.Text.Json.Serialization.JsonExtensionDataAttribute>() is null))
             {
                 string key = $"{cat.Name}.{p.Name}";
                 Assert.True(p.GetCustomAttribute<SettingAttribute>() is not null || key == SettingsEdits.WatchFolders, key);
             }
+    }
+
+    [Fact]
+    public void AnEditMadeOnOneCopyIsTakenOntoAnother()
+    {
+        var before = new OsmiumSettings();
+        var after = before.Clone();
+        after.Watch.Enabled = true;
+        after.Compression.Profile = ProfileName.Fast;
+        var file = new OsmiumSettings();
+        file.General.Theme = ThemeMode.Dark;
+        file.Compression.Profile = ProfileName.Ultra;
+        file.Performance.Threads = 3;
+        var rebased = SettingsEdits.Rebase(before, after, file);
+        Assert.True(rebased.Watch.Enabled);
+        Assert.Equal(ProfileName.Fast, rebased.Compression.Profile);
+        Assert.Equal(ThemeMode.Dark, rebased.General.Theme);
+        Assert.Equal(3, rebased.Performance.Threads);
+        Assert.Equal(ProfileName.Ultra, file.Compression.Profile); // nothing shared
     }
 }
