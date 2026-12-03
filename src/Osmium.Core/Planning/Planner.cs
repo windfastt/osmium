@@ -677,6 +677,8 @@ public sealed class Planner(PlanOptions o)
             {
                 var dim = d.Dimension;
                 if (dim.Count < 2 || g.Rules.Fixes(st.Method.Name, d.Name)) continue;
+                // Subtracting green needs three colour bytes per pixel: below that, both values are the same filter.
+                if (st.Method.Name == "image" && d.Name == "green" && st.Params.Get("bpp", 3) < 3) continue;
                 long cur = st.Params.Get(d.Name, d.Default);
                 int idx = 0;
                 for (int k = 1; k < dim.Count; k++) if (Math.Abs(dim[k] - cur) < Math.Abs(dim[idx] - cur)) idx = k;

@@ -93,9 +93,15 @@ public static class Sniffer
         }
         if (kind == FileKind.Unknown && head.Length >= 0x14 && head.AsSpan().StartsWith((ReadOnlySpan<byte>)[0x7F, 0x45, 0x4C, 0x46]) && head[5] == 1)
         {
+            ushort type = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(0x10));
             ushort m = BinaryPrimitives.ReadUInt16LittleEndian(head.AsSpan(0x12));
-            arch = m switch { 0x03 => CpuArch.X86, 0x3E => CpuArch.X64, 0xB7 => CpuArch.Arm64, _ => CpuArch.None };
-            kind = FileKind.Executable; format = $"ELF {arch}"; ev.Add(format);
+            // Branch filters suit linked code: in an object file (ET_REL) calls hold relocation placeholders, and a
+            // core dump (ET_CORE) is mostly memory. Both stay executables by kind, for rules, without an architecture.
+            bool linked = type is 2 or 3; // ET_EXEC, ET_DYN
+            arch = !linked ? CpuArch.None : m switch { 0x03 => CpuArch.X86, 0x3E => CpuArch.X64, 0xB7 => CpuArch.Arm64, _ => CpuArch.None };
+            kind = FileKind.Executable;
+            format = type switch { 1 => "ELF object", 4 => "ELF core dump", _ => $"ELF {arch}" };
+            ev.Add(format);
         }
         if (kind == FileKind.Unknown && head.Length >= 54 && head[0] == 'B' && head[1] == 'M' && TryParseBmp(head, size, out img))
         {
@@ -114,7 +120,14 @@ public static class Sniffer
             else if (stats.Printable > 0.95 && stats.Zero < 0.001) { kind = FileKind.Text; format = stats.Utf8Valid > 0.999 ? "text (UTF-8/ASCII)" : "text (8-bit)"; }
             else { kind = FileKind.Binary; format = "binary"; }
         }
-        if (kind == FileKind.Pdf && stats.Zstd1Ratio > 0.9) ev.Add("PDF streams mostly deflated");
+        if (kind == FileKind.Pdf && stats.Zstd1Ratio > DeflatedRatio) ev.Add("PDF streams mostly deflated");
+        // A signature alone is weak evidence (three bytes for ID3 or BZh): data that still compresses well is not
+        // treated as already compressed.
+        if (kind == FileKind.Compressed && stats.SampledBytes >= 4096 && stats.Zstd1Ratio < CompressibleRatio)
+        {
+            ev.Add($"{format} signature, but the sample compresses to {stats.Zstd1Ratio:P0}");
+            kind = FileKind.Binary;
+        }
 
         var cls = Classify(kind, arch, stats, pcm, img);
         ev.Add($"H0 {stats.H0:F2} bit/B, H1 {stats.H1:F2}, printable {stats.Printable:P0}, zstd-1 ratio {stats.Zstd1Ratio:P1}");
@@ -126,7 +139,9 @@ public static class Sniffer
     {
         bool incompressible = s.H0 >= 7.9 && s.Zstd1Ratio >= 0.985;
         if (kind == FileKind.Compressed || incompressible) return CompatClass.Incompressible;
-        if (kind == FileKind.Pdf && s.Zstd1Ratio > 0.95) return CompatClass.Incompressible;
+        if (kind == FileKind.Pdf && s.Zstd1Ratio > DeflatedRatio) return CompatClass.Incompressible;
+        // A PDF whose streams are not compressed is text, as far as compression goes.
+        if (kind == FileKind.Pdf && s.Printable > 0.95 && s.Zero < 0.001) return CompatClass.Text;
         if (kind == FileKind.Executable && arch is CpuArch.X86 or CpuArch.X64) return CompatClass.CodeX86;
         if (kind == FileKind.Executable && arch == CpuArch.Arm64) return CompatClass.CodeArm64;
         if (kind == FileKind.Wav && pcm is { Bits: 16, Format: 1 or 0xFFFE }) return CompatClass.Audio;
@@ -183,7 +198,7 @@ public static class Sniffer
             byte c = d[i];
             f0[c]++;
             if (i > 0) f1[(d[i - 1] << 8) | c]++;
-            if (c is 9 or 10 or 13 || (c >= 32 && c < 127) || c >= 128) printable++;
+            if (IsTextByte(c)) printable++;
             if (c == 0) { zero++; run++; } else { if (run >= 16) zeroRunBytes += run; run = 0; }
         }
         if (run >= 16) zeroRunBytes += run;
@@ -217,6 +232,17 @@ public static class Sniffer
         var (stride, gain) = DetectStride(d, h0);
         return new SampleStats(n, h0, h1, printableRatio, (double)zero / n, (double)zeroRunBytes / n, utf8, zstd1, stride, gain);
     }
+
+    /// <summary>Bytes text holds: printable ASCII, tab, line feed, vertical tab, form feed, carriage return, the escape
+    /// that starts terminal colour codes, and every byte of 128 and up (UTF-8 and 8-bit code pages).</summary>
+    private static bool IsTextByte(byte c) => c is 9 or 10 or 11 or 12 or 13 or 27 || (c >= 32 && c < 127) || c >= 128;
+
+    /// <summary>The zstd-1 ratio from which a sample counts as already compressed: the evidence line and the class
+    /// use the same one.</summary>
+    internal const double DeflatedRatio = 0.95;
+
+    /// <summary>Below this zstd-1 ratio a sample with a compressed format's signature is not compressed data.</summary>
+    internal const double CompressibleRatio = 0.8;
 
     private static int CountHigh(ReadOnlySpan<byte> d)
     {
@@ -279,7 +305,7 @@ public static class Sniffer
         {
             if (head[i + 1] == 0) oddZero++;
             byte c = head[i];
-            if (c is 9 or 10 or 13 || (c >= 32 && c < 127)) evenPrint++;
+            if (c < 128 && IsTextByte(c)) evenPrint++;
         }
         // Without a BOM demand near-certainty: little-endian integer tables with zero high bytes otherwise look
         // like UTF-16 (half their odd bytes are zero and many even bytes happen to be printable).
