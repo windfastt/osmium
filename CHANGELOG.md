@@ -248,6 +248,10 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   release is never changed: files are uploaded to a draft, files left over from an earlier run are removed, and the
   release is published last. CI actions are pinned to commits, warnings fail CI builds and every package, transitive
   ones included, is audited.
+- **Product page:** fits every width from 320 px (the sections fold into a menu), has a skip link, visible focus
+  and Escape to close the menu and tips, says which platforms each release was tested on, explains how to check the
+  SHA-256 sums and the build attestation, and shows failed benchmark runs. Its generator escapes what it inserts, the
+  screenshot import checks image sizes before decoding, and `tools/crosscheck.py` runs its tools without a shell.
 - **Encrypted archives:** Osmium refuses archives that claim to be encrypted but are not, that hold unprotected data
   beside the encrypted parts, or that are protected more weakly than any Osmium preset. Encrypted archives no longer
   show the Osmium version in the clear. A change to an encrypted archive is reported as damage or a change, never as
