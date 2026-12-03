@@ -101,7 +101,7 @@ public sealed class SalvageLimitTests
     }
 
     [Fact]
-    public void AfterManyFramesInARowThatAreNotThisArchivesTheRestAreCountedNotListed()
+    public void AfterManyFramesThatAreNotThisArchivesTheRestAreCountedNotListed()
     {
         using var t = new TempDir();
         string archive = Write(t.Sub("a.osa"), [("a.txt", "alpha"u8.ToArray())]);
@@ -112,7 +112,7 @@ public sealed class SalvageLimitTests
         System.Buffers.Binary.BinaryPrimitives.WriteUInt64LittleEndian(fake.AsSpan(8), 7);
         System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(fake.AsSpan(24), Osa.Crc(fake.AsSpan(0, 24)));
         string crafted = InsertBeforeIndex(archive, t.Sub("noise.osa"), Enumerable.Repeat(fake, 3000));
-        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { MaxIgnoredInARow = 100 }, Ct);
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { MaxNotIntactListed = 100 }, Ct);
         Assert.Equal(1, res.FilesRecovered);
         Assert.InRange(res.Frames.Count, 100, 110);
         Assert.Contains(res.Notes, n => n.Contains($"{2900:N0}") && n.Contains("not listed"));
@@ -149,7 +149,44 @@ public sealed class SalvageLimitTests
         File.WriteAllBytes(t.Sub("downgraded.osa"), b);
 
         string dest = t.Sub("out");
-        Assert.Throws<Osmium.Core.Crypto.ModifiedArchiveException>(() => Salvage.Run(t.Sub("downgraded.osa"), dest, () => "pw", new SalvageOptions { MaxIgnoredInARow = 20 }, Ct));
+        Assert.Throws<Osmium.Core.Crypto.ModifiedArchiveException>(() => Salvage.Run(t.Sub("downgraded.osa"), dest, () => "pw", new SalvageOptions { MaxNotIntactListed = 20 }, Ct));
+        Assert.False(Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any());
+    }
+
+    [Fact]
+    public void FramesSetAsideAndDamagedFramesInTurnAreListedWithinTheBoundToo()
+    {
+        using var t = new TempDir();
+        string archive = Write(t.Sub("a.osa"), [("a.txt", "alpha"u8.ToArray())]);
+        // In an archive that is not encrypted, an empty frame that says it is (set aside), then one whose type and
+        // number disagree (damaged): neither has a body to check, and no two of one kind follow one another.
+        var pair = FrameHeader(Osa.FrameFlagEncrypted, 7, 0).Concat(FrameHeader(Osa.FrameFlagIndex, 7, 0)).ToArray();
+        string crafted = InsertBeforeIndex(archive, t.Sub("noise.osa"), Enumerable.Repeat(pair, 1500));
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { MaxNotIntactListed = 100 }, Ct);
+        Assert.Equal(1, res.FilesRecovered);
+        Assert.InRange(res.Frames.Count, 100, 110);
+        Assert.Contains(res.Notes, n => n.Contains($"{2900:N0}") && n.Contains("not listed"));
+    }
+
+    [Fact]
+    public void BlocksThatAllFailAuthenticationBehindManyStrayFramesStillRefuseTheArchive()
+    {
+        using var t = new TempDir();
+        var rnd = new Random(5);
+        var files = Enumerable.Range(0, 3).Select(i => ($"f{i}.bin", Enumerable.Range(0, 4000).Select(_ => (byte)rnd.Next()).ToArray())).ToList();
+        string archive = Write(t.Sub("enc.osa"), files, options: new OsaWriterOptions { Password = "pw", KdfIterations = 1000 });
+        List<BlockInfo> blocks;
+        using (var r = OsaReader.Open(archive, () => "pw")) blocks = [.. r.Blocks];
+        var b = File.ReadAllBytes(archive);
+        // Blocks 1 and 2 changed, so they do not authenticate, as when the archive only claims to be encrypted; block 0's
+        // bytes replaced by damaged frames (type and number disagree), enough to fill the list before them.
+        foreach (var k in blocks.Skip(1)) b[k.Offset + k.FrameLength - 1] ^= 0xFF;
+        Array.Clear(b, (int)blocks[0].Offset, (int)blocks[0].FrameLength);
+        for (long at = blocks[0].Offset; at + Osa.FrameHeaderSize <= blocks[1].Offset; at += Osa.FrameHeaderSize)
+            FrameHeader(Osa.FrameFlagIndex | Osa.FrameFlagEncrypted, 7, 0).CopyTo(b, at);
+        File.WriteAllBytes(t.Sub("noisy.osa"), b);
+        string dest = t.Sub("out");
+        Assert.Throws<Osmium.Core.Crypto.ModifiedArchiveException>(() => Salvage.Run(t.Sub("noisy.osa"), dest, () => "pw", new SalvageOptions { MaxNotIntactListed = 20 }, Ct));
         Assert.False(Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any());
     }
 

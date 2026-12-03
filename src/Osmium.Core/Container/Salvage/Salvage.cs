@@ -67,7 +67,7 @@ internal sealed class SalvageRun : IDisposable
         _ct = ct;
         _src = new SalvageSource(archive);
         _zoneMark = Extractor.ReadZone(archive); // once, with the archive open
-        _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct) { MaxIgnoredInARow = o.MaxIgnoredInARow };
+        _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct) { MaxNotIntactListed = o.MaxNotIntactListed };
     }
 
     public void Dispose()
@@ -110,9 +110,9 @@ internal sealed class SalvageRun : IDisposable
         // this archive's frames are (an archive stored in a block has a header of its own).
         var frames = _scanner.ScanAll(0);
         if (_scanner.Unrecorded > 0)
-            _notes.Add($"{_scanner.Unrecorded:N0} more frame headers were found after {_scanner.MaxIgnoredInARow:N0} in a row that "
-                + "could not be this archive's or were not checked; they were set aside and are not listed.");
-        if (encrypted && frames.Any(f => f.State == SalvageFrameState.Ignored && f.Problem == FrameScanner.PlaintextInEncrypted))
+            _notes.Add($"{_scanner.Unrecorded:N0} more frame headers were found that are damaged, could not be this archive's "
+                + "or were not checked; they were set aside and are not listed.");
+        if (encrypted && _scanner.AnyPlaintextInEncrypted)
             _notes.Add($"The archive counts as encrypted ({encryptedBecause}), so frames that are not encrypted were not written: "
                 + "they are not protected as Osmium protects encrypted archives. "
                 + (encryptedBecause == PasswordGivenReason
@@ -800,7 +800,7 @@ internal sealed class SalvageRun : IDisposable
         var byNumber = frames.Where(f => !f.IsIndex && f.Number < (ulong)n).ToLookup(f => (int)f.Number);
         var chosen = new SalvageFrame?[n];
         for (int k = 0; k < n; k++) chosen[k] = Match(index.Blocks[k], byNumber[k], baseOffset);
-        if (_scanner.ArchiveEncrypted) RefuseUnprotectedBlocks(index, frames, chosen, baseOffset);
+        if (_scanner.ArchiveEncrypted) RefuseUnprotectedBlocks(index, chosen, baseOffset);
         foreach (var f in frames.Where(f => !f.IsIndex && f.Number >= (ulong)n && f.State is SalvageFrameState.Verified or SalvageFrameState.NeedsNewerVersion))
             f.Reject(SalvageFrameState.Ignored, "the index lists no block with this number");
 
@@ -991,11 +991,11 @@ internal sealed class SalvageRun : IDisposable
     /// index flag), was made that way; and when no block authenticates while some failed authentication, the archive
     /// only claims to be encrypted. Either ends salvage before anything is written.
     /// </summary>
-    private void RefuseUnprotectedBlocks(ArchiveIndex index, List<SalvageFrame> frames, SalvageFrame?[] chosen, long baseOffset)
+    private void RefuseUnprotectedBlocks(ArchiveIndex index, SalvageFrame?[] chosen, long baseOffset)
     {
         // Read from the file at each place, not looked up among the frames found: the scan lists only so many frames
-        // that are set aside, and one left out, or one inside the bytes a damaged frame claims, must not hide a block
-        // made plaintext.
+        // that do not check out, and one left out, or one inside the bytes a damaged frame claims, must not hide a
+        // block made plaintext. Whether a block failed authentication is known for unlisted frames too.
         foreach (var b in index.Blocks)
         {
             if (_scanner.ReadFrameHeader(baseOffset + b.Offset) is { } fh && fh.Number == (ulong)b.Frame
@@ -1003,7 +1003,7 @@ internal sealed class SalvageRun : IDisposable
                 && ((fh.Flags & Osa.FrameFlagEncrypted) == 0 || (fh.Flags & Osa.FrameFlagIndex) != 0))
                 throw new ModifiedArchiveException();
         }
-        if (index.Blocks.Count > 0 && chosen.All(c => c is null) && frames.Any(f => !f.IsIndex && f.FailedAuthentication))
+        if (index.Blocks.Count > 0 && chosen.All(c => c is null) && _scanner.AnyFailedAuthentication)
             throw new ModifiedArchiveException();
     }
 

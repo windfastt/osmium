@@ -343,25 +343,34 @@ internal sealed class FrameScanner
         return true;
     }
 
+    /// <summary>At most this many frames that do not check out (damaged or set aside), or one per 4 KiB of the file
+    /// when that is more, are listed by <see cref="ScanAll"/>; further ones are counted in <see cref="Unrecorded"/>
+    /// (each would take memory, and a file can hold millions of frame headers). Every intact frame is listed.</summary>
+    public int MaxNotIntactListed { get; init; } = 4096;
+
+    /// <summary>Frames found but not listed by the last <see cref="ScanAll"/> (<see cref="MaxNotIntactListed"/>).</summary>
+    public long Unrecorded { get; private set; }
+
+    /// <summary>Whether a block frame that failed authentication was found by the last <see cref="ScanAll"/>, listed or not.</summary>
+    public bool AnyFailedAuthentication { get; private set; }
+
+    /// <summary>Whether a frame that is not encrypted was found in an encrypted archive by the last <see cref="ScanAll"/>,
+    /// listed or not.</summary>
+    public bool AnyPlaintextInEncrypted { get; private set; }
+
     /// <summary>
     /// Scans from <paramref name="start"/> to the end of the file. A frame whose body verified is skipped as a whole
     /// (whatever it holds, e.g. another archive stored in it, is content). After a frame that did not verify, the scan
     /// resumes one byte later, so frames that follow a missing or shortened region are still found; frames that lie in
     /// the bytes such a frame claimed are marked as enclosed by it.
     /// </summary>
-    /// <summary>After this many frames in a row that were set aside at once, further ones are counted in
-    /// <see cref="Unrecorded"/> instead of listed (each would take memory, and a file can hold millions).</summary>
-    public int MaxIgnoredInARow { get; init; } = 4096;
-
-    /// <summary>Frames found but not listed by the last <see cref="ScanAll"/> (<see cref="MaxIgnoredInARow"/>).</summary>
-    public long Unrecorded { get; private set; }
-
     public List<SalvageFrame> ScanAll(long start)
     {
         var frames = new List<SalvageFrame>();
         long pos = start, claimedEnd = 0, claimant = -1;
-        int ignoredInARow = 0;
+        long notIntact = 0, mayList = Math.Max(MaxNotIntactListed, _src.Length / 4096);
         Unrecorded = 0;
+        AnyFailedAuthentication = AnyPlaintextInEncrypted = false;
         // Frames inside the bytes a damaged frame claims are checked within a budget. Honest damage puts few frames
         // there, but a crafted file can stack thousands whose claimed bodies all run to the end of the file, and
         // checking each would cost the whole rest of the file. Frames outside such bytes never overlap.
@@ -385,8 +394,9 @@ internal sealed class FrameScanner
                 Verify(f, fh.Flags);
                 if (f.EnclosingOffset is not null && !f.Intact) spent += _bytesChecked - before;
             }
-            ignoredInARow = f.State == SalvageFrameState.Ignored && !f.Intact ? ignoredInARow + 1 : 0;
-            if (ignoredInARow > MaxIgnoredInARow) Unrecorded++;
+            AnyFailedAuthentication |= f.FailedAuthentication && !f.IsIndex;
+            AnyPlaintextInEncrypted |= f.State == SalvageFrameState.Ignored && f.Problem == PlaintextInEncrypted;
+            if (!f.Intact && ++notIntact > mayList) Unrecorded++;
             else frames.Add(f);
             bool plausible = fh.BodyLength >= 0 && fh.BodyLength <= MaxBody;
             long end = plausible ? Math.Min(_src.Length, fh.Offset + Osa.FrameHeaderSize + fh.BodyLength) : fh.Offset + 1;
