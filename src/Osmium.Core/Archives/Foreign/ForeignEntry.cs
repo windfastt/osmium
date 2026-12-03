@@ -58,7 +58,8 @@ internal interface IEntrySink
 {
     /// <param name="relativePath">The entry's path below the destination (after <c>StripPrefix</c>), unchecked.</param>
     /// <param name="open">Opens the entry's data; valid only during the call. Not called for entries that are
-    /// refused or skipped, whose data the format then skips (and still counts).</param>
+    /// refused or skipped, whose data the format then skips (and still counts). For a hard link it is null, unless the
+    /// format can read the linked file's data again for a link whose file this extraction did not write.</param>
     void Accept(ForeignEntry entry, string relativePath, Func<EntryContent>? open);
     /// <summary>The entry could not be read at all (an earlier entry of a solid block was damaged…).</summary>
     void Fail(ForeignEntry entry, string message);

@@ -60,6 +60,9 @@ internal sealed class ZipSource : ForeignSource
         _records = dir.Records;
         _comment = dir.Comment;
         SetEntries(_records.ConvertAll(Make), complete: true);
+        foreach (var e in Entries)
+            if (e.Type == EntryType.Directory && _records[e.Index].CompressedSize > 0)
+                OpenWarnings.Add($"'{DisplayText.Escape(e.Path)}' is a folder entry that holds data; the data is ignored");
     }
 
     internal static string MethodName(int method) => method switch
@@ -84,7 +87,8 @@ internal sealed class ZipSource : ForeignSource
     {
         int host = r.Host;
         bool dosAttributes = host is 0 or 10 or 14 or 11;
-        uint mode = r.ExternalAttributes >> 16;
+        // The high half holds a Unix mode only when the archive was made on Unix or macOS.
+        uint mode = host is 3 or 19 ? r.ExternalAttributes >> 16 : 0;
         bool dir = r.Name.EndsWith('/') || (dosAttributes && (r.ExternalAttributes & 0x10) != 0 && r.UncompressedSize == 0 && r.CompressedSize == 0)
             || (mode & 0xF000) == 0x4000;
         var type = (mode & 0xF000) == 0xA000 || (dosAttributes && (r.ExternalAttributes & 0x400) != 0) ? EntryType.SymbolicLink
@@ -109,7 +113,7 @@ internal sealed class ZipSource : ForeignSource
             Size = type == EntryType.File ? r.UncompressedSize : null,
             PackedSize = type == EntryType.File ? r.CompressedSize : null,
             ModifiedUtc = r.ModifiedUtc,
-            Encrypted = r.Encrypted && type == EntryType.File,
+            Encrypted = r.Encrypted,
             Method = type == EntryType.File ? MethodName(r.RealMethod) : null,
             ReadOnly = type == EntryType.File && readOnly,
             Hidden = dosAttributes && (r.ExternalAttributes & 2) != 0,
@@ -218,7 +222,8 @@ internal sealed class ZipSource : ForeignSource
                 int v = BinaryPrimitives.ReadUInt16LittleEndian(p);
                 int order = (v & 0x0F) + 1, restore = v >> 12;
                 long memory = (long)(((v >> 4) & 0xFF) + 1) << 20;
-                if (order < 2 || restore > 1) throw new CorruptDataException("damaged data (PPMd properties)");
+                if (order < 2 || restore > 2) throw new CorruptDataException("damaged data (PPMd properties)");
+                if (restore == 2) throw new NotSupportedException($"{DisplayText.Escape(name)} uses PPMd with the model frozen when full, which Osmium cannot read.");
                 LimitGuard.CheckMemory(name, memory + (1 << 20), limits);
                 try { return new PpmdStream(new PpmdProperties(p), s, false); }
                 catch (OutOfMemoryException) { throw LimitGuard.MemoryRefusal(name, memory); }

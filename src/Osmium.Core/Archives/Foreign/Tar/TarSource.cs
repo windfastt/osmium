@@ -17,6 +17,7 @@ internal sealed class TarSource : ForeignSource
     private readonly StreamCompression _compression;
     private StreamLayout? _layout;
     private int _links, _specials;
+    private bool _trailing;
 
     private TarSource(string path, StreamCompression compression, ArchiveOpenOptions options) : base(path, options)
     {
@@ -73,6 +74,7 @@ internal sealed class TarSource : ForeignSource
             }
             return true;
         }, onEnd: null);
+        if (_trailing) OpenWarnings.Add("data after the end of the TAR archive was ignored");
         Options.ListingProgress?.Report(FileLength);
         SetEntries(entries, complete: true);
     }
@@ -96,11 +98,13 @@ internal sealed class TarSource : ForeignSource
         try { reader.DrainToEnd(new byte[1 << 16]); }
         catch (Exception e) when (onEnd is not null && ForeignErrors.IsDecoderFailure(e)) { onEnd(e); }
         catch (Exception e) when (ForeignErrors.IsDecoderFailure(e)) { throw ForeignErrors.Damaged(Name, e); }
+        _trailing |= reader.TrailingData;
     }
 
     private ForeignEntry Make(TarHeader h, int index, ref long nameChars)
     {
-        string name = h.Name;
+        // A backslash separates folders here as it does when the entry is written.
+        string name = h.Name.Replace('\\', '/');
         string? tooLong = null;
         if (name.Length > EntryNames.MaxTotal)
         {
@@ -139,6 +143,8 @@ internal sealed class TarSource : ForeignSource
     {
         bool complete = ItemsComplete;
         var listed = complete ? null : new List<ForeignEntry>();
+        // The last file entry of each path so far: what a later hard link names.
+        var files = new Dictionary<string, int>(StringComparer.Ordinal);
         long nameChars = 0;
         int index = 0, unverified = 0;
         bool damaged = false;
@@ -150,9 +156,16 @@ internal sealed class TarSource : ForeignSource
                 var e = complete ? Entries[index] : Make(header, index, ref nameChars);
                 index++;
                 listed?.Add(e);
+                if (e.HasData && EntryNames.Normalize(e.Path, int.MaxValue, out var own) is null) files[own!] = e.Index;
                 if (op.Selected(e) is not { } rel) return true;
                 if (e.HasData) unverified++;
-                op.Sink.Accept(e, rel, e.HasData ? () => new EntryContent(reader.OpenData(), Verified: false) : null);
+                Func<EntryContent>? open = e.HasData ? () => new EntryContent(reader.OpenData(), Verified: false) : null;
+                // A hard link whose file this run did not write (not selected, or skipped) is read again from the
+                // archive's bytes of that file.
+                if (e.Type == EntryType.HardLink && e.LinkTarget is { } lt && EntryNames.Normalize(lt, int.MaxValue, out var target) is null
+                    && files.TryGetValue(target!, out int targetIndex))
+                    open = () => new EntryContent(DataOf(targetIndex, op.Guard), Verified: false);
+                op.Sink.Accept(e, rel, open);
                 return true;
             }, onEnd: ex =>
             {
@@ -177,6 +190,39 @@ internal sealed class TarSource : ForeignSource
         if (op.Sink is EntryTester && unverified > 0 && !damaged)
             op.Sink.Warn($"{Count(unverified)} file(s) have no stored checksum; the archive's structure was read completely"
                 + (_compression == StreamCompression.None ? "." : $" and its {StreamCodecs.Name(_compression)} checks passed."));
+    }
+
+    /// <summary>The data of the entry at <paramref name="index"/>, from a second pass over the archive (its bytes
+    /// counted against the limits again). The result owns the pass.</summary>
+    private Stream DataOf(int index, LimitGuard guard)
+    {
+        var slice = new FileSlice(_handle, 0, FileLength);
+        var decoded = new CountingStream(StreamCodecs.Open(_compression, slice, Options.Limits, Name, guard.Token), guard);
+        try
+        {
+            var reader = new TarHeaderReader(decoded);
+            for (int i = 0; ; i++)
+            {
+                if (reader.Next() is null) throw new Osmium.Core.Pipeline.CorruptDataException("damaged data (the archive changed since it was read)");
+                if (i == index) return new Owning(reader.OpenData(), decoded);
+            }
+        }
+        catch
+        {
+            decoded.Dispose();
+            throw;
+        }
+    }
+
+    private sealed class Owning(Stream data, Stream owner) : ReadOnlyStream
+    {
+        public override int Read(Span<byte> buffer) => data.Read(buffer);
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) owner.Dispose();
+            base.Dispose(disposing);
+        }
     }
 
     protected override IReadOnlyList<ArchiveDetail> Describe()

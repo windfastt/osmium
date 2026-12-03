@@ -181,7 +181,8 @@ internal sealed class GuardedExtractor : IEntrySink
         if (e.Type == EntryType.HardLink)
         {
             string? key = e.LinkTarget is { } lt && EntryNames.Normalize(lt, int.MaxValue, out var ln) is null ? ln : null;
-            if (key is null || !_filesByArchivePath.TryGetValue(key, out hardLinkSource))
+            // A file this run did not write (not selected, or skipped) is copied from the archive when the format can.
+            if ((key is null || !_filesByArchivePath.TryGetValue(key, out hardLinkSource)) && open is null)
             {
                 Refuse(ref _links, e, $"a hard link to '{e.LinkTarget}', which is not a file this extraction wrote; links are never created");
                 return;
@@ -234,6 +235,22 @@ internal sealed class GuardedExtractor : IEntrySink
                 }
                 using var copy = new CountingStream(source, _guard);
                 Write(e, target, replace, renamed, new EntryContent(copy, Verified: false));
+            }
+            else if (e.Type == EntryType.HardLink)
+            {
+                EntryContent content;
+                try { content = open!(); }
+                catch (Exception ex) when (ForeignErrors.IsDecoderFailure(ex))
+                {
+                    _failed++;
+                    _errors.Add($"{Esc(e.Path)}: damaged data ({Esc(ForeignErrors.Reason(ex))})");
+                    return;
+                }
+                try
+                {
+                    using (content.Stream) Write(e, target, replace, renamed, content);
+                }
+                catch (EntryDataException) { } // counted and reported; the archive's own pass goes on
             }
             else
             {

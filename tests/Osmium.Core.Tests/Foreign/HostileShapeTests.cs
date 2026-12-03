@@ -196,7 +196,114 @@ public class HostileShapeTests
     {
         var c = kind == "zst" ? Osmium.Core.Archives.Foreign.Compression.StreamCompression.Zstd : Osmium.Core.Archives.Foreign.Compression.StreamCompression.Xz;
         var input = new Tracked(kind == "zst" ? [0x28, 0xB5, 0x2F, 0xFD, 0xFF, 0xFF] : [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00, 0, 0]);
-        Assert.ThrowsAny<Exception>(() => Osmium.Core.Archives.Foreign.Compression.StreamCodecs.Open(c, input, ImportLimits.Default, "x"));
+        Assert.ThrowsAny<Exception>(() => Osmium.Core.Archives.Foreign.Compression.StreamCodecs.Open(c, input, ImportLimits.Default, "x", Ct));
         Assert.True(input.Disposed);
+    }
+
+    private static Exception? OpenTar(TempDir t, byte[] tar)
+    {
+        string path = ForeignData.Write(t, "h.tar", tar);
+        try { ArchiveSources.Open(path, null, Ct).Dispose(); return null; }
+        catch (Exception e) { return e; }
+    }
+
+    [Fact]
+    public void ATarNumberWithDigitsAfterItsEndIsDamage()
+    {
+        using var t = new TempDir();
+        var e = OpenTar(t, [.. RawTar.Header("a", sizeField: "0000000 0017"u8.ToArray()), .. RawTar.End]);
+        Assert.Contains("not a number", e?.Message ?? "");
+    }
+
+    [Fact]
+    public void ATarThatEndsAfterAnExtendedHeaderIsDamage()
+    {
+        using var t = new TempDir();
+        var e = OpenTar(t, [.. RawTar.Pax(("path", "long/name.txt")), .. RawTar.End]);
+        Assert.Contains("extended header", e?.Message ?? "");
+    }
+
+    [Fact]
+    public void ATarLinkThatDeclaresDataIsDamage()
+    {
+        using var t = new TempDir();
+        var e = OpenTar(t, [.. RawTar.Entry(RawTar.Header("l", '2', size: 3, link: "a"), "abc"u8.ToArray()), .. RawTar.End]);
+        Assert.Contains("declares data", e?.Message ?? "");
+    }
+
+    [Fact]
+    public void DataAfterTheEndOfATarIsReported()
+    {
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "tail.tar", [.. RawTar.Entry(RawTar.Header("a", size: 1), "a"u8.ToArray()), .. RawTar.End, .. "more"u8.ToArray(), .. new byte[508]]);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Contains(s.Warnings, w => w.Contains("after the end", StringComparison.Ordinal));
+    }
+
+    private static IArchiveSource OpenZip(TempDir t, ZipCraft z) => ArchiveSources.Open(ForeignData.Write(t, "z.zip", z.Build()), null, Ct);
+
+    private static byte[] Zip64Extra(long size) => [1, 0, 8, 0, .. BitConverter.GetBytes(size)];
+
+    [Fact]
+    public void AZipEntryWithTwoLargeSizeFieldsIsDamaged()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        var item = z.Add("two.txt", "abc"u8.ToArray(), deflate: false);
+        item.Size = 0xFFFFFFFF;
+        item.LocalSize = 3;
+        item.Extra = [.. Zip64Extra(3), .. Zip64Extra(5)];
+        item.LocalExtra = [];
+        using var s = OpenZip(t, z);
+        var r = s.Test(null, null, Ct);
+        Assert.Equal(1, r.FilesFailed);
+        Assert.Contains(r.Errors, e => e.Contains("two large-size extra fields", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AZipWithMoreCentralRecordsThanItsCountIsDamage()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("a.txt", "a"u8.ToArray());
+        z.Add("b.txt", "b"u8.ToArray());
+        z.DeclaredCount = 1;
+        string path = ForeignData.Write(t, "z.zip", z.Build());
+        Assert.IsType<CorruptDataException>(Record.Exception(() => ArchiveSources.Open(path, null, Ct).Dispose()));
+    }
+
+    [Fact]
+    public void AZipEntryWhoseLocalNameDiffersIsDamaged()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("shown.txt", "a"u8.ToArray()).LocalName = "other.exe"u8.ToArray();
+        using var s = OpenZip(t, z);
+        var r = s.Test(null, null, Ct);
+        Assert.Equal(1, r.FilesFailed);
+    }
+
+    [Fact]
+    public void AZipFolderEntryWithDataIsReported()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("dir/", "data"u8.ToArray(), deflate: false);
+        using var s = OpenZip(t, z);
+        Assert.Contains(s.Warnings, w => w.Contains("folder entry that holds data", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AZipModeFieldIsReadOnlyFromUnixHosts()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        // Made on Windows (NTFS) with stray bits in the high half that would read as a Unix symbolic link.
+        var item = z.Add("plain.txt", "a"u8.ToArray());
+        item.MadeBy = 10 << 8;
+        item.External = 0xA1FFu << 16 | 0x20;
+        using var s = OpenZip(t, z);
+        Assert.False(s.Items[0].IsLink);
+        Assert.Equal(1, s.Test(null, null, Ct).FilesOk);
     }
 }

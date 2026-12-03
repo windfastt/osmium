@@ -50,4 +50,139 @@ public class OrdinaryArchiveTests
         Assert.Equal(1, r.SkippedUnsafe);
         Assert.Equal(1, r.FilesOk);
     }
+
+    private static byte[] LinkedTar() =>
+        [.. RawTar.Entry(RawTar.Header("a.txt", size: Hello.Length), Hello), .. RawTar.Header("b.txt", '1', link: "a.txt"), .. RawTar.End];
+
+    [Fact]
+    public void ATarHardLinkWhoseFileIsNotSelectedStillExtracts()
+    {
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "link.tar", LinkedTar());
+        using var s = ArchiveSources.Open(path, null, Ct);
+        string dest = t.Sub("out");
+        var r = s.Extract(dest, new ArchiveExtractRequest { Select = i => i.Path == "b.txt" }, null, Ct);
+        Assert.Equal(0, r.LeftOut);
+        Assert.Equal(Hello, File.ReadAllBytes(Path.Combine(dest, "b.txt")));
+        Assert.False(File.Exists(Path.Combine(dest, "a.txt")));
+    }
+
+    [Fact]
+    public void ATarHardLinkWhoseFileIsSkippedStillExtracts()
+    {
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "link.tar", LinkedTar());
+        string dest = t.Sub("out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "a.txt"), "kept");
+        using var s = ArchiveSources.Open(path, null, Ct);
+        var r = s.Extract(dest, new ArchiveExtractRequest { Overwrite = Osmium.Core.Container.OverwriteMode.Skip }, null, Ct);
+        Assert.Equal(1, r.SkippedExisting);
+        Assert.Equal("kept", File.ReadAllText(Path.Combine(dest, "a.txt")));
+        Assert.Equal(Hello, File.ReadAllBytes(Path.Combine(dest, "b.txt")));
+    }
+
+    [Fact]
+    public void ATarPaxTimeBefore1970IsKeptAndWinsOverTheHeader()
+    {
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "old.tar",
+        [
+            .. RawTar.Pax(("mtime", "-315619200.5")), .. RawTar.Entry(RawTar.Header("old.txt", size: 1, mtime: 1_700_000_000), "x"u8.ToArray()),
+            .. RawTar.Pax(("mtime", "not a time")), .. RawTar.Entry(RawTar.Header("bad.txt", size: 1, mtime: 1_700_000_000), "y"u8.ToArray()),
+            .. RawTar.End,
+        ]);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Equal(new DateTime(1959, 12, 31, 23, 59, 59, DateTimeKind.Utc), s.Items[0].ModifiedUtc);
+        Assert.Null(s.Items[1].ModifiedUtc);
+    }
+
+    [Fact]
+    public void ATarNameWithBackslashesListsWithFolderSeparators()
+    {
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "dos.tar", [.. RawTar.Entry(RawTar.Header("dir\\file.txt", size: 1), "x"u8.ToArray()), .. RawTar.End]);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Equal("dir/file.txt", s.Items.Single().Path);
+    }
+
+    [Fact]
+    public void AStarHeaderHasA131BytePrefix()
+    {
+        using var t = new TempDir();
+        string prefix = new('p', 131);
+        var header = RawTar.Header("name.txt", size: 1, prefix: prefix, star: true, starAtime: "14000000000\0"u8.ToArray());
+        string path = ForeignData.Write(t, "star.tar", [.. RawTar.Entry(header, "x"u8.ToArray()), .. RawTar.End]);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Equal(prefix + "/name.txt", s.Items.Single().Path);
+    }
+
+    private static IArchiveSource OpenZip(TempDir t, ZipCraft z) => ArchiveSources.Open(ForeignData.Write(t, "z.zip", z.Build()), null, Ct);
+
+    private static byte[] UnixTime(uint seconds) => [0x55, 0x54, 5, 0, 1, .. BitConverter.GetBytes(seconds)];
+
+    [Fact]
+    public void AZipExtendedTimestampAfter2038ReadsRight()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("late.txt", Hello).Extra = UnixTime(3_000_000_000);
+        using var s = OpenZip(t, z);
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(3_000_000_000), s.Items[0].ModifiedUtc);
+    }
+
+    [Fact]
+    public void AZipTimeOnlyInTheLocalHeaderIsUsed()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("local.txt", Hello).LocalExtra = UnixTime(1_600_000_000);
+        using var s = OpenZip(t, z);
+        Assert.Equal(DateTime.UnixEpoch.AddSeconds(1_600_000_000), s.Items[0].ModifiedUtc);
+    }
+
+    [Fact]
+    public void AStreamedZipEntryWithAShortDescriptorBesideANormalOneIsNotOverlapping()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        var streamed = z.Add("streamed.txt", Hello, deflate: false, flags: 8);
+        // The local header marks ZIP64 sizes, but the descriptor that follows is the short form.
+        streamed.LocalSize = streamed.LocalPacked = 0xFFFFFFFF;
+        streamed.After = [.. BitConverter.GetBytes(0x08074b50u), .. BitConverter.GetBytes(streamed.Crc), .. BitConverter.GetBytes((uint)Hello.Length), .. BitConverter.GetBytes((uint)Hello.Length)];
+        z.Add("next.txt", Hello, deflate: false);
+        using var s = OpenZip(t, z);
+        var r = s.Test(null, null, Ct);
+        Assert.Equal(2, r.FilesOk);
+        Assert.Equal(0, r.LeftOut);
+    }
+
+    [Fact]
+    public void EncryptedZipFolderAndLinkEntriesAreListedAsEncrypted()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("dir/", [], deflate: false, flags: 1);
+        var link = z.Add("link", "target"u8.ToArray(), deflate: false, flags: 1);
+        link.MadeBy = 3 << 8;
+        link.External = 0xA1FFu << 16;
+        using var s = OpenZip(t, z);
+        Assert.All(s.Items, i => Assert.True(i.Encrypted, i.Path));
+    }
+
+    [Fact]
+    public void ZipPpmdWithAFrozenModelIsUnsupportedNotDamaged()
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        var item = z.Add("frozen.txt", Hello, deflate: false);
+        item.Method = 98;
+        // order 8, 16 MiB, restore method 2 (freeze), then data.
+        ushort props = (ushort)((8 - 1) | (15 << 4) | (2 << 12));
+        item.Stored = [.. BitConverter.GetBytes(props), 0, 0, 0, 0];
+        using var s = OpenZip(t, z);
+        var r = s.Test(null, null, Ct);
+        Assert.Equal(1, r.SkippedUnsupported);
+        Assert.Equal(0, r.FilesFailed);
+    }
 }
