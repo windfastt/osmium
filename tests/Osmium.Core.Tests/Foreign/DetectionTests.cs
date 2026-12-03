@@ -67,6 +67,48 @@ public class DetectionTests
         Assert.Equal(expected, ArchiveSources.Detect(renamed));
     }
 
+    /// <summary>A Zstandard skippable frame holding <paramref name="size"/> bytes, as pzstd writes before each frame.</summary>
+    private static byte[] Skippable(int size, uint magic = 0x184D2A50)
+    {
+        var f = new byte[8 + size];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(f, magic);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(f.AsSpan(4), (uint)size);
+        return f;
+    }
+
+    [Fact]
+    public void AZstdFileThatStartsWithSkippableFramesOpens()
+    {
+        using var t = new TempDir();
+        var text = ForeignData.Text(5000);
+        string zst = ForeignData.Write(t, "a.zst", [.. Skippable(4), .. Skippable(0, 0x184D2A5F), .. ForeignData.Zstd(text)]);
+        Assert.Equal(ArchiveKind.Zstd, ArchiveSources.Detect(zst));
+        using (var s = ArchiveSources.Open(zst, null, CancellationToken.None))
+        {
+            var r = s.Extract(t.Sub("zst"), new ArchiveExtractRequest(), null, CancellationToken.None);
+            Assert.Equal(1, r.FilesOk);
+            Assert.Equal(text, File.ReadAllBytes(Directory.GetFiles(t.Sub("zst")).Single()));
+        }
+
+        string tarZst = ForeignData.Write(t, "a.tar.zst", [.. Skippable(4), .. ForeignData.Zstd(ForeignData.Tar(Tree))]);
+        Assert.Equal(ArchiveKind.Tar, ArchiveSources.Detect(tarZst));
+        using (var s = ArchiveSources.Open(tarZst, null, CancellationToken.None))
+        {
+            var r = s.Extract(t.Sub("tar"), new ArchiveExtractRequest(), null, CancellationToken.None);
+            Assert.Equal(2, r.FilesOk);
+            Assert.Equal(Tree[0].Item2, File.ReadAllBytes(Path.Combine(t.Sub("tar"), "a", "one.txt")));
+        }
+    }
+
+    [Fact]
+    public void SkippableFramesWithNoZstdFrameAreNoArchive()
+    {
+        using var t = new TempDir();
+        Assert.Null(ArchiveSources.Detect(ForeignData.Write(t, "only.zst", [.. Skippable(4), .. Skippable(10)])));
+        // A skippable frame that claims more than the file holds.
+        Assert.Null(ArchiveSources.Detect(ForeignData.Write(t, "short.zst", [.. Skippable(4)[..8], 1, 2])));
+    }
+
     [Fact]
     public void RandomDataAndEmptyFilesAreNoArchive()
     {

@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Text;
 using Osmium.Core.Archives.Foreign.Compression;
 using Osmium.Core.Container;
@@ -42,7 +43,7 @@ internal static class FormatSniffer
             h.StartsWith((ReadOnlySpan<byte>)[0x1F, 0x8B]) ? StreamCompression.GZip
             : h.Length >= 4 && h.StartsWith("BZh"u8) && h[3] is >= (byte)'1' and <= (byte)'9' ? StreamCompression.BZip2
             : h.StartsWith((ReadOnlySpan<byte>)[0xFD, 0x37, 0x7A, 0x58, 0x5A, 0x00]) ? StreamCompression.Xz
-            : h.StartsWith((ReadOnlySpan<byte>)[0x28, 0xB5, 0x2F, 0xFD]) ? StreamCompression.Zstd
+            : h.StartsWith((ReadOnlySpan<byte>)[0x28, 0xB5, 0x2F, 0xFD]) || ZstdAfterSkippable(handle, length) ? StreamCompression.Zstd
             : null;
         if (compression is { } c)
         {
@@ -74,6 +75,38 @@ internal static class FormatSniffer
         StreamCompression.Xz => ArchiveKind.Xz,
         _ => ArchiveKind.Zstd,
     };
+
+    /// <summary>The file starts with Zstandard skippable frames (pzstd writes one before each frame) and a frame
+    /// follows them; at most <see cref="MaxLeadingSkippable"/> are skipped.</summary>
+    private static bool ZstdAfterSkippable(Microsoft.Win32.SafeHandles.SafeFileHandle handle, long length)
+    {
+        Span<byte> b = stackalloc byte[4];
+        long pos = 0;
+        for (int i = 0; i <= MaxLeadingSkippable; i++)
+        {
+            if (length - pos < 8 || !ReadAt(handle, b, pos)) return false;
+            uint magic = BinaryPrimitives.ReadUInt32LittleEndian(b);
+            if (i > 0 && magic == 0xFD2FB528) return true;
+            if ((magic & 0xFFFFFFF0) != 0x184D2A50 || i == MaxLeadingSkippable || !ReadAt(handle, b, pos + 4)) return false;
+            long skip = 8L + BinaryPrimitives.ReadUInt32LittleEndian(b);
+            if (skip > length - pos) return false;
+            pos += skip;
+        }
+        return false;
+    }
+
+    private const int MaxLeadingSkippable = 64;
+
+    private static bool ReadAt(Microsoft.Win32.SafeHandles.SafeFileHandle handle, Span<byte> dest, long at)
+    {
+        for (int got = 0; got < dest.Length;)
+        {
+            int n = RandomAccess.Read(handle, dest[got..], at + got);
+            if (n <= 0) return false;
+            got += n;
+        }
+        return true;
+    }
 
     private static bool HasOsaFooter(Microsoft.Win32.SafeHandles.SafeFileHandle handle, long length)
     {
