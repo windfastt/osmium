@@ -280,6 +280,7 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
     {
         string path = Path.Combine(fx.Root, "flat.osa");
         if (!File.Exists(path)) ArchiveSamples.Flat(path);
+        ArchiveTemp.Reset(); // copies other tests changed would add their banner: the rows are counted without one
         foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
         {
             var (p, w) = Page(theme);
