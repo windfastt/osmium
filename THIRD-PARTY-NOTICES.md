@@ -11,7 +11,7 @@ carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
 
 | Component | Version | Used for | License |
 |---|---|---|---|
-| ZstdSharp.Port | 0.8.8 | Zstandard codec | MIT; includes code ported from Zstandard (BSD-3-Clause) |
+| ZstdSharp.Port | 0.9.1 | Zstandard codec | MIT; includes code ported from Zstandard (BSD-3-Clause) |
 | SharpCompress | 1.0.0 | BZip2 and PPMd codecs; LZMA, LZMA2 and Deflate64 decoders for ZIP, 7z and xz | MIT; includes a Bouncy Castle notice and code under Ms-PL, Apache-2.0, BSD, zlib, Info-ZIP, UnRAR and MIT licenses (see its section) |
 | LZMA-SDK (NuGet package) | 22.1.1 | LZMA codec | MIT (packaging); the LZMA SDK itself is public domain |
 | System.IO.Hashing | 10.0.15 | XXH3, XXH128 and CRC-32 checksums | MIT |
@@ -27,7 +27,7 @@ carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
 
 ---
 
-## ZstdSharp.Port 0.8.8
+## ZstdSharp.Port 0.9.1
 
 https://github.com/oleg-st/ZstdSharp — a C# port of Zstandard.
 

@@ -420,7 +420,7 @@ runs quick tests or a budgeted deep auto-tune.
 | Local privilege issues | Tray app never elevated; per-user named pipe with `CurrentUserOnly`; registry writes scoped to HKCU unless installed for all users |
 
 ## 15. Testing strategy
-xUnit suites in `tests/`: `Osmium.Core.Tests` (1,060 test methods; 2,488 test cases on Linux, of which 113 run on
+xUnit suites in `tests/`: `Osmium.Core.Tests` (1,061 test methods; 2,491 test cases on Linux, of which 113 run on
 Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (528 methods), `Osmium.Cli.Tests`
 (105), `Osmium.Ui.Tests` (175) and `Osmium.Tray.Tests` (106).
 - **Codecs and filters**: every method in the registry round-trips the same samples: empty, 1 byte, 5 bytes,

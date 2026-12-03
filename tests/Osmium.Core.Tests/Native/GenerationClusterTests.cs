@@ -12,7 +12,7 @@ public sealed class GenerationClusterTests
     [Fact]
     public void TheTwoGenerationsHaveDifferentFingerprints()
     {
-        var managed = Protocol.EngineFingerprint(EncoderGeneration.Managed1.Id);
+        var managed = Protocol.EngineFingerprint(EncoderGeneration.Managed2.Id);
         var native = Protocol.EngineFingerprint(EncoderGeneration.Native1.Id);
         Assert.Equal(16, managed.Length);
         Assert.NotEqual(Convert.ToHexString(managed), Convert.ToHexString(native));

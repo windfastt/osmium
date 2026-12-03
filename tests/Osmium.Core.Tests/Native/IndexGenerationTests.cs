@@ -60,7 +60,7 @@ public sealed class IndexGenerationTests
         };
         long managedAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(index, m.Decode(managed, index.Length, p, CodecContext.None));
-        _out.WriteLine($"{pipeline} on a {index.Length >> 10} KiB index: managed-1 {managed.Length} bytes, " +
+        _out.WriteLine($"{pipeline} on a {index.Length >> 10} KiB index: managed-2 {managed.Length} bytes, " +
                        $"{managedAllocated >> 10} KiB allocated by the managed encoder");
 
         if (NativeEncoders.Status != NativeStatus.Active && NativeEncoders.Mode != EncoderMode.Native) return;

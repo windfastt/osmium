@@ -50,7 +50,7 @@ public sealed class LargeVectorTests
         (c.Codec == "zstd" ? "zstd" : "xz");
 
     [Fact(Explicit = true)]
-    public void Managed1LargeVectorsMatch()
+    public void Managed2LargeVectorsMatch()
     {
         var lines = new List<string>();
         foreach (var c in Cases)
@@ -62,7 +62,7 @@ public sealed class LargeVectorTests
             Assert.True(m.Decode(output, input.Length, p, CodecContext.None).AsSpan().SequenceEqual(input), c.Id);
             lines.Add(Line(c, m, p, input, output));
         }
-        VectorFile.Check(EncoderGeneration.Managed1, lines, "-large");
+        VectorFile.Check(EncoderGeneration.Managed2, lines, "-large");
     }
 
     [Fact(Explicit = true)]

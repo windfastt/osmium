@@ -153,10 +153,12 @@ block* is on (the default). With it off, an encoder fault would go unnoticed, as
 
 An encoder generation is a fixed set of encoder implementations and settings with its own golden vectors:
 
-- `managed-1`: the built-in encoders (LZMA SDK for C# 22.1.1, ZstdSharp 0.8.8).
+- `managed-1`: the built-in encoders of Osmium 0.1.1 (LZMA SDK for C# 22.1.1, ZstdSharp 0.8.8).
+- `managed-2`: the built-in encoders (LZMA SDK for C# 22.1.1, ZstdSharp 0.9.1). Only Zstandard with long-distance
+  matching writes other bytes than `managed-1`.
 - `native-1`: this library, LZMA SDK 26.06 and Zstandard 1.5.7, with the settings in `src/osmium_native.c`.
 
-The two generations write different bytes for the same block (native LZMA blocks are usually slightly smaller;
+The managed and native generations write different bytes for the same block (native LZMA blocks are usually slightly smaller;
 native Zstandard frames record the content size, 3 bytes more), and both decode to the same data with any
 decoder. Within a generation the output never changes, on any platform: the same vectors (small and large) and the
 same 2,000-case sweep per codec must pass on Linux x64, Windows x64 and Windows ARM64, for every Zstandard chunk

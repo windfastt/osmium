@@ -266,7 +266,7 @@ public sealed class ZstdCodec : MethodBase
         return output;
     }
 
-    /// <summary>The built-in encoder (generation managed-1): the fallback, and what the managed-1 vectors pin.</summary>
+    /// <summary>The built-in encoder (generation managed-2): the fallback, and what the managed-2 vectors pin.</summary>
     internal byte[] EncodeManaged(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
     {
         var ms = new MemoryStream(Math.Max(256, input.Length / 3));
@@ -361,7 +361,7 @@ public sealed class LzmaCodec : MethodBase
         return output;
     }
 
-    /// <summary>The built-in encoder (generation managed-1): the fallback, and what the managed-1 vectors pin.</summary>
+    /// <summary>The built-in encoder (generation managed-2): the fallback, and what the managed-2 vectors pin.</summary>
     internal byte[] EncodeManaged(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
     {
         int dict = EffectiveDict(Get(p, "dict"), input.Length);

@@ -3,7 +3,7 @@ name: Native encoders
 # Builds osmium_native (native/README.md) from the pinned upstream sources for linux-x64, win-x64 and win-arm64,
 # checks the binaries, builds each twice on one runner from two folders and compares the bytes (and with the build
 # job's copy from another runner when both have the same toolset), and runs the tests on Linux x64, Windows x64,
-# Windows ARM64 and x64 under emulation on Windows ARM64: the native-1 and managed-1 vectors must pass on all of
+# Windows ARM64 and x64 under emulation on Windows ARM64: the native and managed vectors of the current generations must pass on all of
 # them. Runner labels are pinned (never -latest); the images behind a label still roll forward now and then.
 
 on:
@@ -331,7 +331,7 @@ jobs:
           name: native-${{ matrix.target }}
           path: artifacts/native/${{ matrix.target }}
       - run: dotnet build Osmium.sln -c Release
-      - name: managed-1 and native-1 large vectors
+      - name: Managed and native large vectors
         env:
           OSMIUM_ENCODERS: native
         run: dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.LargeVectorTests --explicit only

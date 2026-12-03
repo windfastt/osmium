@@ -135,7 +135,7 @@ public static class NativeEncoders
         if (mode == EncoderMode.Managed)
         {
             string why = s_configuredReason ?? "the built-in encoders were chosen";
-            return new(mode, NativeStatus.Disabled, why, null, EncoderGeneration.Managed1);
+            return new(mode, NativeStatus.Disabled, why, null, EncoderGeneration.CurrentManaged);
         }
         LoadResult r;
         try { r = NativeLibraryLoader.TryLoad(NativeLibraryLoader.Defaults()); }
@@ -145,8 +145,8 @@ public static class NativeEncoders
         }
         string message = note == null ? r.Message : $"{r.Message}; {note}";
         return r.Status == NativeStatus.Active && r.Api != null
-            ? new(mode, r.Status, message, r.Api, EncoderGeneration.Native1)
-            : new(mode, r.Status, message, null, EncoderGeneration.Managed1);
+            ? new(mode, r.Status, message, r.Api, EncoderGeneration.CurrentNative)
+            : new(mode, r.Status, message, null, EncoderGeneration.CurrentManaged);
     }
 
     /// <summary>Parses auto, native or managed (any case).</summary>

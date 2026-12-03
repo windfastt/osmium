@@ -11,7 +11,7 @@ public sealed class NativeEncodersCollection;
 
 /// <summary>
 /// Encoder vectors per generation: for a fixed grid of inputs (VectorInputs) and parameters, the SHA-256 and length
-/// of the LZMA and Zstandard output, in Native/Vectors/&lt;generation&gt;.txt. managed-1 is checked in every process
+/// of the LZMA and Zstandard output, in Native/Vectors/&lt;generation&gt;.txt. managed-2 is checked in every process
 /// (through the built-in encoders directly); native-1 whenever the native library is active, which CI forces with
 /// OSMIUM_ENCODERS=native on Linux, Windows x64 and Windows ARM64: the same file must pass on all three. Every LZMA
 /// case is encoded with one and with two threads (one line covers both), and every output must decode with the
@@ -130,7 +130,7 @@ public sealed class EncoderVectorTests
     }
 
     [Fact]
-    public void Managed1VectorsMatch()
+    public void Managed2VectorsMatch()
     {
         var lines = new List<string>();
         foreach (var c in Cases)
@@ -146,7 +146,7 @@ public sealed class EncoderVectorTests
             CheckDecodes(c, m, p, input, output);
             lines.Add(Line(c, input, output, p, m));
         }
-        VectorFile.Check(EncoderGeneration.Managed1, lines);
+        VectorFile.Check(EncoderGeneration.Managed2, lines);
     }
 
     [Fact]
