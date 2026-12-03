@@ -261,7 +261,7 @@ internal sealed class GuardedExtractor : IEntrySink
             _errors.Add($"{Esc(e.Path)}: not extracted: the name '{Esc(tooLong)}' is longer than {EntryNames.MaxComponent} characters, which file systems refuse");
             return;
         }
-        string part = PartName(target);
+        string part = Extractor.PartName(target);
         _currentPart = part;
         _progress.Current(e.Path);
         bool keep = false;
@@ -343,19 +343,6 @@ internal sealed class GuardedExtractor : IEntrySink
     /// than 255 UTF-16 units (no file system takes it), or null.</summary>
     internal static string? TooLongName(string root, string target) =>
         Path.GetRelativePath(root, target).Split(Path.DirectorySeparatorChar).FirstOrDefault(n => n.Length > EntryNames.MaxComponent);
-
-    /// <summary>The part file of <paramref name="target"/>: its name and ".osmium-part-" with six random hex digits,
-    /// the name cut short where the part's name would pass 255 characters, so that a name of 237 to 255 characters,
-    /// which is legal, still extracts.</summary>
-    internal static string PartName(string target)
-    {
-        string part = Extractor.PartName(target), file = Path.GetFileName(target);
-        if (Path.GetFileName(part).Length <= EntryNames.MaxComponent) return part;
-        string suffix = Path.GetFileName(part)[file.Length..];
-        int keep = EntryNames.MaxComponent - suffix.Length;
-        if (char.IsHighSurrogate(file[keep - 1])) keep--; // never half a character
-        return Path.Combine(Path.GetDirectoryName(target)!, file[..keep] + suffix);
-    }
 
     private static int ReadContent(Stream s, byte[] buf)
     {

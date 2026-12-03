@@ -368,7 +368,8 @@ public class ZipCreatorTests
         var scan = Scanner.Scan([input, output], ct: Ct); // the old ZIP is one of the inputs
         var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output, Overwrite = true }, Ct);
         AssertSameContent(Expected(input), ReadWithBcl(output));
-        Assert.Equal(0, r.LeftOut);
+        Assert.Equal(1, r.LeftOutSkipped);
+        Assert.Equal($"{output}: it is the ZIP file being written, so it was left out", Assert.Single(r.Warnings));
     }
 
     [Fact]
@@ -414,6 +415,11 @@ public class ZipCreatorTests
             ("in/.", "a part of it is '.'"),
             ("in/half\uD800.txt", "it is not valid Unicode"),
             ("in/" + new string('n', 70_000), "it is too long for a ZIP file"),
+            ("in/CON.txt", "it is a device name on Windows"),
+            ("in/nul", "it is a device name on Windows"),
+            ("in/com1 .c", "it is a device name on Windows"),
+            ("in/trailing.", "it ends with a dot or a space, which Windows drops"),
+            ("in/trailing ", "it ends with a dot or a space, which Windows drops"),
         };
         var files = bad.Select((b, i) => Source($"source{i}.txt", b.RelPath)).ToList();
         files.Add(Source("ok.txt", "in/ok.txt"));
@@ -743,6 +749,216 @@ public class ZipCreatorTests
         Assert.Equal(["in/ünïcödé — файл.txt", "in/日本語 😀.txt"], unicode.Select(kv => kv.Key));
         foreach (var (name, data) in unicode)
             Assert.Equal(data, File.ReadAllBytes(Path.Combine([P(t, "x"), .. name.Split('/')])));
+    }
+
+    [Fact]
+    public async Task AZipWithFilesLeftOutNeverReplacesAnExistingOutput()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        Directory.CreateDirectory(input);
+        File.WriteAllText(Path.Combine(input, "a.txt"), "a");
+        File.WriteAllText(Path.Combine(input, "b.txt"), "b");
+        string output = P(t, "out.zip");
+        File.WriteAllText(output, "a complete older ZIP");
+        var scan = Scanner.Scan([input], ct: Ct);
+        File.Delete(Path.Combine(input, "a.txt")); // every source unreadable once the ZIP is written
+        File.Delete(Path.Combine(input, "b.txt"));
+
+        var e = await Assert.ThrowsAsync<IOException>(() => ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output, Overwrite = true }, Ct));
+        Assert.StartsWith($"'{output}' was kept: 2 files would be left out of the new ZIP file.", e.Message);
+        Assert.Contains(Path.Combine(input, "a.txt") + ": ", e.Message);
+        Assert.Equal("a complete older ZIP", File.ReadAllText(output));
+        Assert.Empty(Partials(t.Path));
+
+        // An empty input folder: a ZIP without any file does not replace it either.
+        var empty = Scanner.Scan([input], ct: Ct);
+        e = await Assert.ThrowsAsync<IOException>(() => ZipCreator.CreateAsync(empty, new ZipOptions { OutputPath = output, Overwrite = true }, Ct));
+        Assert.Equal($"'{output}' was kept: the new ZIP file would hold no file.", e.Message);
+        Assert.Equal("a complete older ZIP", File.ReadAllText(output));
+
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output, Overwrite = true, AllowPartial = true }, Ct);
+        Assert.Equal(2, r.LeftOut);
+        Assert.Equal(["in/"], ReadWithBcl(output).Keys);
+    }
+
+    [Fact]
+    public async Task InputsTheScanSkippedAreCountedAsLeftOut()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        string missing = P(t, "not-there.txt");
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(Scanner.Scan([input, missing], ct: Ct), new ZipOptions { OutputPath = output }, Ct);
+        Assert.Equal(1, r.LeftOutSkipped);
+        Assert.Equal(1, r.LeftOut);
+        Assert.Equal($"{missing}: not found", Assert.Single(r.Warnings));
+        AssertSameContent(Expected(input), ReadWithBcl(output));
+    }
+
+    [Fact]
+    public async Task AZipWhoseOnlyInputIsItselfIsRefused()
+    {
+        using var t = new TempDir();
+        string output = P(t, "old.zip");
+        File.WriteAllText(output, "the only copy");
+        var e = await Assert.ThrowsAsync<IOException>(() =>
+            ZipCreator.CreateAsync(Scanner.Scan([output], ct: Ct), new ZipOptions { OutputPath = output, Overwrite = true }, Ct));
+        Assert.Equal($"Nothing is left to put in '{output}': the only input is that ZIP file itself.", e.Message);
+        Assert.Equal("the only copy", File.ReadAllText(output));
+        Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
+    public async Task TheOutputReachedByAnotherPathIsLeftOutByItsIdentity()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The hard link is made with ln on Linux; the identity check is the same elsewhere.");
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        string output = P(t, "out.zip");
+        await Zip(input, output);
+        string alias = P(t, "alias.zip");
+        using (var ln = Process.Start("ln", [output, alias])) await ln.WaitForExitAsync(Ct);
+        var r = await ZipCreator.CreateAsync(Scanner.Scan([input, alias], ct: Ct), new ZipOptions { OutputPath = output, Overwrite = true }, Ct);
+        AssertSameContent(Expected(input), ReadWithBcl(output));
+        Assert.Equal(1, r.LeftOutSkipped);
+        Assert.Equal($"{alias}: it is the ZIP file being written, so it was left out", Assert.Single(r.Warnings));
+    }
+
+    [Fact]
+    public async Task AFileReplacedByAnotherAfterTheScanIsNotRead()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The scan records file ids on Linux only.");
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        var scan = Scanner.Scan([input], ct: Ct);
+        string victim = Path.Combine(input, "docs", "readme.txt");
+        File.WriteAllText(P(t, "other.txt"), "another file, moved into its place");
+        File.Move(P(t, "other.txt"), victim, overwrite: true);
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output }, Ct);
+        Assert.Equal(1, r.LeftOutUnreadable);
+        Assert.Equal($"{victim}: it was replaced by another file after it was scanned, so it was left out", Assert.Single(r.Warnings));
+        Assert.False(ReadWithBcl(output).ContainsKey("in/docs/readme.txt"));
+    }
+
+    [Fact]
+    public async Task AFileOfExactly4GiBMinusOneIsLeftOutWithAPlainReason()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        Directory.CreateDirectory(input);
+        string big = Path.Combine(input, "exact.bin");
+        using (var f = new FileStream(big, FileMode.CreateNew)) f.SetLength(uint.MaxValue); // sparse: nothing is read
+        File.WriteAllText(Path.Combine(input, "small.txt"), "small");
+        string output = P(t, "out.zip");
+        var r = await Zip(input, output);
+        Assert.Equal(1, r.LeftOutUnreadable);
+        Assert.Equal($"{big}: it is exactly 4,294,967,295 bytes long, a size this ZIP writer cannot record correctly; use an .osa archive for it", Assert.Single(r.Warnings));
+        Assert.Equal(["in/", "in/small.txt"], ReadWithBcl(output).Keys.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task NamesThatDifferOnlyInCaseAreKeptWithAWarning()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        Directory.CreateDirectory(input);
+        var when = new DateTime(2024, 5, 6, 7, 8, 10, DateTimeKind.Utc);
+        SourceFile Source(string name, string relPath)
+        {
+            string full = Path.Combine(input, name);
+            File.WriteAllText(full, name);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, when, when, FileAttributes.Normal);
+        }
+        var scan = new ScanResult([Source("one", "in/Makefile"), Source("two", "in/makefile")], [new(input, "in", when, when, FileAttributes.Directory)], []);
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output }, Ct);
+        Assert.Equal(2, r.FilesWritten);
+        Assert.Equal(0, r.LeftOut);
+        Assert.Equal("'in/Makefile', 'in/makefile': these names differ only in case, so on Windows and macOS they extract to the same file", Assert.Single(r.Warnings));
+    }
+
+    [Fact]
+    public async Task ATemporaryNameFitsWhenTheOutputNameHas250Characters()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        string output = P(t, new string('z', 246) + ".zip");
+        var r = await Zip(input, output);
+        Assert.Equal(0, r.LeftOut);
+        AssertSameContent(Expected(input), ReadWithBcl(output));
+        Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
+    public async Task EveryPassHasANewTemporaryNameAndStopsAtTheFirstChangedFile()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        string victim = Path.Combine(input, "random.bin");
+        var partials = new List<string>();
+        var reads = new List<string>();
+        var hooks = new ZipTestHooks
+        {
+            AfterRead = p =>
+            {
+                reads.Add(p);
+                foreach (var f in Partials(t.Path)) if (!partials.Contains(f)) partials.Add(f);
+                if (p == victim && reads.Count(r => r == victim) == 1)
+                    File.SetLastWriteTimeUtc(p, File.GetLastWriteTimeUtc(p).AddSeconds(-10));
+            },
+        };
+        string output = P(t, "out.zip");
+        var r = await Zip(input, output, hooks: hooks);
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal(2, partials.Count);
+        Assert.All(partials, p => Assert.Matches(@"\.partial-[0-9a-f]{32}$", p));
+        // The files after the changed one are read once: the first pass stopped at it.
+        Assert.Single(reads, p => p.EndsWith("日本語 😀.txt", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ArchivesAndCompressedTarsAreStoredAndCountedAsStored()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        Directory.CreateDirectory(input);
+        foreach (var n in new[] { "a.osa", "b.txz", "c.tbz2", "d.tzst", "e.txt" }) File.WriteAllText(Path.Combine(input, n), string.Concat(Enumerable.Repeat(n, 500)));
+        var r = await Zip(input, P(t, "out.zip"));
+        Assert.Equal((4, 1), (r.FilesStored, r.FilesDeflated));
+        using (var a = ZipFile.OpenRead(P(t, "out.zip")))
+            Assert.All(a.Entries.Where(e => !e.FullName.EndsWith('/') && !e.FullName.EndsWith(".txt", StringComparison.Ordinal)), e => Assert.Equal(e.Length, e.CompressedLength));
+        var none = await Zip(input, P(t, "none.zip"), new ZipOptions { OutputPath = "", Level = CompressionLevel.NoCompression });
+        Assert.Equal((5, 0), (none.FilesStored, none.FilesDeflated));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => Zip(input, P(t, "bad.zip"), new ZipOptions { OutputPath = "", Level = (CompressionLevel)42 }));
+    }
+
+    [Fact]
+    public async Task ProgressNamesTheVerifyingPhaseAndTakesUnreadableFilesOffTheTotals()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        var scan = Scanner.Scan([input], ct: Ct);
+        string gone = Path.Combine(input, "random.bin");
+        File.Delete(gone);
+        var reports = new ConcurrentQueue<ZipProgress>();
+        string output = P(t, "out.zip");
+        await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output, Progress = reports.Enqueue }, new ZipTestHooks { EveryProgressStep = true }, Ct);
+        var writing = reports.Where(p => p.Phase == ZipPhase.Writing).ToList();
+        var verifying = reports.Where(p => p.Phase == ZipPhase.Verifying).ToList();
+        Assert.NotEmpty(verifying);
+        Assert.All(verifying, p => Assert.Null(p.Current));
+        long expected = scan.Files.Sum(f => f.Size) - 1_500_000;
+        Assert.Equal(expected, writing[^1].BytesTotal);
+        Assert.Equal(scan.Files.Count - 1, writing[^1].FilesTotal);
+        Assert.Equal(expected, verifying[^1].BytesDone);
     }
 
     /// <summary>Passes a stream through, with the byte at one position flipped.</summary>

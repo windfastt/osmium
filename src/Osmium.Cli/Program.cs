@@ -306,7 +306,7 @@ namespace Osmium.Cli
         {
             [["a", "add", "compress"]] = Options([.. PasswordOptions, .. PlanOptionNames, "profile", "exclude", "encrypt", "protection", "kdf-iterations",
                 "hide-sizes", "workers", "cluster-key", "allow-remote-encrypted", "ship-symmetric", "no-verify", "overwrite", "explain", "no-plan-log",
-                "quiet", "q", "spare-copies", "encoders"]),
+                "quiet", "q", "spare-copies", "encoders", "force"]),
             [["x", "extract"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "overwrite", "skip", "rename", "include", "force", "quiet", "q"]),
             [["l", "list"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "force", "v", "verbose"]),
             [["t", "test"]] = Options([.. PasswordOptions, .. ReaderProtectionOptions, "include", "force", "quiet", "q"]),
@@ -364,6 +364,7 @@ namespace Osmium.Cli
                   --encoders auto|native|managed   LZMA and Zstandard encoders: native when they load (auto, the default),
                                  required (native), or Osmium's built-in ones (managed); also for lab, tune and worker
               a <archive.zip> <files/dirs…>   Write a ZIP file (not encrypted)   --exclude "…"   --no-verify   --overwrite
+                  --force   with --overwrite: replace the old ZIP file even when files were left out of the new one
               x <archive> [dest]     Extract   (--overwrite | --skip | --rename, --include glob, --force)
               l <archive> [-v]       List contents        t <archive>    Test (full decode + checksums)
               info <archive>         Archive details      explain <archive>  Show planner decisions
@@ -536,6 +537,7 @@ namespace Osmium.Cli
                 case "zip": return await CompressZip(a, output, ct);
                 case "refused": return Fail(refusal!);
             }
+            if (a.Has("force")) return Fail("--force applies to ZIP files (replace the old one even when files were left out).");
             if (!output.EndsWith(Osa.Extension, StringComparison.OrdinalIgnoreCase)) output += Osa.Extension;
             var spareCopies = a.Get("spare-copies")?.ToLowerInvariant() switch
             {

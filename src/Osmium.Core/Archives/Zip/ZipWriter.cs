@@ -2,7 +2,6 @@ using System.Buffers;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.IO.Hashing;
-using System.Security.Cryptography;
 using Osmium.Core.IO;
 using Osmium.Core.Planning;
 
@@ -18,6 +17,8 @@ internal sealed record ZipTestHooks
     public Action<string>? AfterRead { get; init; }
     /// <summary>Called with the written ZIP, open for reading and writing, before it is checked (to change a byte).</summary>
     public Action<FileStream>? BeforeVerify { get; init; }
+    /// <summary>Report every progress step instead of at most every 100 ms.</summary>
+    public bool EveryProgressStep { get; init; }
 }
 
 /// <summary>
@@ -36,7 +37,15 @@ internal static class ZipWriter
         "jpg", "jpeg", "png", "gif", "webp", "heic", "heif", "avif", "jxl", "mp3", "m4a", "aac", "ogg", "opus", "flac",
         "mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "zip", "7z", "rar", "gz", "tgz", "bz2", "xz", "zst", "lz",
         "lzma", "cab", "jar", "apk", "docx", "xlsx", "pptx", "odt", "ods", "odp", "epub", "woff", "woff2",
+        "osa", "tbz", "tbz2", "txz", "tzst", "br", "lz4",
     };
+
+    /// <summary>A file of exactly this many bytes cannot be written correctly: System.IO.Compression puts the ZIP64
+    /// marker 0xFFFFFFFF in its size fields without the ZIP64 sizes that a reader then looks for.</summary>
+    private const long SentinelLength = uint.MaxValue;
+
+    private const string PartMarker = ".partial-";
+    private const int PartRandomBytes = 16;
 
     /// <summary>The earliest and latest times a ZIP entry can carry (the DOS date range, local time).</summary>
     internal static readonly DateTime EarliestTime = new(1980, 1, 1, 0, 0, 0), LatestTime = new(2107, 12, 31, 23, 59, 58);
@@ -57,6 +66,7 @@ internal static class ZipWriter
     {
         ArgumentNullException.ThrowIfNull(scan);
         ArgumentNullException.ThrowIfNull(o);
+        if (!Enum.IsDefined(o.Level)) throw new ArgumentOutOfRangeException(nameof(o), $"{o.Level} is not a compression level.");
         ct.ThrowIfCancellationRequested();
         string output = Path.GetFullPath(o.OutputPath);
         string folder = Path.GetDirectoryName(output) ?? throw new IOException($"'{output}' is not a file path.");
@@ -66,29 +76,38 @@ internal static class ZipWriter
         if (Directory.Exists(output)) throw new IOException($"'{output}' is a folder.");
         if (!o.Overwrite && File.Exists(output)) throw new IOException($"'{output}' already exists.");
 
-        string partialPrefix = output + ".partial-";
+        string partialPrefix = Container.Extractor.PartPrefix(output, PartMarker, PartRandomBytes * 2);
         var nameWarnings = new List<string>();
-        var items = Items(scan, output, partialPrefix, nameWarnings, out int namesLeftOut);
+        var self = new List<string>();
+        string? outputId = File.Exists(output) ? Container.TargetNames.FileIdentity(output) : null;
+        var items = Items(scan, output, partialPrefix, nameWarnings, self, out int namesLeftOut);
+        if (self.Count > 0 && items.Count == 0) throw OnlyItself(output);
         var unreadable = new List<(string Path, string Reason)>();
         var changed = new List<string>();
         var leftOut = new HashSet<string>(IgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-        var progress = new Reporter(o.Progress);
+        var progress = new Reporter(o.Progress, hooks?.EveryProgressStep == true);
         var createdFolders = CreateFolder(folder);
-        string partial = partialPrefix + Convert.ToHexString(RandomNumberGenerator.GetBytes(3)).ToLowerInvariant();
+        string? partial = null;
         bool committed = false;
         try
         {
             for (int pass = 0; ; pass++)
             {
                 var kept = items.Where(i => i.File is null || !leftOut.Contains(i.File.FullPath)).ToList();
-                using var fs = new FileStream(partial, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16);
-                var (written, failed) = WritePass(fs, kept, o, hooks, unreadable, progress, ct);
+                // A new name for every pass; only a file this run created is ever deleted.
+                string name = Container.Extractor.PartName(output, PartMarker, PartRandomBytes);
+                using var fs = new FileStream(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16);
+                partial = name;
+                if (new FileInfo(partial).LinkTarget is not null) throw new IOException($"'{partial}' is a link; nothing is written through it.");
+                var (written, failed) = WritePass(fs, kept, o, hooks, unreadable, self, outputId, progress, ct);
                 foreach (var (path, _) in unreadable) leftOut.Add(path);
+                foreach (var path in self) leftOut.Add(path);
                 if (failed.Count > 0)
                 {
                     // An entry cannot be taken out of a ZIP being written: start again without these files.
                     fs.Dispose();
                     File.Delete(partial);
+                    partial = null;
                     foreach (var f in failed)
                     {
                         leftOut.Add(f.Path);
@@ -98,15 +117,26 @@ internal static class ZipWriter
                     if (pass == MaxRestarts) throw Changed(failed);
                     continue;
                 }
+                var final = kept.Where(i => i.File is null || !leftOut.Contains(i.File.FullPath)).ToList();
+                if (final.Count == 0 && self.Count > 0) throw OnlyItself(output);
                 fs.Flush(flushToDisk: true);
                 hooks?.BeforeVerify?.Invoke(fs);
-                if (o.Verify) Verify(fs, [.. kept.Where(i => i.File is null || !leftOut.Contains(i.File.FullPath))], written, o, hooks, progress, ct);
+                if (o.Verify) Verify(fs, final, written, o, hooks, progress, ct);
                 long length = fs.Length;
                 fs.Dispose();
+                var warnings = new List<string>([.. scan.Skipped, .. self.Select(p => $"{p}: it is the ZIP file being written, so it was left out"),
+                    .. nameWarnings, .. unreadable.Select(u => $"{u.Path}: {u.Reason.TrimEnd('.')}"),
+                    .. changed.Select(c => $"{c}: it changed while it was being read, so it was left out")]);
+                // An existing file is never replaced by a ZIP that lacks some of what was asked for, or that holds no
+                // file (the output itself among the inputs is not missing: it is the file being replaced).
+                int missing = scan.Skipped.Count + unreadable.Count + namesLeftOut + changed.Count;
+                if (o.Overwrite && !o.AllowPartial && (missing > 0 || written.Count == 0) && File.Exists(output))
+                    throw KeptExisting(output, missing, warnings);
+                if (new FileInfo(partial).LinkTarget is not null) throw new IOException($"'{partial}' was replaced by a link while it was written.");
                 FileRetry.Move(partial, output, overwrite: o.Overwrite);
                 committed = true;
                 long bytes = written.Sum(w => w.Length);
-                progress.Report(bytes, bytes, written.Count, written.Count, null, force: true);
+                progress.Report(bytes, bytes, written.Count, written.Count, null, force: true, o.Verify ? ZipPhase.Verifying : ZipPhase.Writing);
                 return new ZipResult
                 {
                     OutputPath = output,
@@ -115,10 +145,10 @@ internal static class ZipWriter
                     FilesDeflated = written.Count(w => !w.Stored),
                     LeftOutUnreadable = unreadable.Count + namesLeftOut,
                     LeftOutChanged = changed.Count,
+                    LeftOutSkipped = scan.Skipped.Count + self.Count,
                     BytesIn = bytes,
                     BytesOut = length,
-                    Warnings = [.. nameWarnings, .. unreadable.Select(u => $"{u.Path}: {u.Reason.TrimEnd('.')}"),
-                        .. changed.Select(c => $"{c}: it changed while it was being read, so it was left out")],
+                    Warnings = warnings,
                 };
             }
         }
@@ -126,18 +156,32 @@ internal static class ZipWriter
         {
             if (!committed)
             {
-                TryDelete(partial);
+                if (partial is not null) TryDelete(partial);
                 for (int i = createdFolders.Count - 1; i >= 0; i--) TryDeleteEmptyFolder(createdFolders[i]);
             }
         }
     }
 
+    private static IOException OnlyItself(string output) =>
+        new($"Nothing is left to put in '{output}': the only input is that ZIP file itself.");
+
+    /// <summary>The existing output was kept because the new ZIP lacks files (or holds none).</summary>
+    private static IOException KeptExisting(string output, int missing, List<string> warnings)
+    {
+        string why = missing == 0 ? "the new ZIP file would hold no file"
+            : missing == 1 ? "1 file would be left out of the new ZIP file" : $"{missing:N0} files would be left out of the new ZIP file";
+        string list = string.Concat(warnings.Take(20).Select(w => Environment.NewLine + "  " + w))
+            + (warnings.Count > 20 ? $"{Environment.NewLine}  and {warnings.Count - 20:N0} more" : "");
+        return new IOException($"'{output}' was kept: {why}.{list}");
+    }
+
     /// <summary>
-    /// Folders and files in name order ("dir/" before what it holds), without the output and partial files, and
-    /// without those whose name a ZIP file cannot hold safely (<see cref="ZipSources.CheckName"/>): one warning for
-    /// each such name, which covers everything in a folder left out; <paramref name="filesLeftOut"/> counts the files.
+    /// Folders and files in name order ("dir/" before what it holds), without the output (added to
+    /// <paramref name="self"/>) and partial files, and without those whose name a ZIP file cannot hold safely
+    /// (<see cref="ZipSources.CheckName"/>): one warning for each such name, which covers everything in a folder left
+    /// out; <paramref name="filesLeftOut"/> counts the files. Names that differ only in case get a warning.
     /// </summary>
-    private static List<Item> Items(ScanResult scan, string output, string partialPrefix, List<string> warnings, out int filesLeftOut)
+    private static List<Item> Items(ScanResult scan, string output, string partialPrefix, List<string> warnings, List<string> self, out int filesLeftOut)
     {
         var items = new List<Item>(scan.Files.Count + scan.Dirs.Count);
         var refused = new HashSet<string>(StringComparer.Ordinal);
@@ -150,12 +194,16 @@ internal static class ZipWriter
         foreach (var f in scan.Files)
         {
             string full = Path.GetFullPath(f.FullPath);
-            if (string.Equals(full, output, PathComparison) || full.StartsWith(partialPrefix, PathComparison)) continue;
+            if (string.Equals(full, output, PathComparison)) { self.Add(f.FullPath); continue; }
+            if (full.StartsWith(partialPrefix, PathComparison)) continue;
             if (Refused(f.RelPath, f.FullPath, folder: false)) left++;
             else items.Add(new Item(f.RelPath, f, null));
         }
         items.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
         filesLeftOut = left;
+        // Kept, as they are distinct here; on Windows and macOS they extract to one file, or one folder.
+        foreach (var same in items.GroupBy(i => i.Name, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            warnings.Add($"{string.Join(", ", same.Select(i => $"'{i.Name}'"))}: these names differ only in case, so on Windows and macOS they extract to the same {(same.Key.EndsWith('/') ? "folder" : "file")}");
         return items;
 
         bool Refused(string name, string fullPath, bool folder)
@@ -174,23 +222,27 @@ internal static class ZipWriter
     }
 
     /// <summary>
-    /// Writes every item. Returns the file entries written and the files whose entry was started but that changed or
-    /// failed while they were read; files that cannot be opened at all are left out and added to
-    /// <paramref name="unreadable"/>.
+    /// Writes the items until one fails. Returns the file entries written and the file whose entry was started but
+    /// that changed or failed while it was read (the pass stops there: the ZIP is written again without it); files
+    /// that cannot be opened at all, or that are no longer the scanned file, are left out and added to
+    /// <paramref name="unreadable"/>, and the output itself, reached by another path, to <paramref name="self"/>.
     /// </summary>
     private static (List<WrittenFile> Written, List<Failure> Failed) WritePass(FileStream fs, List<Item> items, ZipOptions o,
-        ZipTestHooks? hooks, List<(string Path, string Reason)> unreadable, Reporter progress, CancellationToken ct)
+        ZipTestHooks? hooks, List<(string Path, string Reason)> unreadable, List<string> self, string? outputId, Reporter progress,
+        CancellationToken ct)
     {
         var written = new List<WrittenFile>();
         var failed = new List<Failure>();
         int filesTotal = items.Count(i => i.File is not null);
         long bytesTotal = items.Sum(i => i.File?.Size ?? 0), bytesDone = 0;
+        SourceFile? current = null;
         var buffer = ArrayPool<byte>.Shared.Rent(ChunkSize);
         try
         {
             using var zip = new ZipArchive(fs, ZipArchiveMode.Create, leaveOpen: true);
             foreach (var item in items)
             {
+                if (failed.Count > 0) break;
                 o.Gate?.WaitIfPaused(ct);
                 ct.ThrowIfCancellationRequested();
                 if (item.Dir is { } dir)
@@ -198,7 +250,7 @@ internal static class ZipWriter
                     zip.CreateEntry(item.Name, CompressionLevel.NoCompression).LastWriteTime = ZipTime(dir.ModifiedUtc);
                     continue;
                 }
-                var src = item.File!;
+                var src = current = item.File!;
                 progress.Report(bytesDone, bytesTotal, written.Count, filesTotal, item.Name, force: false);
                 FileStream? input;
                 long lengthBefore;
@@ -209,33 +261,49 @@ internal static class ZipWriter
                     input = ZipSources.Open(src.FullPath, item.Name, out string? refusal);
                     if (input is null)
                     {
-                        unreadable.Add((src.FullPath, refusal!));
+                        Unreadable(refusal!);
                         continue;
                     }
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    unreadable.Add((src.FullPath, e.Message));
+                    Unreadable(e.Message);
                     continue;
                 }
                 using (input)
                 {
                     try
                     {
+                        // What was opened, by its handle: the output itself under another path, or another file than
+                        // the scan saw (a folder on the way swapped for a link and back) is not read.
+                        string? id = outputId is null ? null : Container.TargetNames.FileIdentity(input.SafeFileHandle);
+                        if (id is not null && id == outputId)
+                        {
+                            self.Add(src.FullPath);
+                            TakeOff();
+                            continue;
+                        }
+                        if (NotTheScannedFile(input, src) is { } why) { Unreadable(why); continue; }
                         lengthBefore = RandomAccess.GetLength(input.SafeFileHandle);
                         timeBefore = File.GetLastWriteTimeUtc(input.SafeFileHandle);
                     }
                     catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                     {
-                        unreadable.Add((src.FullPath, e.Message));
+                        Unreadable(e.Message);
+                        continue;
+                    }
+                    if (lengthBefore == SentinelLength)
+                    {
+                        Unreadable("it is exactly 4,294,967,295 bytes long, a size this ZIP writer cannot record correctly; use an .osa archive for it");
                         continue;
                     }
                     // A file of 4 GiB or more is never stored: its size cannot go in its local header ahead of the data
                     // here, and a stored entry ended only by a data descriptor cannot be read from the start of the ZIP.
                     bool huge = lengthBefore > uint.MaxValue;
-                    bool stored = !huge && o.StoreCompressedTypes && StoredExtensions.Contains(Path.GetExtension(src.RelPath).TrimStart('.').ToLowerInvariant());
-                    var level = stored ? CompressionLevel.NoCompression
+                    bool byType = !huge && o.StoreCompressedTypes && StoredExtensions.Contains(Path.GetExtension(src.RelPath).TrimStart('.').ToLowerInvariant());
+                    var level = byType ? CompressionLevel.NoCompression
                         : huge && o.Level == CompressionLevel.NoCompression ? CompressionLevel.Fastest : o.Level;
+                    bool stored = level == CompressionLevel.NoCompression;
                     var entry = zip.CreateEntry(item.Name, level);
                     entry.LastWriteTime = ZipTime(timeBefore);
                     var crc = new Crc32();
@@ -282,6 +350,28 @@ internal static class ZipWriter
             ArrayPool<byte>.Shared.Return(buffer);
         }
         return (written, failed);
+
+        // A file that is not read at all is taken off the totals, so that the pass still ends at 100 %.
+        void TakeOff()
+        {
+            filesTotal--;
+            bytesTotal -= current!.Size;
+        }
+
+        void Unreadable(string why)
+        {
+            unreadable.Add((current!.FullPath, why));
+            TakeOff();
+        }
+    }
+
+    /// <summary>Why the open <paramref name="input"/> is not the file the scan saw at its path, or null: another file
+    /// id, where the scan recorded one (Linux).</summary>
+    private static string? NotTheScannedFile(FileStream input, SourceFile src)
+    {
+        if (src.FileId is { } id && FileStat.TryStat(input.SafeFileHandle, out var st) && st.Id != id)
+            return "it was replaced by another file after it was scanned, so it was left out";
+        return null;
     }
 
     /// <summary>Reads the ZIP back: the same entries in the same order, and every file's content with the CRC-32 and
@@ -323,7 +413,7 @@ internal static class ZipWriter
                         done += n;
                         o.Gate?.WaitIfPaused(ct);
                         ct.ThrowIfCancellationRequested();
-                        progress.Report(done, total, written.Count, written.Count, null, force: false);
+                        progress.Report(done, total, written.Count, written.Count, null, force: false, ZipPhase.Verifying);
                     }
                 }
                 if (length != w.Length || crc.GetCurrentHashAsUInt32() != w.Crc) throw NotVerified(current);
@@ -367,18 +457,18 @@ internal static class ZipWriter
     }
 
     /// <summary>Calls the progress callback at most every 100 ms, and whenever forced.</summary>
-    private sealed class Reporter(Action<ZipProgress>? callback)
+    private sealed class Reporter(Action<ZipProgress>? callback, bool everyStep)
     {
         private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(100);
         private long _last = long.MinValue;
 
-        public void Report(long done, long total, int files, int filesTotal, string? current, bool force)
+        public void Report(long done, long total, int files, int filesTotal, string? current, bool force, ZipPhase phase = ZipPhase.Writing)
         {
             if (callback is null) return;
             long now = Stopwatch.GetTimestamp();
-            if (!force && _last != long.MinValue && Stopwatch.GetElapsedTime(_last, now) < Interval) return;
+            if (!force && !everyStep && _last != long.MinValue && Stopwatch.GetElapsedTime(_last, now) < Interval) return;
             _last = now;
-            callback(new ZipProgress(done, total, files, filesTotal, current));
+            callback(new ZipProgress(done, total, files, filesTotal, current, phase));
         }
     }
 

@@ -174,7 +174,7 @@ internal static partial class Cli
         return "refused";
     }
 
-    private static readonly HashSet<string> ZipOptions = new(["exclude", "no-verify", "overwrite", "quiet", "q"], StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> ZipOptions = new(["exclude", "force", "no-verify", "overwrite", "quiet", "q"], StringComparer.OrdinalIgnoreCase);
 
     private static async Task<int> CompressZip(Args a, string output, CancellationToken ct)
     {
@@ -196,8 +196,9 @@ internal static partial class Cli
         {
             OutputPath = output,
             Overwrite = a.Has("overwrite"),
+            AllowPartial = a.Has("force"),
             Verify = !a.Has("no-verify"),
-            Progress = p => progress.Update($"Writing {Fmt.Pct(p.BytesDone, p.BytesTotal)}  [{p.FilesDone}/{p.FilesTotal}] {(p.Current is { } c ? Esc(c) : "")}"),
+            Progress = p => progress.Update($"{(p.Phase == ZipPhase.Verifying ? "Verifying" : "Writing")} {Fmt.Pct(p.BytesDone, p.BytesTotal)}  [{p.FilesDone}/{p.FilesTotal}] {(p.Current is { } c ? Esc(c) : "")}"),
         }, ct);
         progress.Done();
         PrintWarnings(result.Warnings);
@@ -208,7 +209,7 @@ internal static partial class Cli
         }
         if (result.LeftOut > 0)
         {
-            Console.Error.WriteLine($"{result.LeftOut} file(s) were left out of the ZIP file: {result.LeftOutUnreadable} could not be read, {result.LeftOutChanged} changed while they were read.");
+            Console.Error.WriteLine($"{result.LeftOut} item(s) were left out of the ZIP file: {result.LeftOutUnreadable} could not be read, {result.LeftOutChanged} changed while they were read, {result.LeftOutSkipped} skipped; the warnings above say why.");
             return 2;
         }
         return 0;

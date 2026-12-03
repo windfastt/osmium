@@ -31,10 +31,17 @@ public static class PathSafety
             if (part.Length == 0) return "empty path component";
             if (part is "." or "..") return "relative component '" + part + "'";
             if (part.EndsWith('.') || part.EndsWith(' ')) return "component ends with dot or space";
-            string stem = part.Contains('.') ? part[..part.IndexOf('.')] : part;
-            if (Reserved.Contains(stem.TrimEnd(' '))) return "reserved device name '" + stem + "'";
+            if (IsDeviceName(part)) return "reserved device name '" + (part.Contains('.') ? part[..part.IndexOf('.')] : part) + "'";
         }
         return null;
+    }
+
+    /// <summary>Whether Windows takes the name <paramref name="part"/> for a device ("CON", "nul.txt", "COM1 .c").</summary>
+    internal static bool IsDeviceName(ReadOnlySpan<char> part)
+    {
+        int dot = part.IndexOf('.');
+        var stem = (dot < 0 ? part : part[..dot]).TrimEnd(' ');
+        return Reserved.GetAlternateLookup<ReadOnlySpan<char>>().Contains(stem);
     }
 
     /// <summary>Resolves an archive path under <paramref name="root"/>, guaranteeing containment.</summary>
@@ -584,8 +591,27 @@ public static class Extractor
         }
     }
 
-    internal static string PartName(string target) =>
-        target + ".osmium-part-" + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(3)).ToLowerInvariant();
+    /// <summary>The longest file name the file systems take (UTF-16 units).</summary>
+    internal const int MaxNameLength = 255;
+
+    /// <summary>
+    /// The temporary name a file is written under next to <paramref name="target"/>: its name, <paramref name="marker"/>
+    /// and <paramref name="randomBytes"/> random bytes in hex. The name is cut short (whole characters) where the whole
+    /// would pass 255 characters, so that a file whose own name has 237 to 255 characters, which is legal, still gets one.
+    /// </summary>
+    internal static string PartName(string target, string marker = ".osmium-part-", int randomBytes = 3) =>
+        PartPrefix(target, marker, randomBytes * 2)
+        + Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(randomBytes)).ToLowerInvariant();
+
+    /// <summary>What every <see cref="PartName"/> of <paramref name="target"/> with this marker and
+    /// <paramref name="hexDigits"/> random digits starts with.</summary>
+    internal static string PartPrefix(string target, string marker, int hexDigits)
+    {
+        string file = Path.GetFileName(target);
+        int keep = Math.Clamp(MaxNameLength - marker.Length - hexDigits, 1, file.Length);
+        if (keep < file.Length && keep > 1 && char.IsHighSurrogate(file[keep - 1])) keep--; // never half a character
+        return target[..(target.Length - file.Length + keep)] + marker;
+    }
 
 
     /// <summary>Mark-of-the-Web: files extracted from a downloaded archive inherit its zone (Windows only).</summary>
