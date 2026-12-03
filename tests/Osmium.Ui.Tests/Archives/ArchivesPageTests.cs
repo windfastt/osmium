@@ -89,9 +89,14 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
 
     private static List<string> Names(ArchivesPage p) => p.FileList.Rows.Cast<ArchiveRow>().Select(r => r.Name).ToList();
 
+    /// <summary>The page and its dialogs are strict: any layout finding fails.</summary>
     private void Audit(Visual root, string what)
     {
-        foreach (var problem in LayoutAudit.Run(root)) output.WriteLine($"layout note ({what}): {problem}");
+        // The kit's scroll bar arrows overflow their 8-DIP track by design of its template (a kit finding, reported).
+        var findings = LayoutAudit.Run(root).Where(f => !f.Contains("ScrollBar#PART_VerticalScrollBar", StringComparison.Ordinal)
+            && !f.Contains("ScrollBar#PART_HorizontalScrollBar", StringComparison.Ordinal)).ToList();
+        foreach (var problem in findings) output.WriteLine($"layout ({what}): {problem}");
+        Assert.True(findings.Count == 0, $"{what}: " + string.Join(Environment.NewLine, findings));
     }
 
     private static int RealizedRows(ArchivesPage p) => p.FileList.GetVisualDescendants().OfType<ListBoxItem>().Count();
@@ -140,9 +145,10 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
             string spec = p.Header.Spec!.ToUpperInvariant();
             Assert.StartsWith("ARCHIVE · .OSA · 11 FILES · ", spec);
             Assert.Contains(" → ", spec);
-            Assert.Equal("11", p.FilesTile.Value);
-            Assert.Equal("in 7 folders", p.FilesTile.Caption);
-            Assert.EndsWith("% of the original", p.ArchiveTile.Caption);
+            Assert.Matches(@"^11 files in 7 folders · 7\.\d KB → 1\.\d KB \(\d+ %\)$", p.SummaryCounts.Text);
+            Assert.Equal("Balanced (ppmd)", p.SummaryMethod.Text);
+            Assert.Null(p.Header.Lede);
+            Assert.True(p.SummaryBar.IsVisible);
             Assert.Equal("nested.osa", p.ArchiveName.Text);
 
             var docs = p.Shown!.Tree.Find("docs")!;
@@ -267,6 +273,151 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
         w.Close();
     });
 
+    // ------------------------------------------------------------------ the browser is the page
+
+    [Fact]
+    public Task TheBrowserShowsAtLeastTenRowsAndNothingIsClipped() => Headless.Run(async () =>
+    {
+        string path = Path.Combine(fx.Root, "flat.osa");
+        if (!File.Exists(path)) ArchiveSamples.Flat(path);
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            var (p, w) = Page(theme);
+            await Settle(p.OpenArchiveAsync(path));
+            p.EnterFolder(p.Shown!.Tree.Find("all")!);
+            Pump();
+            var rows = p.FileList.GetVisualDescendants().OfType<ListBoxItem>()
+                .Where(i => i.IsEffectivelyVisible && i.TranslatePoint(new Point(0, 0), p.FileList.Inner) is { } at
+                    && at.Y >= -0.5 && at.Y + i.Bounds.Height <= p.FileList.Inner.Bounds.Height + 0.5).ToList();
+            output.WriteLine($"{Render.Suffix(w)}: {rows.Count} whole rows, browser card {p.Browser.Bounds.Height:0} DIPs high");
+            Assert.True(rows.Count >= 10, $"only {rows.Count} rows show");
+            // The tree's first row lies inside the card, below its top edge.
+            var first = p.FolderTree.GetVisualDescendants().OfType<ListBoxItem>().First();
+            double top = first.TranslatePoint(new Point(0, 0), p.Browser)!.Value.Y;
+            Assert.True(top >= 15.5, $"the tree's first row starts at {top:0.#} in the card");
+            Audit(w, "flat folder");
+            p.CloseArchive();
+            w.Close();
+        }
+    });
+
+    [Fact]
+    public Task TheNarrowWindowCollapsesTheTree() => Headless.Run(async () =>
+    {
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            var (p, w) = Page(theme, width: 900, height: 600);
+            await Settle(p.OpenArchiveAsync(fx.Nested));
+            p.EnterFolder(p.Shown!.Tree.Find("docs/img")!);
+            Pump();
+            Assert.False(p.FolderTree.IsVisible);
+            Assert.True(p.FoldersToggle.IsVisible);
+            Assert.DoesNotContain(p.FileList.Columns, c => c.Header == "Method");
+            Audit(w, "narrow");
+            Render.Shoot(w, "page-archives-narrow");
+            p.FoldersToggle.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Pump();
+            Assert.True(p.FolderTree.IsVisible);
+            p.CloseArchive();
+            w.Close();
+        }
+    });
+
+    [Fact]
+    public Task AnEncryptedArchiveBeforeItsPasswordIsChecked() => Headless.Run(async () =>
+    {
+        string archive = Path.Combine(fx.Root, "secret.osa");
+        if (!File.Exists(archive))
+        {
+            string src = Path.Combine(fx.Root, "secret-src");
+            Directory.CreateDirectory(src);
+            File.WriteAllText(Path.Combine(src, "secret.txt"), "the secret");
+            await Task.Run(async () =>
+            {
+                var scan = Scanner.Scan([Path.Combine(src, "secret.txt")], null, Ct);
+                var plan = await new Planner(new PlanOptions { Profile = Profile.ByName("store"), MemoryBudget = 1L << 30, Threads = 2 }).BuildAsync(scan, Ct);
+                await ArchiveBuilder.BuildAsync(plan, new BuildOptions
+                {
+                    OutputPath = archive, Password = "pw", Kdf = Osmium.Core.Crypto.KdfPresets.Floor, MemoryBudget = 1L << 30, Threads = 2,
+                }, Ct);
+            });
+        }
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            using var asked = new ManualResetEventSlim();
+            using var answer = new ManualResetEventSlim();
+            ArchivesPage.PasswordOverride = _ => { asked.Set(); answer.Wait(TimeSpan.FromSeconds(30)); return "pw"; };
+            try
+            {
+                var (p, w) = Page(theme);
+                var open = p.OpenArchiveAsync(archive);
+                var until = DateTime.UtcNow.AddSeconds(30);
+                while (!asked.IsSet && DateTime.UtcNow < until) { Dispatcher.UIThread.RunJobs(); await Task.Delay(5); }
+                Pump();
+                Assert.Equal("Encrypted: password not yet checked · Checking the password…", p.ProgressText.Text);
+                Assert.Equal("Opening the archive", p.Empty.Title);
+                Assert.DoesNotContain(p.Tags.Children.OfType<Tag>(), t => t.Text == "Encrypted");
+                Audit(w, "encrypted, unchecked");
+                Render.Shoot(w, "page-archives-encrypted-unchecked");
+                answer.Set();
+                await Settle(open);
+                Assert.Contains(p.Tags.Children.OfType<Tag>(), t => t.Text == "Encrypted");
+                p.CloseArchive();
+                w.Close();
+            }
+            finally { ArchivesPage.PasswordOverride = null; }
+        }
+    });
+
+    [Fact]
+    public Task DetailsShowTheTilesAndProperties() => Headless.Run(async () =>
+    {
+        var (p, w) = Page();
+        await Settle(p.OpenArchiveAsync(fx.Nested));
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark, Tokens.HighContrast })
+        {
+            var d = new ArchiveDetailsDialog(p.Shown!) { RequestedThemeVariant = theme };
+            Render.Show(d);
+            var tiles = d.GetVisualDescendants().OfType<StatTile>().ToList();
+            Assert.Equal(["Files", "Original size", "Archive size", "Method"], tiles.Select(t => t.Label));
+            Assert.Equal("11", tiles[0].Value);
+            Assert.Equal("Balanced", tiles[3].Value);
+            Audit(d, "details dialog");
+            Render.Shoot(d, "dialog-archive-details");
+            d.Close();
+        }
+        p.CloseArchive();
+        w.Close();
+    });
+
+    [Fact]
+    public void ThePageAndItsDialogsAreStrict()
+    {
+        foreach (var t in new[] { typeof(ArchivesPage), typeof(ExtractDialog), typeof(OperationDialog), typeof(RecoverDialog), typeof(ArchiveDetailsDialog), typeof(ChangedCopiesDialog) })
+            Assert.True(LayoutAudit.IsStrict(t), t.Name);
+    }
+
+    [Fact]
+    public Task TheAutomationTreeNamesEveryPartOfTheBrowser() => Headless.Run(async () =>
+    {
+        var (p, w) = Page();
+        await Settle(p.OpenArchiveAsync(fx.Nested));
+        p.EnterFolder(p.Shown!.Tree.Find("docs")!);
+        Pump();
+        var tree = Render.Automation(p);
+        Assert.Contains(tree, a => a.Role == AutomationControlType.List && a.Name == "Folders in the archive");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.TreeItem && a.Name == "docs");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.List && a.Name == "Files in docs");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.ListItem && a.Name.StartsWith("readme.txt, 15 bytes", StringComparison.Ordinal));
+        Assert.Contains(tree, a => a.Name == "Path in the archive");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.Button && a.Name == "Go to nested.osa");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.Edit && a.Name == "Search the archive");
+        Assert.Contains(tree, a => a.Name == "2 items in this folder");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.Button && a.Name == "More actions");
+        p.CloseArchive();
+        w.Close();
+    });
+
     // ------------------------------------------------------------------ jobs
 
     [Fact]
@@ -381,7 +532,14 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
             File.AppendAllText(path, "edited");
             File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(2));
             p.CheckChangedCopies();
-            Assert.Contains(p.BannerList, b => b.Text!.StartsWith("'report.txt' was changed after you opened it from nested.osa.", StringComparison.Ordinal));
+            // Copies changed in other tests of this process may be counted too.
+            Assert.Contains(p.BannerList, b => System.Text.RegularExpressions.Regex.IsMatch(b.Text!, @"^\d+ files? you opened (was|were) changed\. Archives are read-only here\.") && b.ActionText == "Show…");
+            Assert.Contains(p.ChangedShown, c => c.Name == "report.txt");
+            // Saved copies need no banner until they change again.
+            string saved = Path.Combine(fx.Root, "saved-" + Guid.NewGuid().ToString("N")[..6]);
+            await Settle(p.SaveCopiesAsync(p.ChangedShown, saved));
+            Assert.Contains("report.txt", Directory.GetFiles(saved).Select(Path.GetFileName));
+            Assert.DoesNotContain(p.ChangedShown, c => c.Name == "report.txt");
         }
         finally
         {
@@ -432,7 +590,15 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
                     File.AppendAllText(path, " edited");
                     File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMinutes(3));
                     p.CheckChangedCopies();
-                    Assert.Contains(p.BannerList, b => b.Text!.Contains("'secret.txt' was changed", StringComparison.Ordinal) && b.Text.EndsWith("This copy is not encrypted.", StringComparison.Ordinal));
+                    Assert.Contains(p.ChangedShown, c => c.Name == "secret.txt" && c.Encrypted);
+                    Assert.Contains(p.BannerList, b => b.Text!.EndsWith("came from encrypted archives and is not encrypted.", StringComparison.Ordinal)
+                        || b.Text.EndsWith("This copy came from an encrypted archive and is not encrypted.", StringComparison.Ordinal)
+                        || b.Text.EndsWith("These copies came from encrypted archives and are not encrypted.", StringComparison.Ordinal));
+                    var dialog = new ChangedCopiesDialog(p.ChangedShown, () => Task.CompletedTask);
+                    Render.Show(dialog);
+                    Audit(dialog, "changed copies dialog");
+                    Render.Shoot(dialog, "dialog-changed-copies");
+                    dialog.Close();
                 }
                 Render.Shoot(w, "page-archives-encrypted");
                 p.CloseArchive();

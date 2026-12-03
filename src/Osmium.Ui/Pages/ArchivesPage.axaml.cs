@@ -29,6 +29,7 @@ namespace Osmium.Ui.Pages;
 /// .osa. Every member here is part of what the shell, the host and the self-test call; each completes once the page
 /// shows the result. Rules and limits live in Osmium.Desktop.Archives; this file composes the kit and wires them.
 /// </summary>
+[LayoutStrict]
 public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
 {
     /// <summary>The page's lede, nothing open or not.</summary>
@@ -41,7 +42,6 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private readonly Dictionary<ArchiveFolder, OsmiumTreeNode> _nodes = new(ReferenceEqualityComparer.Instance);
     private readonly Stack<ArchiveFolder> _back = new(), _forward = new();
     private readonly DispatcherTimer _searchTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
-    private readonly Dictionary<string, Banner> _changedBanners = new(StringComparer.OrdinalIgnoreCase);
     private ShownArchive? _shown;
     private ArchiveFolder? _current;
     private FilterResult? _results;
@@ -175,8 +175,17 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         ClearSearch();
         long length = 0;
         try { length = new FileInfo(full).Length; } catch (IOException) { } catch (UnauthorizedAccessException) { }
-        bool claimsEncryption = PeekEncrypted(full);
-        ShowProgress(claimsEncryption ? "Checking the password…" : "Reading the file list", null);
+        bool encrypted = PeekProtection(full) is not null;
+        ShowProgress(encrypted ? "Encrypted: password not yet checked · Checking the password…" : "Reading the file list", null);
+        if (_shown is null)
+        {
+            ArchiveName.Text = DisplayText.Escape(System.IO.Path.GetFileName(full));
+            ArchiveFolder.FullText = DisplayText.Escape(System.IO.Path.GetDirectoryName(full) ?? "");
+            _empty.Glyph = "Archive";
+            _empty.Title = "Opening the archive"; // the name is in the summary, in UserText
+            _empty.Hint = null;
+            _empty.ActionText = null;
+        }
         var listing = new Progress<long>(read =>
         {
             if (!ReferenceEquals(cts, _openCts)) return;
@@ -201,6 +210,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         if (outcome.Cancelled)
         {
             HideProgress();
+            if (_shown is null) ShowNothingOpen();
             return;
         }
         if (outcome.Source is not { } source)
@@ -245,11 +255,13 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         return mib > 0 ? (long)mib << 20 : ImportLimits.Default.MemoryBudgetBytes;
     }
 
-    private static bool PeekEncrypted(string path)
+    /// <summary>For an .osa that says it is encrypted, the Details line before the password is checked
+    /// ("Encrypted: password not yet checked (…)"); null otherwise.</summary>
+    private static string? PeekProtection(string path)
     {
-        if (!path.EndsWith(".osa", StringComparison.OrdinalIgnoreCase)) return false;
-        try { return OsaReader.Peek(path).ClaimsEncryption; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { return false; }
+        if (!path.EndsWith(".osa", StringComparison.OrdinalIgnoreCase)) return null;
+        try { return OsaReader.Peek(path) is { ClaimsEncryption: true } peek ? peek.ProtectionText : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException) { return null; }
     }
 
     /// <summary>Asks a question from the worker on the UI thread and waits for the answer (No by default).</summary>
@@ -270,6 +282,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private void ShowNothingOpen()
     {
         Header.Spec = "ARCHIVES · " + string.Join(" · ", SpecFormats());
+        Header.Lede = LedeText;
         Summary.IsVisible = false;
         BlocksCard.IsVisible = false;
         _tree.Roots = [];
@@ -329,12 +342,13 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         spec.Add(shown.TotalSize is { } total ? $"{Amounts.Size(total)} → {Amounts.Size(shown.FileLength)}" : Amounts.Size(shown.FileLength));
         if (shown.Profile is { Length: > 0 } profile) spec.Add(profile);
         Header.Spec = string.Join(" · ", spec);
+        Header.Lede = null; // the browser is the page while an archive is open
         Summary.IsVisible = true;
         ArchiveName.Text = DisplayText.Escape(shown.Name);
         AutomationProperties.SetName(ArchiveName, shown.Name);
         ArchiveFolder.FullText = DisplayText.Escape(System.IO.Path.GetDirectoryName(shown.Path) ?? "");
         FillTags(shown);
-        FillTiles(shown);
+        FillSummary(shown);
         foreach (var w in shown.Warnings.Distinct())
             AddBanner(BannerKind.Warning, DisplayText.Escape(w), "Test", () => _ = TestAsync());
         FillBlocks(shown);
@@ -373,39 +387,18 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     /// <summary>TAR stores no checksums of file contents; the single-file formats store one for the whole stream.</summary>
     private static bool StoresChecksums(ShownArchive s) => s.Kind is not ArchiveKind.Tar;
 
-    private void FillTiles(ShownArchive s)
+    /// <summary>One line under the name: "11 files in 7 folders · 7.2 KB → 1.2 KB (17 %)", the ratio bar, "Balanced (ppmd)".
+    /// The tiles of these facts are in Details… (More).</summary>
+    private void FillSummary(ShownArchive s)
     {
-        var t = s.Tree;
-        FilesTile.Value = t.FileTotal.ToString("N0", CultureInfo.InvariantCulture);
-        FilesTile.Caption = t.FolderTotal == 0 ? "no folders" : "in " + Amounts.Folders(t.FolderTotal);
-        OriginalTile.Value = s.TotalSize is { } total ? Amounts.Size(total) : "unknown";
-        OriginalTile.Caption = s.TotalSize is null ? "this format does not say" : null;
-        ArchiveTile.Value = Amounts.Size(s.FileLength);
-        if (s.TotalSize is { } original && original > 0)
-        {
-            double ratio = (double)s.FileLength / original;
-            ArchiveTile.Caption = $"{Math.Round(ratio * 100).ToString("N0", CultureInfo.InvariantCulture)} % of the original";
-            ArchiveTile.Bar = Math.Clamp(ratio, 0, 1);
-        }
-        else
-        {
-            ArchiveTile.Caption = null;
-            ArchiveTile.Bar = null;
-        }
-        string methods = s.Methods();
-        if (s.Kind == ArchiveKind.Osa)
-        {
-            string profile = s.Profile is { Length: > 0 } p ? char.ToUpperInvariant(p[0]) + p[1..] : "";
-            MethodTile.Value = profile.Length > 0 ? profile : methods.Length > 0 ? methods : "Stored";
-            MethodTile.Caption = profile.Length > 0 && methods.Length > 0 ? methods : null;
-        }
-        else
-        {
-            MethodTile.Value = methods.Length > 0 ? methods : "unknown";
-            MethodTile.Caption = null;
-        }
-        if (s.IsEncrypted && s.Password is null && s.Kind != ArchiveKind.Osa) MethodTile.Caption = "Encrypted: password not yet checked";
-        Tiles.IsVisible = true;
+        var f = ArchiveFacts.Of(s);
+        SummaryCounts.Text = f.CountsLine;
+        SummaryBar.Value = f.Bar ?? 0;
+        SummaryBar.IsVisible = f.Bar is not null;
+        AutomationProperties.SetName(SummaryBar, f.RatioText is { } r ? "Archive size: " + r + " of the original" : "Archive size");
+        SummaryMethod.Text = f.MethodLine;
+        SummaryLine.IsVisible = true;
+        AutomationProperties.SetName(SummaryLine, f.CountsLine + " · " + f.MethodLine);
     }
 
     private void FillBlocks(ShownArchive s)
@@ -434,22 +427,17 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private void ShowProgress(string text, double? fraction)
     {
         Summary.IsVisible = true;
-        Tiles.IsVisible = false;
+        SummaryLine.IsVisible = false;
         Progress.IsVisible = true;
         ProgressText.Text = text;
         ProgressMeter.Value = fraction;
-        if (_shown is null)
-        {
-            ArchiveName.Text = "";
-            ArchiveFolder.FullText = "";
-            Tags.Children.Clear();
-        }
+        if (_shown is null) Tags.Children.Clear();
     }
 
     private void HideProgress()
     {
         Progress.IsVisible = false;
-        Tiles.IsVisible = true;
+        SummaryLine.IsVisible = _shown is not null;
         Summary.IsVisible = _shown is not null;
     }
 
@@ -478,7 +466,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private void RemoveBanners(bool keepChanged)
     {
         foreach (var b in Banners.Children.OfType<Banner>().ToList())
-            if (!keepChanged || !_changedBanners.ContainsValue(b)) Banners.Children.Remove(b);
+            if (!keepChanged || !ReferenceEquals(b, _changedBanner)) Banners.Children.Remove(b);
         _info = null;
     }
 
@@ -689,6 +677,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
             menu.Items.Add(i);
             return i;
         }
+        Item("Details…", "open", () => { if (_shown is { } s) _ = ShowDetailsAsync(s); });
         Item("Recover files…", "osa", () => { if (_shown is { } s) _ = RecoverAsync(s.Path); });
         Item("Show blocks and pipelines", "osa", () => { ShowBlocks(true); BlocksCard.BringIntoView(); });
         Item("Planner log", "plan", () => { ShowBlocks(true); BlocksCard.BringIntoView(); });
@@ -696,6 +685,8 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         Item("Close archive", "open", CloseArchive);
         return menu;
     }
+
+    private static Task ShowDetailsAsync(ShownArchive s) => Ui.Unattended is null ? new ArchiveDetailsDialog(s).ShowModalAsync() : Task.CompletedTask;
 
     private async Task CopyListAsync()
     {
@@ -964,37 +955,68 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private void ArchiveChanged() =>
         ShowInfo(RetryOutcome<int>.ArchiveChangedText + ". Reload it to see it as it is now.", "Reload", () => { if (_shown is { } s) _ = OpenArchiveAsync(s.Path); });
 
-    /// <summary>Changed copies (files opened from archives and changed since): one banner each, until saved or closed.</summary>
+    /// <summary>
+    /// Changed copies (files opened from archives and changed since): one banner for all of them, with "Show…" (a dialog
+    /// listing each, with Show in folder and Save copies…). A copy saved here stays quiet until it changes again.
+    /// </summary>
     internal void CheckChangedCopies()
     {
         if (!ArchiveTemp.Started) return;
         IReadOnlyList<ChangedFile> changed;
-        try { changed = ArchiveTemp.Session.Changed(); }
+        try { changed = ArchiveTemp.Session.Changed().Where(c => !_saved.Contains(Stamp(c))).ToList(); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
-        foreach (var c in changed)
+        _changed = changed;
+        if (changed.Count == 0)
         {
-            if (_changedBanners.ContainsKey(c.Path)) continue;
-            string text = $"'{DisplayText.Escape(c.Name)}' was changed after you opened it from {DisplayText.Escape(c.Archive)}. Archives are read-only here: save your copy.";
-            if (c.Encrypted) text += " This copy is not encrypted.";
-            var file = c;
-            var banner = AddBanner(BannerKind.Info, text, "Save a copy…", () => _ = SaveCopyAsync(file));
-            _changedBanners[c.Path] = banner;
+            if (_changedBanner is not null) Banners.Children.Remove(_changedBanner);
+            _changedBanner = null;
+            return;
         }
+        string text = ChangedCopies.Message(changed);
+        if (_changedBanner is null)
+        {
+            _changedBanner = AddBanner(BannerKind.Info, text, "Show…", () => _ = ShowChangedAsync());
+            Banners.Children.Remove(_changedBanner);
+            Banners.Children.Insert(0, _changedBanner);
+        }
+        else _changedBanner.Text = text;
     }
 
-    private async Task SaveCopyAsync(ChangedFile file)
+    private IReadOnlyList<ChangedFile> _changed = [];
+    private Banner? _changedBanner;
+    private readonly HashSet<string> _saved = new(StringComparer.OrdinalIgnoreCase);
+
+    private static string Stamp(ChangedFile c)
     {
-        var target = await Ui.PickSaveFileAsync("Save a copy", file.Name, []);
-        if (target is null) return;
-        try
-        {
-            File.Copy(file.Path, target, overwrite: true);
-            if (_changedBanners.Remove(file.Path, out var b)) Banners.Children.Remove(b);
-        }
+        try { var i = new FileInfo(c.Path); return c.Path + "|" + i.Length + "|" + i.LastWriteTimeUtc.Ticks; }
+        catch (IOException) { return c.Path; }
+    }
+
+    internal IReadOnlyList<ChangedFile> ChangedShown => _changed;
+
+    private async Task ShowChangedAsync()
+    {
+        var changed = _changed;
+        if (changed.Count == 0) return;
+        var dialog = new ChangedCopiesDialog(changed, () => SaveCopiesAsync(changed));
+        if (Ui.Unattended is null) await dialog.ShowModalAsync();
+    }
+
+    /// <summary>Saves every changed copy into a folder the user picks; then they need no banner until changed again.</summary>
+    internal async Task SaveCopiesAsync(IReadOnlyList<ChangedFile> changed, string? folder = null)
+    {
+        folder ??= await Ui.PickFolderAsync("Save the changed copies to");
+        if (folder is null) return;
+        IReadOnlyList<string> failed;
+        try { ChangedCopies.SaveAll(changed, folder, out failed); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            ShowError("The copy could not be saved: " + DisplayText.Escape(e.Message));
+            ShowError("The copies could not be saved: " + DisplayText.Escape(e.Message));
+            return;
         }
+        foreach (var c in changed.Where(c => !failed.Contains(c.Name))) _saved.Add(Stamp(c));
+        if (failed.Count > 0) ShowError("These copies could not be saved: " + DisplayText.Escape(string.Join(", ", failed)));
+        CheckChangedCopies();
     }
 
     /// <summary>The page is shown: changed copies may need a banner, and kept files from an earlier run are told.</summary>

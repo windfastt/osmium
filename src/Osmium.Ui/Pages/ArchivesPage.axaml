@@ -29,29 +29,28 @@
     <StackPanel x:Name="Banners" DockPanel.Dock="Top" Spacing="8" />
 
     <k:Card x:Name="Summary" DockPanel.Dock="Top" Margin="0,16,0,0" IsVisible="False">
-      <StackPanel Spacing="12">
-        <DockPanel>
-          <WrapPanel x:Name="Tags" DockPanel.Dock="Right" ItemSpacing="6" LineSpacing="6" VerticalAlignment="Center" />
-          <k:Icon x:Name="ArchiveGlyph" DockPanel.Dock="Left" Kind="Archive" Width="32" Height="32" Margin="0,0,12,0" VerticalAlignment="Center" />
-          <StackPanel VerticalAlignment="Center" Spacing="2" Margin="0,0,12,0">
-            <TextBlock x:Name="ArchiveName" Classes="user" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" />
-            <k:MiddleEllipsis x:Name="ArchiveFolder" Classes="caption" />
+      <DockPanel>
+        <WrapPanel x:Name="Tags" DockPanel.Dock="Right" ItemSpacing="6" LineSpacing="6" VerticalAlignment="Center" Margin="12,0,0,0" />
+        <k:Icon x:Name="ArchiveGlyph" DockPanel.Dock="Left" Kind="Archive" Width="32" Height="32" Margin="0,0,12,0" VerticalAlignment="Center" />
+        <StackPanel VerticalAlignment="Center" Spacing="4">
+          <DockPanel>
+            <TextBlock x:Name="ArchiveName" DockPanel.Dock="Left" Classes="user" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <k:MiddleEllipsis x:Name="ArchiveFolder" Classes="caption" Margin="10,0,0,0" VerticalAlignment="Center" />
+          </DockPanel>
+          <StackPanel x:Name="SummaryLine" Orientation="Horizontal" Spacing="8">
+            <TextBlock x:Name="SummaryCounts" Classes="caption num" VerticalAlignment="Center" />
+            <k:Meter x:Name="SummaryBar" Width="64" MinWidth="48" VerticalAlignment="Center" />
+            <TextBlock x:Name="SummaryMethod" Classes="caption" VerticalAlignment="Center" />
           </StackPanel>
-        </DockPanel>
-        <k:StatTiles x:Name="Tiles">
-          <k:StatTile x:Name="FilesTile" Label="Files" />
-          <k:StatTile x:Name="OriginalTile" Label="Original size" />
-          <k:StatTile x:Name="ArchiveTile" Label="Archive size" />
-          <k:StatTile x:Name="MethodTile" Label="Method" />
-        </k:StatTiles>
-        <DockPanel x:Name="Progress" IsVisible="False">
-          <Button x:Name="CancelOpen" DockPanel.Dock="Right" Content="Cancel" Margin="16,0,0,0" VerticalAlignment="Center" />
-          <StackPanel Spacing="8" VerticalAlignment="Center">
-            <TextBlock x:Name="ProgressText" Classes="num" />
-            <k:Meter x:Name="ProgressMeter" AutomationProperties.Name="Reading the file list" />
-          </StackPanel>
-        </DockPanel>
-      </StackPanel>
+          <DockPanel x:Name="Progress" IsVisible="False">
+            <Button x:Name="CancelOpen" DockPanel.Dock="Right" Content="Cancel" Margin="16,0,0,0" VerticalAlignment="Center" />
+            <StackPanel Spacing="6" VerticalAlignment="Center">
+              <TextBlock x:Name="ProgressText" Classes="caption num" />
+              <k:Meter x:Name="ProgressMeter" AutomationProperties.Name="Reading the file list" />
+            </StackPanel>
+          </DockPanel>
+        </StackPanel>
+      </DockPanel>
     </k:Card>
 
     <k:Card x:Name="BlocksCard" DockPanel.Dock="Bottom" Margin="0,16,0,0" IsVisible="False" Header="Blocks and pipelines">
@@ -69,7 +68,7 @@
     </k:Card>
 
     <k:Card x:Name="Browser" Margin="0,16,0,0">
-      <Grid x:Name="BrowserGrid" ColumnDefinitions="240,8,*" MinHeight="160">
+      <Grid x:Name="BrowserGrid" ColumnDefinitions="240,8,*">
         <k:OsmiumTree x:Name="Folders" Grid.Column="0" MinWidth="180" />
         <Rectangle x:Name="Divider" Grid.Column="1" Width="1" HorizontalAlignment="Center" Fill="{DynamicResource LineSoft}" />
         <GridSplitter x:Name="Splitter" Grid.Column="1" ResizeDirection="Columns" Background="Transparent"

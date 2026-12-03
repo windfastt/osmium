@@ -39,6 +39,7 @@ internal static class DialogParts
 /// whether existing files are replaced (and what happens to them), and what will be extracted. Extract is the primary
 /// button; Esc cancels.
 /// </summary>
+[LayoutStrict]
 public sealed class ExtractDialog : ThemedDialog
 {
     private readonly TextBox _destination = new() { MinWidth = 360, PlaceholderText = "Folder to extract to" };
@@ -128,6 +129,7 @@ public sealed class ExtractDialog : ThemedDialog
 /// A page operation's progress (opening a file, recovering files): a spec line, a meter (indeterminate while the total
 /// is unknown), one line of text and Cancel. Closing it by Esc or Cancel cancels the operation.
 /// </summary>
+[LayoutStrict]
 public sealed class OperationDialog : ThemedDialog
 {
     private readonly Meter _meter = new() { Width = 420 };
@@ -175,6 +177,7 @@ public sealed class OperationDialog : ThemedDialog
 }
 
 /// <summary>What Recover files found: tiles, the files that were lost, the details, and the folder and report.</summary>
+[LayoutStrict]
 public sealed class RecoverDialog : ThemedDialog
 {
     public RecoverDialog(SalvageResult r)
@@ -207,6 +210,89 @@ public sealed class RecoverDialog : ThemedDialog
         Body = body;
         AddButton("Open folder", () => ShellLaunch.Open(r.Destination));
         if (r.ReportPath is { } report) AddButton("Open report", () => ShellLaunch.Open(report));
+        AddButton("Close", () => Close(), isDefault: true, isCancel: true, primary: true);
+    }
+}
+
+/// <summary>Details… : the archive's tiles (files, sizes, ratio, method) and its properties, each value escaped.</summary>
+[LayoutStrict]
+public sealed class ArchiveDetailsDialog : ThemedDialog
+{
+    internal ArchiveDetailsDialog(ShownArchive s)
+    {
+        Title = "Details";
+        var f = ArchiveFacts.Of(s);
+        var tiles = new StatTiles
+        {
+            Tiles =
+            {
+                new StatTile { Value = s.Tree.FileTotal.ToString("N0", System.Globalization.CultureInfo.InvariantCulture), Label = "Files", Caption = f.FolderCaption },
+                new StatTile { Value = f.Original, Label = "Original size" },
+                new StatTile { Value = f.ArchiveSize, Label = "Archive size", Caption = f.RatioText is { } r ? r + " of the original" : null, Bar = f.Bar },
+                new StatTile { Value = f.Method, Label = "Method", Caption = f.MethodCaption },
+            },
+        };
+        var grid = new Grid { ColumnDefinitions = new ColumnDefinitions("Auto,*"), ColumnSpacing = 16, RowSpacing = 4 };
+        int row = 0;
+        foreach (var d in s.Details)
+        {
+            grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
+            var label = new TextBlock { Text = d.Label, Classes = { "caption" } };
+            var value = new TextBlock { Text = DisplayText.Escape(d.Value), Classes = { "user" }, TextWrapping = TextWrapping.Wrap };
+            Grid.SetRow(label, row);
+            Grid.SetRow(value, row);
+            Grid.SetColumn(value, 1);
+            grid.Children.Add(label);
+            grid.Children.Add(value);
+            row++;
+        }
+        Body = new StackPanel
+        {
+            Spacing = 16, Width = 720,
+            Children = { DialogParts.Heading("Details of", s.Name), tiles, new ScrollViewer { MaxHeight = 260, Content = grid } },
+        };
+        AddButton("Close", () => Close(), isDefault: true, isCancel: true, primary: true);
+    }
+}
+
+/// <summary>The files opened from archives and changed since: each with its archive and Show in folder; Save copies…
+/// saves them all into a folder the user picks (never replacing a file).</summary>
+[LayoutStrict]
+public sealed class ChangedCopiesDialog : ThemedDialog
+{
+    public ChangedCopiesDialog(IReadOnlyList<ChangedFile> changed, Func<Task> saveAll)
+    {
+        Title = "Changed copies";
+        var list = new StackPanel { Spacing = 8 };
+        foreach (var c in changed)
+        {
+            var show = new Button { Content = "Show in folder", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
+            AutomationProperties.SetName(show, "Show " + c.Name + " in its folder");
+            string folder = Path.GetDirectoryName(c.Path) ?? "";
+            show.Click += (_, _) => ShellLaunch.Open(folder);
+            var words = new StackPanel
+            {
+                Spacing = 2, VerticalAlignment = VerticalAlignment.Center,
+                Children =
+                {
+                    new TextBlock { Text = DisplayText.Escape(c.Name), Classes = { "user" }, FontWeight = FontWeight.SemiBold, TextWrapping = TextWrapping.Wrap },
+                    DialogParts.Caption("from " + DisplayText.Escape(c.Archive) + (c.Encrypted ? " · not encrypted" : "")),
+                },
+            };
+            var line = new DockPanel { Children = { show, words } };
+            DockPanel.SetDock(show, Dock.Right);
+            list.Children.Add(line);
+        }
+        Body = new StackPanel
+        {
+            Spacing = 12, Width = 520,
+            Children =
+            {
+                new TextBlock { Text = ChangedCopies.Message(changed), TextWrapping = TextWrapping.Wrap },
+                new ScrollViewer { MaxHeight = 320, Content = list },
+            },
+        };
+        AddButton("Save copies…", async () => { await saveAll(); Close(); });
         AddButton("Close", () => Close(), isDefault: true, isCancel: true, primary: true);
     }
 }

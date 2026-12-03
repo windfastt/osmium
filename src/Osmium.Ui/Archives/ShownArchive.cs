@@ -237,3 +237,46 @@ internal static class ArchiveTemp
         EncryptedNoticeShown = false;
     }
 }
+
+/// <summary>The archive's facts as the summary line and the Details tiles state them.</summary>
+internal sealed record ArchiveFacts(string Files, string FolderCaption, string Original, string ArchiveSize, string? RatioText, double? Bar,
+    string Method, string? MethodCaption)
+{
+    /// <summary>"11 files in 7 folders · 7.2 KB → 1.2 KB (17 %)".</summary>
+    public string CountsLine => $"{Files} {FolderCaption} · {Original} → {ArchiveSize}" + (RatioText is { } r ? $" ({r})" : "");
+
+    /// <summary>"Balanced (ppmd)", "Deflate", with the password state for archives whose password is not checked yet.</summary>
+    public string MethodLine => Method + (MethodCaption is { Length: > 0 } c ? $" ({c})" : "");
+
+    public static ArchiveFacts Of(ShownArchive s)
+    {
+        var t = s.Tree;
+        string files = Amounts.Files(t.FileTotal);
+        string folders = t.FolderTotal == 0 ? "and no folders" : "in " + Amounts.Folders(t.FolderTotal);
+        string original = s.TotalSize is { } total ? Amounts.Size(total) : "size unknown";
+        string? ratioText = null;
+        double? bar = null;
+        if (s.TotalSize is { } o && o > 0)
+        {
+            double ratio = (double)s.FileLength / o;
+            ratioText = Math.Round(ratio * 100).ToString("N0", System.Globalization.CultureInfo.InvariantCulture) + " %";
+            bar = Math.Clamp(ratio, 0, 1);
+        }
+        string methods = s.Methods();
+        string method;
+        string? caption;
+        if (s.Kind == ArchiveKind.Osa)
+        {
+            string profile = s.Profile is { Length: > 0 } p ? char.ToUpperInvariant(p[0]) + p[1..] : "";
+            method = profile.Length > 0 ? profile : methods.Length > 0 ? methods : "Stored";
+            caption = profile.Length > 0 && methods.Length > 0 ? methods : null;
+        }
+        else
+        {
+            method = methods.Length > 0 ? methods : "Method unknown";
+            caption = null;
+        }
+        if (s.IsEncrypted && s.Password is null && s.Kind != ArchiveKind.Osa) caption = "Encrypted: password not yet checked";
+        return new ArchiveFacts(files, folders, original, Amounts.Size(s.FileLength), ratioText, bar, method, caption);
+    }
+}
