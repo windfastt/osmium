@@ -115,12 +115,12 @@ public sealed class ParamValues : IEquatable<ParamValues>
     }
 
     /// <summary>A whole number, a size with K, M or G (optionally followed by "iB" or "B"), a decimal with a dot, or
-    /// on/off. The same under every regional setting; a value too large for a number throws
-    /// <see cref="ValueOutOfRangeException"/>.</summary>
+    /// on/off. Spaces around the number and before its unit, and a leading '+', are allowed. The same under every
+    /// regional setting; a value too large for a number throws <see cref="ValueOutOfRangeException"/>.</summary>
     public static long ParseNumber(string s)
     {
-        if (s.Length == 0) throw new FormatException("Empty value.");
-        string lower = s.ToLowerInvariant();
+        string lower = s.Trim().ToLowerInvariant();
+        if (lower.Length == 0) throw new FormatException("Empty value.");
         if (lower is "true" or "on" or "yes") return 1;
         if (lower is "false" or "off" or "no") return 0;
         long mul = 1;
@@ -134,7 +134,11 @@ public sealed class ParamValues : IEquatable<ParamValues>
             case 'm': mul = 1L << 20; num = num[..^1]; break;
             case 'g': mul = 1L << 30; num = num[..^1]; break;
         }
-        if (num.Length == 0 || !char.IsAsciiDigit(num[0]) && !(num.Length > 1 && num[0] is '-' or '.' && char.IsAsciiDigit(num[1])))
+        num = num.TrimEnd();
+        // A sign, then a digit or a dot and a digit.
+        int d = num.Length > 0 && num[0] is '+' or '-' ? 1 : 0;
+        if (d < num.Length && num[d] == '.') d++;
+        if (d >= num.Length || !char.IsAsciiDigit(num[d]))
             throw new FormatException($"'{s}' is not a number or a size.");
         try
         {

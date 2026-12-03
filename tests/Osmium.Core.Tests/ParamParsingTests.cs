@@ -18,6 +18,19 @@ public class ParamParsingTests
             Cultures.Under(culture, () => Assert.Equal(expected, ParamValues.ParseNumber(text)));
     }
 
+    /// <summary>Spellings that rule files written for earlier versions hold.</summary>
+    [Theory]
+    [InlineData("64 MB", 64L << 20)]
+    [InlineData(" 64M", 64L << 20)]
+    [InlineData("64M ", 64L << 20)]
+    [InlineData("64 G", 64L << 30)]
+    [InlineData("1.5 G", 3L << 29)]
+    [InlineData("+16", 16)]
+    [InlineData("+.5k", 512)]
+    [InlineData("-.5k", -512)]
+    [InlineData(" on ", 1)]
+    public void SpacesAndALeadingPlusAreAccepted(string text, long expected) => Assert.Equal(expected, ParamValues.ParseNumber(text));
+
     [Theory]
     [InlineData("99999999999G")]
     [InlineData("9223372036854775808")]
@@ -36,6 +49,9 @@ public class ParamParsingTests
     [InlineData("MiB")]
     [InlineData("b")]
     [InlineData("1,000.5")]
+    [InlineData("+")]
+    [InlineData("+-1")]
+    [InlineData("6 4")]
     public void NotANumberIsRefused(string text) => Assert.ThrowsAny<FormatException>(() => ParamValues.ParseNumber(text));
 
     [Fact]
