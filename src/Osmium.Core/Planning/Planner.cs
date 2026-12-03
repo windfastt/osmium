@@ -119,6 +119,24 @@ public sealed class ArchivePlan
     public List<string> Warnings { get; } = [];
     public long TotalInput => Files.Sum(f => f.Src.Size);
     public long StoredInput => Units.Sum(u => u.Length);
+    private ILookup<int, PlanBlock>? _blocksByGroup;
+    private int _blocksIndexed = -1;
+
+    /// <summary>The blocks of group <paramref name="group"/>, in order, from an index built once the blocks are laid out
+    /// (rebuilt if blocks were added since).</summary>
+    internal IReadOnlyList<PlanBlock> BlocksOf(int group)
+    {
+        lock (Blocks)
+        {
+            if (_blocksByGroup is null || _blocksIndexed != Blocks.Count)
+            {
+                _blocksByGroup = Blocks.ToLookup(b => b.Group);
+                _blocksIndexed = Blocks.Count;
+            }
+            return [.. _blocksByGroup[group]];
+        }
+    }
+
     public bool UsesExperimental => Profile.Experimental || Groups.Any(g => g.Spec?.Experimental == true || g.Alternates.Any(a => a.Experimental));
 }
 
@@ -127,6 +145,9 @@ public sealed class Planner(PlanOptions o)
 {
     private readonly MethodRegistry _reg = o.Registry;
     private void Log(string s) => o.Log?.Invoke(s);
+
+    /// <summary>How many groups are planned at once: enough to keep every thread busy while others wait for trials.</summary>
+    internal static int GroupsAtOnce(int threads) => Math.Max(4, 4 * Math.Max(1, threads));
 
     public async Task<ArchivePlan> BuildAsync(ScanResult scan, CancellationToken ct)
     {
@@ -190,11 +211,14 @@ public sealed class Planner(PlanOptions o)
         var trials = o.Trials ?? new LocalTrialRunner(o.Threads, gate);
         int done = 0;
         ct.ThrowIfCancellationRequested();
-        await Task.WhenAll(plan.Groups.OrderByDescending(g => g.Size).Select(async g =>
+        //    At most a few groups per thread are planned at once: each holds its samples until its trials have run, so
+        //    with many small groups (thousands of songs, each its own group) starting them all would hold every sample.
+        await Parallel.ForEachAsync(plan.Groups.OrderByDescending(g => g.Size).ThenBy(g => g.Id),
+            new ParallelOptions { MaxDegreeOfParallelism = GroupsAtOnce(o.Threads), CancellationToken = ct }, async (g, token) =>
         {
             await ChooseAsync(plan, g, trials, ct).ConfigureAwait(false);
             o.Progress?.Invoke("Planning", (double)Interlocked.Increment(ref done) / plan.Groups.Count);
-        })).ConfigureAwait(false);
+        }).ConfigureAwait(false);
         return plan;
     }
 
@@ -445,7 +469,7 @@ public sealed class Planner(PlanOptions o)
     private async Task ChooseAsync(ArchivePlan plan, PlanGroup g, ITrialRunner trials, CancellationToken ct)
     {
         var p = o.Profile;
-        long biggestBlock = plan.Blocks.Where(b => b.Group == g.Id).Select(b => b.RawSize).DefaultIfEmpty(0).Max();
+        long biggestBlock = plan.BlocksOf(g.Id).Select(b => b.RawSize).DefaultIfEmpty(0).Max();
         g.Explain.Add($"group {g.Id}: {g.Class}, {g.Units.Count} unit(s), {g.Size:N0} bytes{(g.Rep is null ? "" : ", e.g. " + g.Rep.Format)}");
         foreach (var pr in g.Rules.Provenance.Distinct()) g.Explain.Add("  rule: " + pr);
         if (g.Ordering is not null) g.Explain.Add("  " + g.Ordering);
@@ -694,7 +718,7 @@ public sealed class Planner(PlanOptions o)
     /// </summary>
     internal static byte[] BuildSample(ArchivePlan plan, PlanGroup g, long rung)
     {
-        var blocks = plan.Blocks.Where(b => b.Group == g.Id).ToList();
+        var blocks = plan.BlocksOf(g.Id);
         long total = blocks.Sum(b => b.RawSize);
         if (total <= rung || g.Class is CompatClass.Audio or CompatClass.Image)
         {
