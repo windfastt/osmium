@@ -1,10 +1,5 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-             xmlns:k="using:Osmium.Ui.Controls"
              x:Class="Osmium.Ui.Pages.ClusterPage">
-  <DockPanel Margin="{StaticResource PagePadding}">
-    <k:PageHeader DockPanel.Dock="Top" Title="Cluster"
-                  Lede="PCs that share the same key can split compression work. Workers receive file contents (never names or passwords). Workers are refused if they run a different engine version; every remote result is re-verified here." />
-    <Panel />
-  </DockPanel>
+  <!-- Built in code (ClusterPage.axaml.cs) from the kit's controls. -->
 </UserControl>
