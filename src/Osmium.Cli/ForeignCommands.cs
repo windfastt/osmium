@@ -91,7 +91,7 @@ internal static partial class Cli
     /// <summary>The progress line. A selection whose files are all empty has a known total of 0 bytes: it shows its
     /// file count, not "… read" as for an archive whose sizes are unknown.</summary>
     internal static string ProgressText(string verb, ExtractProgress p) =>
-        p.CheckingPassword ? "Checking the password…"
+        p.CheckingPassword ? "Checking the password…" + (p.CheckTotal > 0 ? " " + Fmt.Pct(p.CheckDone, p.CheckTotal) : "")
         : p.BytesTotal > 0 ? $"{verb} {Fmt.Pct(p.BytesDone, p.BytesTotal)}  {p.FilesDone}/{p.FilesTotal} files"
         : p.FilesTotal > 0 ? $"{verb}  {p.FilesDone}/{p.FilesTotal} files"
         : $"{verb}… {Fmt.Bytes(p.BytesDone)} read";

@@ -214,6 +214,13 @@ public sealed class StrictArgumentTests : IDisposable
         Assert.Equal("Extracting  1/3 files", text);
     }
 
+    [Fact]
+    public void ThePasswordCheckShowsItsOwnProgress()
+    {
+        Assert.Equal("Checking the password… 25%", Cli.ProgressText("Extracting", new ExtractProgress(0, 1000, 0, 2, null, CheckingPassword: true, CheckDone: 1, CheckTotal: 4)));
+        Assert.Equal("Checking the password…", Cli.ProgressText("Extracting", new ExtractProgress(0, 1000, 0, 2, null, CheckingPassword: true)));
+    }
+
     // ------------------------------------------------------------------ tune
 
     [Fact]

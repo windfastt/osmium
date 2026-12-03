@@ -78,14 +78,17 @@ internal interface IEntrySink
 
 /// <summary>Progress by the convention of <see cref="IArchiveSource"/> (rule 6): output bytes against the total when
 /// every selected size is known, else archive bytes read with totals of 0.</summary>
-internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, long bytesTotal, int filesTotal, Func<long> archiveBytesRead)
+/// <param name="totalKnown">Every selected file's size is known, so the totals are exact (0 of 0 for an empty
+/// selection); otherwise progress counts archive bytes read. By default, known when either total is above 0.</param>
+internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, long bytesTotal, int filesTotal, Func<long> archiveBytesRead,
+    bool? totalKnown = null)
 {
     private long _output, _lastTick;
     private int _files;
     private string? _current;
     private bool _checking;
 
-    public bool KnownTotal => bytesTotal > 0 || filesTotal > 0;
+    public bool KnownTotal => totalKnown ?? (bytesTotal > 0 || filesTotal > 0);
 
     public void Output(long bytes)
     {
@@ -107,16 +110,15 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
         Maybe(force: true);
     }
 
-    /// <summary>The password check: bytes decoded of the entry being checked.</summary>
+    /// <summary>The password check: bytes decoded of the entry being checked, reported beside the unchanged totals.</summary>
     public void Checking(long done, long total)
     {
         if (progress is null) return;
         long now = Environment.TickCount64;
         if (now - _lastTick < 100) return;
         _lastTick = now;
-        progress.Report(KnownTotal
-            ? new ExtractProgress(Math.Min(done, Math.Max(total, 0)), Math.Max(total, 0), 0, filesTotal, null, CheckingPassword: true)
-            : new ExtractProgress(archiveBytesRead(), 0, 0, 0, null, CheckingPassword: true));
+        total = Math.Max(total, 0);
+        progress.Report(Report(CheckingPassword: true) with { CheckDone = Math.Min(Math.Max(done, 0), total), CheckTotal = total });
     }
 
     public void FileDone()
@@ -133,14 +135,16 @@ internal sealed class ProgressReporter(IProgress<ExtractProgress>? progress, lon
             : new ExtractProgress(archiveBytesRead(), 0, _files, 0, null));
     }
 
+    private ExtractProgress Report(bool CheckingPassword) => KnownTotal
+        ? new ExtractProgress(Math.Min(_output, bytesTotal), bytesTotal, Math.Min(_files, filesTotal), filesTotal, _current, CheckingPassword)
+        : new ExtractProgress(archiveBytesRead(), 0, _files, 0, _current, CheckingPassword);
+
     private void Maybe(bool force = false)
     {
         if (progress is null) return;
         long now = Environment.TickCount64;
         if (!force && now - _lastTick < 100) return;
         _lastTick = now;
-        progress.Report(KnownTotal
-            ? new ExtractProgress(Math.Min(_output, bytesTotal), bytesTotal, Math.Min(_files, filesTotal), filesTotal, _current, _checking)
-            : new ExtractProgress(archiveBytesRead(), 0, _files, 0, _current, _checking));
+        progress.Report(Report(_checking));
     }
 }

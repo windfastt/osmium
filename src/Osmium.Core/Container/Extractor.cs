@@ -111,10 +111,12 @@ public sealed record ExtractOptions
 /// counts the output bytes written or checked; .osa archives always know their sizes, so for them BytesTotal is the
 /// selection's total and the last report has BytesDone equal to it. When a source does not know the total, BytesTotal
 /// and FilesTotal are 0 and BytesDone counts archive bytes read so far. An empty selection reports (0, 0) once.
-/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null).
+/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null); it
+/// is a phase of its own, with the totals unchanged, and <see cref="CheckDone"/> of <see cref="CheckTotal"/> bytes of
+/// the entry being checked (0 of 0 when that is not known).
 /// </summary>
 public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current,
-    bool CheckingPassword = false);
+    bool CheckingPassword = false, long CheckDone = 0, long CheckTotal = 0);
 
 /// <param name="FilesFailed">Files not written because of damage, an I/O error, a replacement that was refused or a
 /// name that was taken in <see cref="OverwriteMode.Fail"/>; unsafe paths are not among them (<see cref="SkippedUnsafe"/>).</param>

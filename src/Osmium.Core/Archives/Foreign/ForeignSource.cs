@@ -208,7 +208,7 @@ internal abstract class ForeignSource : IArchiveSource
         }
         guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond(chosen, counted)));
         Operation? op = null;
-        var reporter = new ProgressReporter(progress, sizesKnown ? declared : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0);
+        var reporter = new ProgressReporter(progress, sizesKnown ? declared : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0, sizesKnown);
         op = new Operation(guard, Selected, reporter, ct);
 
         // Rule 1: the password is asked lazily and checked before anything is created.
