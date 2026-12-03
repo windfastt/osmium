@@ -1,10 +1,94 @@
 <UserControl xmlns="https://github.com/avaloniaui"
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:k="using:Osmium.Ui.Controls"
+             xmlns:a="using:Osmium.Ui.Archives"
              x:Class="Osmium.Ui.Pages.ArchivesPage">
-  <DockPanel Margin="{StaticResource PagePadding}">
-    <k:PageHeader DockPanel.Dock="Top" Title="Archives"
-                  Lede="List, test and extract .osa archives. Every extracted file is verified against its stored hash." />
-    <Panel />
+  <!-- The page as a section of the product page: spec line, title and lede; the toolbar; banners; the summary card;
+       the browser card with the folder tree, the path bar, the file list and the selection bar; the blocks card. The
+       root never scrolls: the tree and the list own their scrolling. -->
+  <DockPanel x:Name="Root" Margin="{StaticResource PagePadding}">
+    <k:PageHeader x:Name="Header" DockPanel.Dock="Top" Title="Archives" />
+
+    <DockPanel x:Name="Toolbar" DockPanel.Dock="Top" Margin="0,16,0,0" LastChildFill="True">
+      <TextBox x:Name="Search" DockPanel.Dock="Right" Width="200" Margin="16,0,0,0" VerticalAlignment="Top"
+               PlaceholderText="Search the archive (Ctrl+F)" AutomationProperties.Name="Search the archive" />
+      <WrapPanel x:Name="Actions" Orientation="Horizontal" ItemSpacing="8" LineSpacing="8" VerticalAlignment="Center">
+        <Button x:Name="OpenButton" Content="Open…" AutomationProperties.Name="Open an archive" />
+        <Button x:Name="ExtractAllButton" Content="Extract all…" Classes="primary large" />
+        <Button x:Name="ExtractSelectedButton" Content="Extract selected…" />
+        <Button x:Name="TestButton" Content="Test" AutomationProperties.HelpText="Reads every file and checks it" />
+        <Button x:Name="MoreButton" AutomationProperties.Name="More actions">
+          <StackPanel Orientation="Horizontal" Spacing="6">
+            <TextBlock Text="More" VerticalAlignment="Center" />
+            <k:Icon x:Name="MoreGlyph" Kind="ChevronDown" Width="12" Height="12" VerticalAlignment="Center" />
+          </StackPanel>
+        </Button>
+      </WrapPanel>
+    </DockPanel>
+
+    <StackPanel x:Name="Banners" DockPanel.Dock="Top" Spacing="8" />
+
+    <k:Card x:Name="Summary" DockPanel.Dock="Top" Margin="0,16,0,0" IsVisible="False">
+      <DockPanel>
+        <WrapPanel x:Name="Tags" DockPanel.Dock="Right" ItemSpacing="6" LineSpacing="6" VerticalAlignment="Center" Margin="12,0,0,0" />
+        <k:Icon x:Name="ArchiveGlyph" DockPanel.Dock="Left" Kind="Archive" Width="32" Height="32" Margin="0,0,12,0" VerticalAlignment="Center" />
+        <StackPanel VerticalAlignment="Center" Spacing="4">
+          <DockPanel>
+            <TextBlock x:Name="ArchiveName" DockPanel.Dock="Left" Classes="user" FontWeight="SemiBold" VerticalAlignment="Center" />
+            <k:MiddleEllipsis x:Name="ArchiveFolder" Classes="caption" Margin="10,0,0,0" VerticalAlignment="Center" />
+          </DockPanel>
+          <StackPanel x:Name="SummaryLine" Orientation="Horizontal" Spacing="8">
+            <TextBlock x:Name="SummaryCounts" Classes="caption num" VerticalAlignment="Center" />
+            <k:Meter x:Name="SummaryBar" Width="64" MinWidth="48" VerticalAlignment="Center" />
+            <TextBlock x:Name="SummaryMethod" Classes="caption" VerticalAlignment="Center" />
+          </StackPanel>
+          <DockPanel x:Name="Progress" IsVisible="False">
+            <Button x:Name="CancelOpen" DockPanel.Dock="Right" Content="Cancel" Margin="16,0,0,0" VerticalAlignment="Center" />
+            <StackPanel Spacing="6" VerticalAlignment="Center">
+              <TextBlock x:Name="ProgressText" Classes="caption num" />
+              <k:Meter x:Name="ProgressMeter" AutomationProperties.Name="Reading the file list" />
+            </StackPanel>
+          </DockPanel>
+        </StackPanel>
+      </DockPanel>
+    </k:Card>
+
+    <k:Card x:Name="BlocksCard" DockPanel.Dock="Bottom" Margin="0,16,0,0" IsVisible="False" Header="Blocks and pipelines">
+      <k:Card.HeaderContent>
+        <StackPanel Orientation="Horizontal" Spacing="8">
+          <Button x:Name="CopyBlocks" Content="Copy" IsVisible="False" />
+          <Button x:Name="ToggleBlocks" Content="Show" AutomationProperties.Name="Show blocks and pipelines" />
+        </StackPanel>
+      </k:Card.HeaderContent>
+      <Border x:Name="BlocksBox" IsVisible="False" Padding="12" CornerRadius="{StaticResource ControlRadius}" Background="{DynamicResource Code}">
+        <ScrollViewer MaxHeight="220" HorizontalScrollBarVisibility="Auto">
+          <TextBlock x:Name="BlocksText" Classes="mono" />
+        </ScrollViewer>
+      </Border>
+    </k:Card>
+
+    <k:Card x:Name="Browser" Margin="0,16,0,0">
+      <Grid x:Name="BrowserGrid" ColumnDefinitions="240,8,*">
+        <k:OsmiumTree x:Name="Folders" Grid.Column="0" MinWidth="180" />
+        <Rectangle x:Name="Divider" Grid.Column="1" Width="1" HorizontalAlignment="Center" Fill="{DynamicResource LineSoft}" />
+        <GridSplitter x:Name="Splitter" Grid.Column="1" ResizeDirection="Columns" Background="Transparent"
+                      AutomationProperties.Name="Resize the folder tree" />
+        <DockPanel Grid.Column="2">
+          <DockPanel x:Name="PathRow" DockPanel.Dock="Top" Margin="0,0,0,8">
+            <Button x:Name="FoldersToggle" DockPanel.Dock="Left" Classes="flat" Content="Folders" IsVisible="False" Margin="0,0,8,0"
+                    AutomationProperties.Name="Show the folders" />
+            <a:PathBar x:Name="Path" />
+          </DockPanel>
+          <DockPanel x:Name="SelectionBar" DockPanel.Dock="Bottom" Margin="0,8,0,0" MinHeight="24">
+            <Button x:Name="PrepareCancel" DockPanel.Dock="Right" Content="Cancel" IsVisible="False" Margin="8,0,0,0" />
+            <k:Meter x:Name="PrepareMeter" DockPanel.Dock="Right" Width="120" IsVisible="False" VerticalAlignment="Center" Margin="8,0,0,0"
+                     AutomationProperties.Name="Preparing the files" />
+            <TextBlock x:Name="SelectionText" Classes="caption num" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
+                       AutomationProperties.Name="Selection" AutomationProperties.LiveSetting="Polite" />
+          </DockPanel>
+          <k:OsmiumList x:Name="Files" />
+        </DockPanel>
+      </Grid>
+    </k:Card>
   </DockPanel>
 </UserControl>
