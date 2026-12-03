@@ -617,6 +617,30 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
     // ------------------------------------------------------------------ drag and copy
 
     [Fact]
+    public Task AReadyLineIsNotShownForASelectionChangedWhilePreparing() => Headless.Run(async () =>
+    {
+        var (p, w) = Page();
+        await Settle(p.OpenArchiveAsync(fx.Nested));
+        p.EnterFolder(p.Shown!.Tree.Find("docs/img")!);
+        p.FileList.Inner.SelectedItems!.Add(Row(p, "photo1.png"));
+        p.FileList.Inner.SelectedItems!.Add(Row(p, "photo2.png"));
+        Pump();
+        try
+        {
+            var drag = p.DragAsync(null); // no button held: the line says the files are ready
+            p.FileList.Inner.SelectedItems!.Remove(Row(p, "photo2.png"));
+            await Settle(drag);
+            Pump();
+            Assert.DoesNotContain("Ready", p.SelectionLine, StringComparison.Ordinal);
+            Assert.StartsWith("1 file", p.SelectionLine, StringComparison.Ordinal);
+            // The selection it was made for gets it.
+            await Settle(p.DragAsync(null));
+            Assert.StartsWith("Ready: 1 file", p.SelectionLine, StringComparison.Ordinal);
+        }
+        finally { p.CloseArchive(); w.Close(); }
+    });
+
+    [Fact]
     public Task DragAndCopyHandOutThePreparedFiles() => Headless.Run(async () =>
     {
         var (p, w) = Page();

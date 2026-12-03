@@ -66,11 +66,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         _files.RowText = r => [DisplayText.Escape(((ArchiveRow)r).Name)];
         _files.Columns = Columns(search: false, packed: false, method: true);
         _files.SortBy(_nameColumn!, descending: false);
-        _files.SelectionChanged += (_, _) =>
-        {
-            if (!_preparing) _readyText = null; // the line about prepared files belongs to the selection it was made for
-            UpdateSelection();
-        };
+        _files.SelectionChanged += (_, _) => UpdateSelection();
         _files.RowActivated += (_, r) => _ = ActivateAsync((ArchiveRow)r);
         _files.AddHandler(KeyDownEvent, OnListKey, RoutingStrategies.Tunnel);
         _files.AddHandler(PointerPressedEvent, OnListPointerPressed, RoutingStrategies.Tunnel, handledEventsToo: true);
@@ -642,6 +638,8 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
             return;
         }
         var selected = SelectedRows();
+        // The line about prepared files belongs to the selection it was made for.
+        if (_readyText is not null && _readyFor != _shown.Path + "|" + SelectionKey(selected)) _readyText = null;
         string here = _results is { } r
             ? (r.More > 0
                 ? $"{r.Rows.Count.ToString("N0", CultureInfo.InvariantCulture)} matches shown, and {r.More.ToString("N0", CultureInfo.InvariantCulture)} more. Narrow the search to see them."
@@ -1043,6 +1041,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     private Point _pressAt;
     private bool _preparing;
     private string? _readyText;
+    private string? _readyFor;
 
     private void OnListPointerPressed(object? sender, PointerPressedEventArgs e)
     {
@@ -1088,6 +1087,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
     {
         var p = _prepared;
         _readyText = $"Ready: {Amounts.Files(p?.Files ?? files.Count)} ({Amounts.Size(p?.Bytes ?? 0)}). Drag them again, or press Ctrl+C.";
+        _readyFor = p?.Key;
         UpdateSelection();
     }
 
@@ -1101,6 +1101,7 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
             await clipboard.SetDataAsync(data);
         else return;
         _readyText = $"Copied {Amounts.Files(_prepared?.Files ?? files.Count)}. They can be pasted until Osmium exits.";
+        _readyFor = _prepared?.Key;
         UpdateSelection();
     }
 
