@@ -6,6 +6,19 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 ## [0.2.0] — unreleased
 
 ### Fixed
+- **Writing .osa:** an archive whose name is close to 255 characters can be written; a file time before 1601 is
+  stored as 1601-01-01 with a warning naming the file, instead of failing the archive at the end; Pause and Cancel
+  work while the file list is compressed; the file list is compressed once, and the spare-copy rule counts one frame
+  as FORMAT §4.1 says. Opening refuses a file list whose paths are not in order, and block offsets or segment ends
+  that would wrap around.
+- **Test and salvage:** Test holds the pieces of a file that arrive early within a memory bound. Salvage measures
+  what it writes against the size of the archive with a file list too; decodes each different file list once, and at
+  most 16 of them; charges every decryption attempt to its budget and lists a bounded number of stray frames; marks a
+  frame intact only once it parses and keeps this archive's own frames when another file list claims them; reports a
+  missing or wrong footer as damage and a newer writer's header copy as part of the archive; calls a file lost, not
+  waiting for a newer version, when another of its blocks fails to decode; uses a password a damaged header's check
+  value refuses only when several frames authenticate, and says so; writes its report through a part file, never
+  through a link, with a time that reads the same in every language.
 - **Extraction:** names up to 255 characters extract and are salvaged; Overwrite replaces a read-only file at once
   instead of retrying; the System attribute is never restored on a file; an archive's `desktop.ini` never replaces the
   one of a customised folder; replacing a link replaces the link itself and says so; a file already there with a
