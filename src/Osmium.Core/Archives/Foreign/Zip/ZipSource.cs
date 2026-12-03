@@ -31,7 +31,7 @@ internal sealed class ZipSource : ForeignSource
     internal static int? OemCodePageOverride { get => OemOverride.Value; set => OemOverride.Value = value; }
 
     private ZipSource(string path, ArchiveOpenOptions options) : base(path, options) =>
-        _handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        _handle = OpenArchive();
 
     public static ZipSource Open(string path, ArchiveOpenOptions options, CancellationToken ct)
     {

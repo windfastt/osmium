@@ -79,6 +79,8 @@ public sealed class OsaReader : IDisposable
     public bool HasSpareCopies => _spares is not null;
     /// <summary>Whether the archive has spare copies, and what state they are in (a newer writer's are not damage).</summary>
     public SpareCopyStatus SpareCopyStatus { get; private init; }
+    /// <summary>The archive's Mark-of-the-Web, read when it was opened (<see cref="Extractor.ReadZone(string)"/>).</summary>
+    internal ZoneMark Zone { get; private init; }
 
     internal const string SpareDamaged = "The spare copy of the file list is damaged; the archive is complete. Copy it to a healthy disk.";
     internal const string SpareHeaderDamaged = "The spare copy of the header is damaged; the archive is complete. Copy it to a healthy disk.";
@@ -203,6 +205,7 @@ public sealed class OsaReader : IDisposable
             return new OsaReader(System.IO.Path.GetFullPath(path), handle, header, key, index, length, registry, ft, spares, warnings,
                 usedSpareHeader, usedSpareIndex)
             {
+                Zone = Extractor.ReadZone(path),
                 // The trailer is not authenticated: in an encrypted archive it cannot say that a newer version made it.
                 SpareCopyStatus = spares is not null ? SpareCopyStatus.Present : newer && !header.Encrypted ? SpareCopyStatus.Newer
                     : damaged || newer ? SpareCopyStatus.Damaged : SpareCopyStatus.None,

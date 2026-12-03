@@ -17,7 +17,7 @@ internal sealed class SingleStreamSource : ForeignSource
 
     private SingleStreamSource(string path, StreamCompression compression, ArchiveOpenOptions options) : base(path, options)
     {
-        _handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        _handle = OpenArchive();
         _compression = compression;
     }
 

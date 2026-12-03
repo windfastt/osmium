@@ -52,7 +52,7 @@ internal sealed class GuardedExtractor : IEntrySink
     /// <param name="reservedTargets">Relative paths (as the archive names them, after the prefix) of every selected
     /// file and folder, when the listing is complete: their own names, which a free name never takes.</param>
     public GuardedExtractor(string destination, ArchiveExtractRequest request, ImportLimits limits, LimitGuard guard,
-        ProgressReporter progress, string archivePath, IEnumerable<string>? reservedTargets, CancellationToken ct)
+        ProgressReporter progress, string archivePath, ZoneMark zone, IEnumerable<string>? reservedTargets, CancellationToken ct)
     {
         _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar;
         _request = request;
@@ -60,7 +60,9 @@ internal sealed class GuardedExtractor : IEntrySink
         _guard = guard;
         _progress = progress;
         _ct = ct;
-        _zone = ZoneOverride ?? Extractor.ReadZoneIdentifier(archivePath);
+        // The zone read when the archive was opened; one that could not be read is the Internet zone, with a warning.
+        _zone = ZoneOverride ?? zone.Text;
+        if (ZoneOverride is null && zone.Warning is { } zoneWarning) _warnings.Add(zoneWarning);
         _writeZone = ZoneWriterOverride ?? Extractor.WriteZoneIdentifier;
         var own = new List<string>();
         foreach (var rel in reservedTargets ?? [])

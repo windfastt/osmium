@@ -55,7 +55,7 @@ internal sealed class SevenZipSource : ForeignSource
     private static long KeyBudget => MaxKeyRoundsOverride ?? MaxKeyRounds;
 
     private SevenZipSource(string path, ArchiveOpenOptions options) : base(path, options) =>
-        _handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        _handle = OpenArchive();
 
     public static SevenZipSource Open(string path, ArchiveOpenOptions options, CancellationToken ct)
     {

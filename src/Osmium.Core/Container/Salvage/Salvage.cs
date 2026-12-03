@@ -57,6 +57,7 @@ internal sealed class SalvageRun : IDisposable
     private long _bytesRecovered;
     private int _recovered, _skipped, _filesTotal;
     private string? _zone, _refused;
+    private readonly ZoneMark _zoneMark;
 
     public SalvageRun(string archive, string dest, SalvageOptions o, CancellationToken ct)
     {
@@ -65,6 +66,7 @@ internal sealed class SalvageRun : IDisposable
         _o = o;
         _ct = ct;
         _src = new SalvageSource(archive);
+        _zoneMark = Extractor.ReadZone(archive); // once, with the archive open
         _scanner = new FrameScanner(_src, o.Registry, o.Progress, ct);
     }
 
@@ -754,7 +756,7 @@ internal sealed class SalvageRun : IDisposable
             Extractor.RemoveEmptyFolders(created);
             throw;
         }
-        _zone = _o.Zone ?? Extractor.ReadZoneIdentifier(_archive);
+        UseZone();
         var eo = new ExtractOptions { Overwrite = _o.Overwrite, RestoreTimes = _o.RestoreTimes, RestoreAttributes = _o.RestoreAttributes };
         foreach (var (e, path) in folders)
         {
@@ -938,6 +940,13 @@ internal sealed class SalvageRun : IDisposable
         }
     }
 
+    /// <summary>The zone written files get: the archive's, or the Internet zone with a warning when it could not be read.</summary>
+    private void UseZone()
+    {
+        _zone = _o.Zone ?? _zoneMark.Text;
+        if (_o.Zone is null && _zoneMark.Warning is { } why) _warnings.Enqueue(why);
+    }
+
     /// <summary>Gives a written file the archive's Mark-of-the-Web, and warns when that fails instead of staying silent.</summary>
     private void MarkAsDownloaded(string path, string shownAs)
     {
@@ -1002,7 +1011,7 @@ internal sealed class SalvageRun : IDisposable
         if (NoRoom(total)) return [];
 
         Directory.CreateDirectory(_dest);
-        _zone = _o.Zone ?? Extractor.ReadZoneIdentifier(_archive);
+        UseZone();
         var parts = new ConcurrentDictionary<SalvageFrame, string>();
         var gate = new MemoryGate(_o.MemoryBudget);
         long done = 0;

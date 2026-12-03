@@ -290,9 +290,11 @@ public static class Extractor
             });
         }
 
-        string? zone = test ? null : options.Zone ?? ReadZoneIdentifier(reader.Path);
+        // The archive's zone, read when it was opened (a rename of the open archive since does not lose it).
+        string? zone = test ? null : options.Zone ?? reader.Zone.Text;
         var writeZone = options.ZoneWriter ?? WriteZoneIdentifier;
         var warnings = new ConcurrentQueue<string>();
+        if (!test && options.Zone is null && reader.Zone.Warning is { } zoneWarning) warnings.Enqueue(zoneWarning);
         long total = files.Sum(f => f.Entry.Size);
         long done = 0;
         int filesDone = 0, ok = 0, failed = 0;
@@ -526,7 +528,13 @@ public static class Extractor
         {
             f.Part?.Dispose();
             f.Part = null;
-            if (f.PartPath is null || (keep && options.KeepBroken)) return;
+            if (f.PartPath is null) return;
+            if (keep && options.KeepBroken)
+            {
+                // A broken file that is kept holds bytes the archive chose, as a finished one does: it gets the mark too.
+                if (zone is not null && writeZone(f.PartPath, zone) is { } why) warnings.Enqueue(ZoneWarning(f.Entry.Path, why));
+                return;
+            }
             try { File.Delete(f.PartPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             f.PartPath = null;
         }
@@ -667,12 +675,48 @@ public static class Extractor
     }
 
 
-    /// <summary>Mark-of-the-Web: files extracted from a downloaded archive inherit its zone (Windows only).</summary>
-    internal static string? ReadZoneIdentifier(string archivePath)
+    /// <summary>The Mark-of-the-Web of the Internet zone, given when the archive's own cannot be read or used.</summary>
+    internal const string InternetZone = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    /// <summary>The most of an archive's Zone.Identifier that is copied; a longer one is replaced by <see cref="InternetZone"/>.</summary>
+    internal const int MaxZoneBytes = 4096;
+
+    /// <summary>
+    /// Mark-of-the-Web: files extracted from a downloaded archive inherit its zone (Windows only). Read once, when the
+    /// archive is opened, so a later rename or move of the open archive does not lose it. No stream (or a file system
+    /// without streams): no mark. A stream that cannot be read (locked, access denied): <see cref="InternetZone"/> and a
+    /// warning, never no mark. A stream longer than <see cref="MaxZoneBytes"/>, or without a [ZoneTransfer] ZoneId:
+    /// <see cref="InternetZone"/>.
+    /// </summary>
+    internal static ZoneMark ReadZone(string archivePath) => OperatingSystem.IsWindows() ? ReadZone(archivePath + ":Zone.Identifier", null) : default;
+
+    /// <summary><see cref="ReadZone(string)"/> from <paramref name="streamPath"/>, or by <paramref name="open"/> (tests).</summary>
+    internal static ZoneMark ReadZone(string streamPath, Func<Stream>? open)
     {
-        if (!OperatingSystem.IsWindows()) return null;
-        try { return File.ReadAllText(archivePath + ":Zone.Identifier"); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException) { return null; }
+        byte[] buffer = new byte[MaxZoneBytes + 1];
+        int n = 0;
+        try
+        {
+            using var s = open?.Invoke() ?? new FileStream(streamPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1);
+            for (int k; n < buffer.Length && (k = s.Read(buffer, n, buffer.Length - n)) > 0;) n += k;
+        }
+        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException or NotSupportedException || NoStreams(ex))
+        {
+            return default;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return new ZoneMark(InternetZone,
+                $"the archive's mark that it came from the internet could not be read ({ex.Message.TrimEnd('.')}), so every extracted file gets the Internet-zone mark");
+        }
+        if (n > MaxZoneBytes) return new ZoneMark(InternetZone, null);
+        string text = System.Text.Encoding.UTF8.GetString(buffer, 0, n);
+        return System.Text.RegularExpressions.Regex.IsMatch(text, @"(?ms)^\s*\[ZoneTransfer\]\s*$.*^\s*ZoneId\s*=\s*\d+\s*$")
+            ? new ZoneMark(text, null) : new ZoneMark(InternetZone, null);
+
+        // A file system without alternate streams (FAT, some network shares): ERROR_INVALID_FUNCTION or _PARAMETER, or
+        // ERROR_INVALID_NAME for the ':' in the name.
+        static bool NoStreams(Exception e) => (unchecked((uint)e.HResult) & 0xFFFF0000u) == 0x80070000u && (e.HResult & 0xFFFF) is 1 or 87 or 123;
     }
 
     /// <summary>
@@ -745,6 +789,10 @@ public static class Extractor
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 }
+
+/// <summary>The Mark-of-the-Web extracted files get: its text (null: none) and why it is not the archive's own, when
+/// that could not be read.</summary>
+internal readonly record struct ZoneMark(string? Text, string? Warning);
 
 /// <summary>A byte-weighted semaphore. A single request larger than the capacity is admitted alone.</summary>
 public sealed class MemoryGate(long capacity)

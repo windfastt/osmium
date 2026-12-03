@@ -35,9 +35,26 @@ internal abstract class ForeignSource : IArchiveSource
     {
         Path = System.IO.Path.GetFullPath(path);
         Options = options;
-        FileLength = new FileInfo(Path).Length;
         _passwordCallback = options.Password;
+        Zone = Extractor.ReadZone(Path);
     }
+
+    /// <summary>Opens the archive for reading (Explorer can still rename or delete it) and takes its length from the
+    /// open handle, so that a file put in its place meanwhile is never measured instead.</summary>
+    protected Microsoft.Win32.SafeHandles.SafeFileHandle OpenArchive()
+    {
+        var handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        try { FileLength = RandomAccess.GetLength(handle); }
+        catch
+        {
+            handle.Dispose();
+            throw;
+        }
+        return handle;
+    }
+
+    /// <summary>The archive's Mark-of-the-Web, read when it was opened.</summary>
+    internal ZoneMark Zone { get; }
 
     protected ArchiveOpenOptions Options { get; }
     protected List<ForeignEntry> Entries { get; private set; } = [];
@@ -51,7 +68,7 @@ internal abstract class ForeignSource : IArchiveSource
     public abstract ArchiveKind Kind { get; }
     public abstract string FormatName { get; }
     public virtual bool IsEncrypted => Entries.Any(e => e.Encrypted);
-    public long FileLength { get; }
+    public long FileLength { get; private set; }
     public bool ItemsComplete { get; protected set; } = true;
     public IReadOnlyList<ArchiveItem> Items => _items;
     public IReadOnlyList<ArchiveDetail> Details => _details ??= Describe();
@@ -125,7 +142,7 @@ internal abstract class ForeignSource : IArchiveSource
     {
         var limits = request.Limits ?? Options.Limits;
         return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite,
-            (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, reserved, ct));
+            (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, ct));
     }
 
     public ArchiveExtractResult Test(Func<ArchiveItem, bool>? select, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
