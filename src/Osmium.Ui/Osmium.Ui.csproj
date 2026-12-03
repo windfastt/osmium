@@ -17,20 +17,19 @@
     <!-- Published as native code: the publish passes -p:PublishAot=true and the runtime, so a plain build and its
          locked restore need no native compiler packages and depend on no SDK patch. -->
     <RestorePackagesWithLockFile>true</RestorePackagesWithLockFile>
-    <AvaloniaVersion>12.2.0</AvaloniaVersion>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Osmium.Core\Osmium.Core.csproj" />
     <ProjectReference Include="..\Osmium.Desktop\Osmium.Desktop.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Avalonia" Version="[$(AvaloniaVersion)]" />
-    <PackageReference Include="Avalonia.Win32" Version="[$(AvaloniaVersion)]" />
-    <PackageReference Include="Avalonia.Skia" Version="[$(AvaloniaVersion)]" />
-    <PackageReference Include="Avalonia.HarfBuzz" Version="[$(AvaloniaVersion)]" />
-    <PackageReference Include="Avalonia.Themes.Fluent" Version="[$(AvaloniaVersion)]" />
+    <PackageReference Include="Avalonia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Win32" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Skia" Version="12.2.0" />
+    <PackageReference Include="Avalonia.HarfBuzz" Version="12.2.0" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.2.0" />
     <!-- Avalonia pulls in a build-time usage reporter; none of its assets are used, so a plain clone sends nothing. -->
-    <PackageReference Include="Avalonia.BuildServices" Version="[12.0.0]" ExcludeAssets="all" PrivateAssets="all" />
+    <PackageReference Include="Avalonia.BuildServices" Version="12.0.0" ExcludeAssets="all" PrivateAssets="all" />
   </ItemGroup>
   <ItemGroup>
     <AvaloniaResource Include="..\..\assets\osmium.ico" Link="Assets\osmium.ico" />

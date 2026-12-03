@@ -114,14 +114,21 @@
           "present": true,
           "licence": "BSD-3-Clause",
           "evidence": "ANGLE libGLESv2 Dynamic Link Library; 2.1.1 git hash: 1c89805903c1",
-          "fullText": "the package's LICENSE (reviewed-licences.json)"
+          "fullText": "the package's LICENSE, identical to LICENSE at ANGLE revision 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
         },
         {
           "name": "abseil-cpp",
           "present": true,
           "licence": "Apache-2.0",
           "evidence": "third_party\\abseil-cpp\\absl\\container\\internal\\raw_hash_set.h",
-          "fullText": "abseil-cpp's LICENSE in ANGLE's source at revision 1c89805903c1 (third_party/abseil-cpp)"
+          "fullText": "abseil-cpp's LICENSE at revision 677093525ed5a2f357482681a222274866088a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        },
+        {
+          "name": "LLVM libc++",
+          "present": true,
+          "licence": "Apache-2.0 WITH LLVM-exception",
+          "evidence": "third_party\\libc++\\src\\include (libc++ Hardening assertion)",
+          "fullText": "libcxx's LICENSE.TXT at revision cb9c06560a6821f4d8272805df1bb4eb39ba9a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
         }
       ]
     },
@@ -232,14 +239,21 @@
           "present": true,
           "licence": "BSD-3-Clause",
           "evidence": "ANGLE libGLESv2 Dynamic Link Library; 2.1.1 git hash: 1c89805903c1",
-          "fullText": "the package's LICENSE (reviewed-licences.json)"
+          "fullText": "the package's LICENSE, identical to LICENSE at ANGLE revision 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
         },
         {
           "name": "abseil-cpp",
           "present": true,
           "licence": "Apache-2.0",
           "evidence": "third_party\\abseil-cpp\\absl\\container\\internal\\raw_hash_set.h",
-          "fullText": "abseil-cpp's LICENSE in ANGLE's source at revision 1c89805903c1 (third_party/abseil-cpp)"
+          "fullText": "abseil-cpp's LICENSE at revision 677093525ed5a2f357482681a222274866088a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
+        },
+        {
+          "name": "LLVM libc++",
+          "present": true,
+          "licence": "Apache-2.0 WITH LLVM-exception",
+          "evidence": "third_party\\libc++\\src\\include (libc++ Hardening assertion)",
+          "fullText": "libcxx's LICENSE.TXT at revision cb9c06560a6821f4d8272805df1bb4eb39ba9a2c, which ANGLE's DEPS pins at 1c89805903c1 (THIRD-PARTY-NOTICES.md)"
         }
       ]
     },

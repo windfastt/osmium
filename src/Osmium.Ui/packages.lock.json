@@ -4,7 +4,7 @@
     "net10.0": {
       "Avalonia": {
         "type": "Direct",
-        "requested": "[12.2.0, 12.2.0]",
+        "requested": "[12.2.0, )",
         "resolved": "12.2.0",
         "contentHash": "vNIbw+ZTxNovR+L3kDHKWWOXUHBK2sJ3Oi6h0nfbbTeDFVpV+LTepV4safQ2rGqp4gGMTD4TxxS81rr5NPlQhw==",
         "dependencies": {
@@ -15,13 +15,13 @@
       },
       "Avalonia.BuildServices": {
         "type": "Direct",
-        "requested": "[12.0.0, 12.0.0]",
+        "requested": "[12.0.0, )",
         "resolved": "12.0.0",
         "contentHash": "mHSNmYzSl5TyclIJYDGqygGTTIf6tWOTr0ugKZ76kgRJT65JjmaWyzCB+tfVDVAIgMqpGY2hhQmkBM4rebqf4Q=="
       },
       "Avalonia.HarfBuzz": {
         "type": "Direct",
-        "requested": "[12.2.0, 12.2.0]",
+        "requested": "[12.2.0, )",
         "resolved": "12.2.0",
         "contentHash": "jbOrU/o03TWgl8Xrw0Bes/VXAcIZ0dhUKUvrsKUm1CafS6kaBZssWE1dbeBxyJDai7a693MrkgsCRVrKlpVSmg==",
         "dependencies": {
@@ -33,7 +33,7 @@
       },
       "Avalonia.Skia": {
         "type": "Direct",
-        "requested": "[12.2.0, 12.2.0]",
+        "requested": "[12.2.0, )",
         "resolved": "12.2.0",
         "contentHash": "+8byGyZ+FT8gvdOLli/Si+NfbhhFNHj3oRhvnZjyXygPXlh3liRZ5VgDKm85kXZ6Njq0HbR9NNGQPRLt6sAcYg==",
         "dependencies": {
@@ -45,7 +45,7 @@
       },
       "Avalonia.Themes.Fluent": {
         "type": "Direct",
-        "requested": "[12.2.0, 12.2.0]",
+        "requested": "[12.2.0, )",
         "resolved": "12.2.0",
         "contentHash": "YjQJdDq3oodw21stIFyk55yqacDBe6Tw0nfgZgFHklegHW01T5iPjLN8t4W9nLDZ6ezMCH4fHdvavxYmCzMQ3w==",
         "dependencies": {
@@ -54,7 +54,7 @@
       },
       "Avalonia.Win32": {
         "type": "Direct",
-        "requested": "[12.2.0, 12.2.0]",
+        "requested": "[12.2.0, )",
         "resolved": "12.2.0",
         "contentHash": "tM3aBAm184PuLrrScRgCUxcydsjoJ0zWDjTR/gyXSBsz9ryik/KnDhdbAdIKz0aunXP5E2hGkV21vUbAo7Cafg==",
         "dependencies": {

@@ -115,11 +115,20 @@ jobs:
           New-Item -ItemType Directory -Force artifacts | Out-Null
           # The publish restores for its runtime and the native compiler, whose packages follow the SDK, so it does not use
           # the committed lock file (it writes its own under obj); the packages it shares with the locked restore above were checked there.
-          $props = if ($env:MODE -eq 'fallback') { @('-p:PublishReadyToRun=true', '-p:SelfContained=true') } else { @('-p:PublishAot=true') }
-          $props += @('-p:NuGetLockFilePath=obj/publish.packages.lock.json', '--source', 'https://api.nuget.org/v3/index.json')
           foreach ($p in 'Osmium.Tray', 'Osmium.Ui') {
-            $extra = if ($env:MODE -eq 'fallback' -and $p -eq 'Osmium.Ui') { @('-p:PublishReadyToRunComposite=true') } else { @() }
-            dotnet publish src/$p -c Release -r ${{ matrix.rid }} -o $out @props @extra 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
+            # An explicit list of strings: one argument per element, nothing empty.
+            $publishArgs = [System.Collections.Generic.List[string]]::new()
+            $publishArgs.AddRange([string[]]@('publish', "src/$p", '-c', 'Release', '-r', '${{ matrix.rid }}', '-o', $out,
+              '-p:NuGetLockFilePath=obj/publish.packages.lock.json', '--source', 'https://api.nuget.org/v3/index.json'))
+            if ($env:MODE -eq 'fallback') {
+              $publishArgs.Add('-p:PublishReadyToRun=true')
+              $publishArgs.Add('-p:SelfContained=true')
+              if ($p -eq 'Osmium.Ui') { $publishArgs.Add('-p:PublishReadyToRunComposite=true') }
+            } else {
+              $publishArgs.Add('-p:PublishAot=true')
+            }
+            Write-Host "dotnet $($publishArgs -join ' ')"
+            & dotnet @publishArgs 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
             if ($LASTEXITCODE -ne 0) { throw "publish of $p failed" }
             if (Select-String -Path "artifacts/publish-$p.log" -Pattern 'warning IL' -Quiet) { throw "IL warnings in the publish of $p" }
           }
