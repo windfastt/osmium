@@ -109,6 +109,9 @@ public static partial class Probe
             foreach (var p in new[] { window, tray })
                 try { if (p is { HasExited: false }) p.Kill(entireProcessTree: true); } catch (InvalidOperationException) { } catch (Win32Exception) { }
             window?.Dispose();
+            // The steps' sample archives are large; their logs and screenshots stay.
+            try { if (Directory.Exists(Path.Combine(run, "work"))) Directory.Delete(Path.Combine(run, "work"), recursive: true); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { output.WriteLine($"note  {page}: its work folder stays: {e.Message}"); }
         }
         return failures;
     }

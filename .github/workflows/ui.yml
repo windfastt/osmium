@@ -381,6 +381,15 @@ jobs:
       - uses: actions/upload-artifact@v6
         if: always()
         with:
+          name: ui-accessibility-${{ matrix.rid }}
+          path: |
+            artifacts/selftest/uia/*.txt
+            artifacts/selftest/uia/*.log
+            artifacts/selftest/uia/run-*/*.log
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
           name: ui-selftest-screenshots-${{ matrix.rid }}
           path: artifacts/selftest
           if-no-files-found: ignore
