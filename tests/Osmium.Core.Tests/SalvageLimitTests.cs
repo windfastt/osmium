@@ -78,6 +78,26 @@ public sealed class SalvageLimitTests
     }
 
     [Fact]
+    public void ManyCopiesOfAnotherArchivesIndexAreSetAsideInTimeThatGrowsWithTheFile()
+    {
+        using var t = new TempDir();
+        string archive = Write(t.Sub("a.osa"), [("a.txt", "alpha"u8.ToArray()), ("b.txt", "beta"u8.ToArray())]);
+        // Another archive's index frame with its footer (it names that archive), and the same frame without one.
+        var other = File.ReadAllBytes(Write(t.Sub("o.osa"), [("other.txt", "gamma"u8.ToArray())]));
+        var otherIndex = IndexFrameOf(t.Sub("o.osa"));
+        byte[] withFooter = [.. otherIndex, .. other[^Osa.FooterSize..]];
+        const int n = 20_000;
+        string crafted = InsertBeforeIndex(archive, t.Sub("copies.osa"), Enumerable.Repeat(withFooter, n).Concat(Enumerable.Repeat(otherIndex, n)));
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions(), Ct);
+        clock.Stop();
+        Assert.Equal(2, res.FilesRecovered);
+        Assert.Equal(2 * n, res.Frames.Count(f => f.IsIndex && f.State == SalvageFrameState.Ignored));
+        // Each copy checked against every frame takes about half a minute here; well under a second when not.
+        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(10), $"{clock.Elapsed.TotalSeconds:N1} s");
+    }
+
+    [Fact]
     public void EveryAttemptToAuthenticateTheIndexIsCharged()
     {
         using var t = new TempDir();

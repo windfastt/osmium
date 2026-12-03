@@ -525,7 +525,7 @@ internal sealed class SalvageRun : IDisposable
     /// <param name="Span">How many bytes its blocks occupy, ending at <paramref name="BlocksEnd"/>.</param>
     /// <param name="BlocksEnd">Where its blocks end: where the index frame starts, or, with spare copies (container 1.1),
     /// where the spare copy of the index frame starts.</param>
-    private sealed record IndexCandidate(SalvageFrame Frame, ArchiveIndex Index, bool AtEnd, bool Vouched, long Span, long BlocksEnd);
+    private sealed record IndexCandidate(SalvageFrame Frame, ArchiveIndex Index, bool AtEnd, bool Vouched, long Span, long BlocksEnd, int Content);
 
     /// <summary>Where the blocks of the index in <paramref name="f"/> end: an index frame with a header copy's trailer
     /// just before it has its blocks end before its spare copy and the header copy (FORMAT §4.1).</summary>
@@ -552,8 +552,10 @@ internal sealed class SalvageRun : IDisposable
         // The frames that another archive's index lists are that archive's: they never stand for this archive's blocks.
         // Which frames those are is settled once this archive's index is chosen: a frame it places where its block
         // belongs is its own, whatever another index in the file lists (two archives can hold the same blocks).
-        var disowning = new List<IndexCandidate>();
-        void Disown(IndexCandidate c) => disowning.Add(c);
+        // Copies of one index are kept together: a crafted file can hold any number of them, and each is checked
+        // against the frames once per content, not once per copy.
+        var disowning = new Dictionary<int, List<IndexCandidate>>();
+        void Disown(IndexCandidate c) => (disowning.TryGetValue(c.Content, out var list) ? list : disowning[c.Content] = []).Add(c);
         void SettleDisowned(IndexCandidate? claimant)
         {
             // Where the index places its blocks, as RecoverFiles matches them: from the header's start.
@@ -563,13 +565,26 @@ internal sealed class SalvageRun : IDisposable
                 foreach (var b in frames)
                     if (b.Intact && Lists(claimant.Index, b) && b.Offset == baseOffset + claimant.Index.Blocks[(int)b.Number].Offset)
                         placed.Add(b);
-            foreach (var c in disowning)
+            foreach (var group in disowning.Values)
+            {
+                // Each copy claims the bytes before where its blocks end, as far back as its blocks span: both ends move
+                // forward together, so the first copy whose blocks end after a frame is the only one that can claim it.
+                var ends = group.Select(c => (End: c.BlocksEnd, Start: c.BlocksEnd - c.Span, c.Frame.Offset)).OrderBy(c => c.End).ToArray();
+                var listing = group[0].Index;
                 foreach (var b in frames)
-                    if (b.Intact && b.ForeignIndexOffset is null && !placed.Contains(b) && b.Offset >= c.BlocksEnd - c.Span && b.Offset < c.BlocksEnd
-                        && Lists(c.Index, b))
-                        b.ForeignIndexOffset = c.Frame.Offset;
+                {
+                    if (!b.Intact || b.ForeignIndexOffset is not null || placed.Contains(b)) continue;
+                    int lo = 0, hi = ends.Length;
+                    while (lo < hi)
+                    {
+                        int mid = (lo + hi) >>> 1;
+                        if (ends[mid].End > b.Offset) hi = mid; else lo = mid + 1;
+                    }
+                    if (lo < ends.Length && b.Offset >= ends[lo].Start && Lists(listing, b)) b.ForeignIndexOffset = ends[lo].Offset;
+                }
+            }
         }
-        var foreignIndexes = new List<IndexCandidate>();
+        var foreignIndexes = new Dictionary<int, IndexCandidate>(); // the first copy of each, by content
         // Copies of one index frame are decoded once, and at most MaxIndexCandidates different ones are: a crafted file
         // can hold any number of them, and each could take a whole decode. The frames a footer follows come first, the
         // one at the end of the file before all, so that the file list a footer points to is always among them.
@@ -610,12 +625,12 @@ internal sealed class SalvageRun : IDisposable
             // An encrypted index that authenticated is this archive's: its tag binds the exact header bytes.
             bool vouched = (footer is not null && idPrefix is not null) || f.Encrypted;
             long blocksEnd = BlocksEnd(f, index);
-            var candidate = new IndexCandidate(f, index, atEnd, vouched, Math.Clamp(span, 0, blocksEnd), blocksEnd);
+            var candidate = new IndexCandidate(f, index, atEnd, vouched, Math.Clamp(span, 0, blocksEnd), blocksEnd, known);
             if (foreign)
             {
                 f.Reject(SalvageFrameState.Ignored, "the footer after it names another archive");
                 Disown(candidate);
-                foreignIndexes.Add(candidate);
+                foreignIndexes.TryAdd(known, candidate);
             }
             else candidates.Add(candidate);
         }
@@ -623,13 +638,13 @@ internal sealed class SalvageRun : IDisposable
             _notes.Add($"More than {_o.MaxIndexCandidates} different file lists were found in this file; only the first "
                 + $"{_o.MaxIndexCandidates}, those a footer follows first, were checked.");
         // A copy of an index frame (a spare copy, container 1.1) belongs to the archive the index frame belongs to.
-        foreach (var c in candidates.Where(c => foreignIndexes.Any(o => c.Frame.SameContent(o.Frame))).ToList())
-        {
-            var of = foreignIndexes.First(o => c.Frame.SameContent(o.Frame));
-            c.Frame.Reject(SalvageFrameState.Ignored, $"a copy of the index at offset {of.Frame.Offset:N0}, whose footer names another archive");
-            Disown(c);
-            candidates.Remove(c);
-        }
+        foreach (var c in candidates)
+            if (foreignIndexes.TryGetValue(c.Content, out var of))
+            {
+                c.Frame.Reject(SalvageFrameState.Ignored, $"a copy of the index at offset {of.Frame.Offset:N0}, whose footer names another archive");
+                Disown(c);
+            }
+        candidates.RemoveAll(c => foreignIndexes.ContainsKey(c.Content));
 
         // Copies of one index count once; the best placed copy stands for them. The copy an index names as its spare
         // (container 1.1) is no sign of damage.
