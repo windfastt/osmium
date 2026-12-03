@@ -10,7 +10,7 @@ name: Compatibility
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, stack-compat]
   workflow_dispatch:
 
 permissions:
