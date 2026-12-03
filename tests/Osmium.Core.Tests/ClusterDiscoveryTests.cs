@@ -157,6 +157,22 @@ public class ClusterDiscoveryTests
         }
     }
 
+    /// <summary>Sends a fresh probe from a new socket and says whether an answer came within 700 ms.</summary>
+    private static async Task<bool> AnsweredAsync(ClusterKey key, IPEndPoint to)
+    {
+        using var s = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        await s.SendAsync(Probe(key, DateTimeOffset.UtcNow.ToUnixTimeSeconds()), to, Ct);
+        using var t = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        t.CancelAfter(TimeSpan.FromMilliseconds(700));
+        try
+        {
+            await s.ReceiveAsync(t.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (!Ct.IsCancellationRequested) { return false; }
+        catch (SocketException e) when (e.SocketErrorCode == SocketError.ConnectionReset) { return false; }
+    }
+
     [Fact]
     public async Task AWorkerBoundToOneAddressAnswersOnlyThere()
     {
@@ -166,11 +182,11 @@ public class ClusterDiscoveryTests
         var respond = Discovery.RespondAsync(key, 46510, "w", 2, null, cts.Token, IPAddress.Loopback, port, RandomNumberGenerator.GetBytes(16));
         try
         {
-            using var s = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
-            await s.SendAsync(Probe(key, DateTimeOffset.UtcNow.ToUnixTimeSeconds()), new IPEndPoint(IPAddress.Parse("127.0.0.2"), port), Ct);
-            using var t = CancellationTokenSource.CreateLinkedTokenSource(Ct);
-            t.CancelAfter(TimeSpan.FromMilliseconds(700));
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await s.ReceiveAsync(t.Token));
+            // Elsewhere on the loopback range: no answer. Windows reports the probe that reached no listener as a
+            // reset (socket error 10054) on this socket's next receive; that is no answer either.
+            Assert.False(await AnsweredAsync(key, new IPEndPoint(IPAddress.Parse("127.0.0.2"), port)));
+            // On the bound address: an answer.
+            Assert.True(await AnsweredAsync(key, new IPEndPoint(IPAddress.Loopback, port)));
         }
         finally
         {
