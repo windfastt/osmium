@@ -67,6 +67,37 @@ public class OrdinaryArchiveTests
         Assert.False(File.Exists(Path.Combine(dest, "a.txt")));
     }
 
+    /// <summary>1 MiB of other data, then a small file that is never selected, then <paramref name="links"/> hard links
+    /// to it.</summary>
+    private static byte[] ManyLinksTar(int links)
+    {
+        var filler = new byte[1 << 20];
+        new Random(3).NextBytes(filler);
+        var tar = new List<byte>(RawTar.Entry(RawTar.Header("filler.bin", size: filler.Length), filler));
+        tar.AddRange(RawTar.Entry(RawTar.Header("small.txt", size: Hello.Length), Hello));
+        for (int i = 0; i < links; i++) tar.AddRange(RawTar.Header($"links/l{i}.txt", '1', link: "small.txt"));
+        tar.AddRange(RawTar.End);
+        return [.. tar];
+    }
+
+    [Fact]
+    public void ManyTarHardLinksToAnUnselectedFileReadTheArchiveOnceMore()
+    {
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "links.tar", ManyLinksTar(40));
+        // The main pass and one more fit within 3 times the archive's size; a pass per link would not.
+        var limits = ImportLimits.Default with { MaxExpansionRatio = 3, ExpansionFloorBytes = 0, FreeSpaceReserveBytes = 0, FreeSpaceReserveFraction = 0 };
+        using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = limits }, Ct);
+        string dest = t.Sub("out");
+        var r = s.Extract(dest, new ArchiveExtractRequest { Select = i => i.Path.StartsWith("links/", StringComparison.Ordinal) }, null, Ct);
+        Assert.Empty(r.Errors);
+        Assert.Equal(0, r.LeftOut);
+        var written = Directory.GetFiles(Path.Combine(dest, "links"));
+        Assert.Equal(40, written.Length);
+        Assert.All(written, f => Assert.Equal(Hello, File.ReadAllBytes(f)));
+        Assert.False(File.Exists(Path.Combine(dest, "small.txt")));
+    }
+
     [Fact]
     public void ATarHardLinkWhoseFileIsSkippedStillExtracts()
     {

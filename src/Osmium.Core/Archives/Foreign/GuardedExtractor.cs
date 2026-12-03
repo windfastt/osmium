@@ -42,12 +42,18 @@ internal sealed class GuardedExtractor : IEntrySink
     private readonly HashSet<string> _createdDirSet = new(TargetNames.DefaultComparer);
     private readonly List<(ForeignEntry Entry, string Path)> _dirEntries = [];
     private readonly Dictionary<string, (string Path, string? Identity)> _filesByArchivePath = new(StringComparer.Ordinal);
+    /// <summary>The first copy written for each file entry that hard links name (<see cref="ForeignEntry.LinkTargetIndex"/>):
+    /// later links to the same file copy it instead of reading the archive again.</summary>
+    private readonly Dictionary<int, (string Path, string? Identity)> _linkCopies = [];
     private readonly Dictionary<string, int> _copies = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _errors = [], _warnings = [];
     private readonly List<ExtractedFile> _out = [];
     private string? _currentPart, _lastIdentity;
     private long _sinceFreeCheck;
     private int _ok, _failed, _existing, _unsafe, _links, _unsupported, _renamed, _unverified, _foldersFailed;
+
+    /// <summary>True when this run wrote a file under the archive path <paramref name="key"/> (normalized).</summary>
+    internal bool Wrote(string key) => _filesByArchivePath.ContainsKey(key);
 
     /// <param name="reservedTargets">Relative paths (as the archive names them, after the prefix) of every selected
     /// file and folder, when the listing is complete: their own names, which a free name never takes.</param>
@@ -181,8 +187,11 @@ internal sealed class GuardedExtractor : IEntrySink
         if (e.Type == EntryType.HardLink)
         {
             string? key = e.LinkTarget is { } lt && EntryNames.Normalize(lt, int.MaxValue, out var ln) is null ? ln : null;
+            bool found = e.LinkTargetIndex is { } ti
+                ? _linkCopies.TryGetValue(ti, out hardLinkSource)
+                : key is not null && _filesByArchivePath.TryGetValue(key, out hardLinkSource);
             // A file this run did not write (not selected, or skipped) is copied from the archive when the format can.
-            if ((key is null || !_filesByArchivePath.TryGetValue(key, out hardLinkSource)) && open is null)
+            if (!found && open is null)
             {
                 Refuse(ref _links, e, $"a hard link to '{e.LinkTarget}', which is not a file this extraction wrote; links are never created");
                 return;
@@ -251,6 +260,8 @@ internal sealed class GuardedExtractor : IEntrySink
                     using (content.Stream) Write(e, target, replace, renamed, content);
                 }
                 catch (EntryDataException) { } // counted and reported; the archive's own pass goes on
+                if (e.LinkTargetIndex is { } ti && _out.Count > 0 && _out[^1].Index == e.Index)
+                    _linkCopies.TryAdd(ti, (_out[^1].Path, _lastIdentity));
             }
             else
             {

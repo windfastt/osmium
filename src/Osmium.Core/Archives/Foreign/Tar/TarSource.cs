@@ -148,6 +148,8 @@ internal sealed class TarSource : ForeignSource
         long nameChars = 0;
         int index = 0, unverified = 0;
         bool damaged = false;
+        // Selected hard links whose file this run did not write: served after the main pass, by one more pass.
+        var pending = new List<(ForeignEntry Link, string Rel)>();
         try
         {
             Pass(op.Guard, read => op.Read(read - op.ArchiveBytesRead), (reader, header) =>
@@ -160,11 +162,15 @@ internal sealed class TarSource : ForeignSource
                 if (op.Selected(e) is not { } rel) return true;
                 if (e.HasData) unverified++;
                 Func<EntryContent>? open = e.HasData ? () => new EntryContent(reader.OpenData(), Verified: false) : null;
-                // A hard link whose file this run did not write (not selected, or skipped) is read again from the
-                // archive's bytes of that file.
-                if (e.Type == EntryType.HardLink && e.LinkTarget is { } lt && EntryNames.Normalize(lt, int.MaxValue, out var target) is null
+                // A hard link whose file this run did not write (not selected, or skipped) waits for the pass after
+                // this one, which reads the files such links name once, in archive order.
+                if (e.Type == EntryType.HardLink && op.Sink is GuardedExtractor writer && e.LinkTarget is { } lt
+                    && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && !writer.Wrote(target!)
                     && files.TryGetValue(target!, out int targetIndex))
-                    open = () => new EntryContent(DataOf(targetIndex, op.Guard), Verified: false);
+                {
+                    pending.Add((e.WithLinkTarget(targetIndex), rel));
+                    return true;
+                }
                 op.Sink.Accept(e, rel, open);
                 return true;
             }, onEnd: ex =>
@@ -186,10 +192,66 @@ internal sealed class TarSource : ForeignSource
             if (ex is not EntryDataException)
                 op.Sink.Damaged($"{DisplayText.Escape(Name)}: damaged data ({DisplayText.Message(ForeignErrors.Reason(reason))}); the rest of the archive could not be read");
         }
+        // The files these links name come before them, so they are read even when the archive is damaged later on.
+        if (pending.Count > 0) ServeLinks(op, pending);
         if (listed is not null && !damaged) SetEntries(listed, complete: true);
         if (op.Sink is EntryTester && unverified > 0 && !damaged)
             op.Sink.Warn($"{Count(unverified)} file(s) have no stored checksum; the archive's structure was read completely"
                 + (_compression == StreamCompression.None ? "." : $" and its {StreamCodecs.Name(_compression)} checks passed."));
+    }
+
+    /// <summary>
+    /// Writes the hard links whose files the main pass did not write, from one more pass over the archive that reads
+    /// the files they name in archive order (counted against the limits, and in the check before decoding by
+    /// <see cref="DecodedBeyond"/>). Links to the same file after the first copy that file.
+    /// </summary>
+    private void ServeLinks(Operation op, List<(ForeignEntry Link, string Rel)> pending)
+    {
+        CountingStream? decoded = null;
+        TarHeaderReader? reader = null;
+        int at = -1;
+        bool used = false;
+        try
+        {
+            foreach (var (link, rel) in pending.OrderBy(p => p.Link.LinkTargetIndex!.Value))
+                op.Sink.Accept(link, rel, () => new EntryContent(Data(link.LinkTargetIndex!.Value), Verified: false));
+        }
+        finally { decoded?.Dispose(); }
+
+        Stream Data(int index)
+        {
+            // Only when an earlier copy of the same file failed: that file is read again on its own.
+            if (index < at || index == at && used) return DataOf(index, op.Guard);
+            if (reader is null)
+            {
+                decoded = new CountingStream(StreamCodecs.Open(_compression, new FileSlice(_handle, 0, FileLength), Options.Limits, Name, op.Token), op.Guard);
+                reader = new TarHeaderReader(decoded);
+            }
+            for (; at < index; at++)
+                if (reader.Next() is null) throw new Osmium.Core.Pipeline.CorruptDataException("damaged data (the archive changed since it was read)");
+            used = true;
+            return reader.OpenData();
+        }
+    }
+
+    /// <summary>Selected hard links whose file is not selected are read by one more pass over the archive, up to the
+    /// furthest such file.</summary>
+    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted)
+    {
+        var selected = chosen.Select(e => e.Index).ToHashSet();
+        var files = new Dictionary<string, int>(StringComparer.Ordinal);
+        int furthest = -1;
+        foreach (var e in Entries)
+        {
+            if (e.HasData && EntryNames.Normalize(e.Path, int.MaxValue, out var own) is null) files[own!] = e.Index;
+            else if (e.Type == EntryType.HardLink && selected.Contains(e.Index) && e.LinkTarget is { } lt
+                && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && files.TryGetValue(target!, out int t) && !selected.Contains(t))
+                furthest = Math.Max(furthest, t);
+        }
+        long work = 0;
+        for (int i = 0; i <= furthest; i++)
+            if (Entries[i].HasData) work = LimitGuard.Add(work, Math.Max(0, Entries[i].Size ?? 0));
+        return work;
     }
 
     /// <summary>The data of the entry at <paramref name="index"/>, from a second pass over the archive (its bytes

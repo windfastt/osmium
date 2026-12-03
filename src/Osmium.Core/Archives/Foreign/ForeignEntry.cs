@@ -19,6 +19,9 @@ internal sealed class ForeignEntry
     public string? Method { get; init; }
     /// <summary>A link's target as stored (display; for TAR hard links, the archive path of the file it names).</summary>
     public string? LinkTarget { get; init; }
+    /// <summary>For a TAR hard link served after the main pass: the index of the file entry it names, whose data comes
+    /// with the link (see <see cref="WithLinkTarget"/>).</summary>
+    public int? LinkTargetIndex { get; init; }
     public bool ReadOnly { get; init; }
     public bool Hidden { get; init; }
     /// <summary>Why this entry cannot be extracted (sparse, device, a method Osmium cannot read…): SkippedUnsupported.</summary>
@@ -32,8 +35,16 @@ internal sealed class ForeignEntry
     public ForeignEntry Refused(string unsupported) => new()
     {
         Index = Index, Path = Path, Type = Type, Size = Size, PackedSize = PackedSize, ModifiedUtc = ModifiedUtc,
-        Encrypted = Encrypted, Method = Method, LinkTarget = LinkTarget, ReadOnly = ReadOnly, Hidden = Hidden,
-        Unsupported = unsupported, Unsafe = Unsafe,
+        Encrypted = Encrypted, Method = Method, LinkTarget = LinkTarget, LinkTargetIndex = LinkTargetIndex, ReadOnly = ReadOnly,
+        Hidden = Hidden, Unsupported = unsupported, Unsafe = Unsafe,
+    };
+
+    /// <summary>A copy of a hard link that names the file entry at <paramref name="index"/>.</summary>
+    public ForeignEntry WithLinkTarget(int index) => new()
+    {
+        Index = Index, Path = Path, Type = Type, Size = Size, PackedSize = PackedSize, ModifiedUtc = ModifiedUtc,
+        Encrypted = Encrypted, Method = Method, LinkTarget = LinkTarget, LinkTargetIndex = index, ReadOnly = ReadOnly,
+        Hidden = Hidden, Unsupported = Unsupported, Unsafe = Unsafe,
     };
 
     public ArchiveItem ToItem() => new(Index, Path, Type == EntryType.Directory, Type == EntryType.Directory ? null : Size,
