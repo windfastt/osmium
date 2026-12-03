@@ -51,8 +51,8 @@ Which algorithms the planner may use, and their resource limits.
 | **Allow Brotli**<br> | on |  |  |
 | **Allow BZip2**<br> | on |  |  |
 | **CM model memory**<br>log2 of 64-byte table lines: 20 = 64 MiB, 22 = 256 MiB, 24 = 1 GiB. 0 = profile default. Extraction needs the same memory. | 0 | 0 – 24 | advanced |
-| **LZMA dictionary**<br>0 = profile default. | 0 | 0 – 512 MiB | advanced |
-| **Zstandard level**<br>0 = profile default. | 0 | 0 – 22 | advanced |
+| **LZMA dictionary**<br>0 = profile default. A default, not a ceiling: highly repetitive files use at least 64 MiB, which finds their long repeats. | 0 | 0 – 512 MiB | advanced |
+| **Zstandard level**<br>0 = profile default. A default, not a ceiling: highly repetitive files use at least level 19 with long-distance matching, and a trial on incompressible files uses level 19. | 0 | 0 – 22 | advanced |
 
 ## Filters
 

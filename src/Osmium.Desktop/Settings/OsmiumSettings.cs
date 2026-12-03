@@ -85,9 +85,9 @@ public sealed class CodecSettings
     [Setting("Allow BZip2", Order = 5)] public bool AllowBzip2 { get; set; } = true;
     [Setting("CM model memory", Description = "log2 of 64-byte table lines: 20 = 64 MiB, 22 = 256 MiB, 24 = 1 GiB. 0 = profile default. Extraction needs the same memory.", Min = 0, Max = 24, Order = 6, Advanced = true)]
     public int CmMemoryBits { get; set; }
-    [Setting("LZMA dictionary", Description = "0 = profile default.", Min = 0, Max = 512, Unit = " MiB", Order = 7, Advanced = true)]
+    [Setting("LZMA dictionary", Description = "0 = profile default. A default, not a ceiling: highly repetitive files use at least 64 MiB, which finds their long repeats.", Min = 0, Max = 512, Unit = " MiB", Order = 7, Advanced = true)]
     public int LzmaDictMiB { get; set; }
-    [Setting("Zstandard level", Description = "0 = profile default.", Min = 0, Max = 22, Order = 8, Advanced = true)]
+    [Setting("Zstandard level", Description = "0 = profile default. A default, not a ceiling: highly repetitive files use at least level 19 with long-distance matching, and a trial on incompressible files uses level 19.", Min = 0, Max = 22, Order = 8, Advanced = true)]
     public int ZstdLevel { get; set; }
 }
 
