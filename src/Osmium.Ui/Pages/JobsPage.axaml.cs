@@ -121,8 +121,6 @@ public partial class JobsPage : UserControl, IPage
         root.Bind(MarginProperty, this.GetResourceObservable("PagePadding"));
         Content = root;
 
-        _jobs.Changed += Refresh;
-        Host.Staging.Changed += RefreshBanners;
         _timer.Tick += (_, _) => { if (IsEffectivelyVisible) UpdateRunning(); else _timer.Stop(); };
         SizeChanged += (_, e) => SetWide(e.NewSize.Width >= 1000);
         Refresh();
@@ -361,8 +359,20 @@ public partial class JobsPage : UserControl, IPage
 
     public void Activated() => Refresh();
 
+    // The host outlives the window: the page listens only while it is shown, so a closed window can be collected.
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        _jobs.Changed += Refresh;
+        Host.Staging.Changed += RefreshBanners;
+        Refresh();
+        RefreshBanners();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        _jobs.Changed -= Refresh;
+        Host.Staging.Changed -= RefreshBanners;
         _timer.Stop();
         base.OnDetachedFromVisualTree(e);
     }

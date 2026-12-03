@@ -178,7 +178,6 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         AddHandler(DragDrop.DragLeaveEvent, (_, _) => _list.DropHighlight = false);
         AddHandler(DragDrop.DropEvent, (_, _) => _list.DropHighlight = false, RoutingStrategies.Tunnel);
         AddHandler(KeyDownEvent, OnPasteKey, RoutingStrategies.Tunnel);
-        host.Settings.Changed += OnSettingsChanged;
         SizeChanged += (_, e) => SetWide(e.NewSize.Width >= 1000);
         ApplyFormat();
         UpdateRecycleLine();
@@ -536,7 +535,19 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         }
         var dialog = new TuneDialog(Host, r.Path, _patches.GetValueOrDefault(r.Path), ProfileName, deep);
         await dialog.ShowModalAsync();
+        ApplyTuned(r.Path, dialog.Pipeline);
     }
+
+    /// <summary>The Tune dialog's pipeline (chosen with OK) becomes the file's patch; Cancel (null) changes nothing.</summary>
+    internal void ApplyTuned(string path, string? pipeline)
+    {
+        if (pipeline is null || !_rows.Any(x => string.Equals(x.Path, path, StringComparison.OrdinalIgnoreCase))) return;
+        _patches[path] = pipeline;
+        RefreshPlans();
+    }
+
+    /// <summary>The patches as the job will get them (tests).</summary>
+    internal IReadOnlyList<Rule> Patches => JobPatches();
 
     private async Task SavePatchAsRuleAsync()
     {
@@ -693,8 +704,17 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         catch (Exception e) when (e is HostUnavailableException or System.Text.Json.JsonException or InvalidDataException) { }
     }
 
+    // The host outlives the window: the page listens only while it is shown, so a closed window can be collected.
+    protected override void OnAttachedToVisualTree(VisualTreeAttachmentEventArgs e)
+    {
+        base.OnAttachedToVisualTree(e);
+        Host.Settings.Changed += OnSettingsChanged;
+        OnSettingsChanged();
+    }
+
     protected override void OnDetachedFromVisualTree(VisualTreeAttachmentEventArgs e)
     {
+        Host.Settings.Changed -= OnSettingsChanged;
         _analyzeCts?.Cancel();
         base.OnDetachedFromVisualTree(e);
     }

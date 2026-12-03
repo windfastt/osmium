@@ -266,6 +266,24 @@ public sealed class CompressPageTests : IDisposable
     });
 
     [Fact]
+    public Task ATunedPipelineBecomesTheFilesPatchAndCancelChangesNothing() => Headless.Run(() =>
+    {
+        var w = Open(HostLink.Offline(), "light");
+        var page = w.CompressPage;
+        page.AddPaths(_files);
+        page.ApplyTuned(_files[0], null);
+        Assert.Empty(page.Patches);
+        page.ApplyTuned(_files[0], "lzma");
+        var rule = Assert.Single(page.Patches);
+        Assert.Equal("lzma", rule.Actions.Pipeline);
+        Assert.Equal(Path.GetFileName(_files[0]), rule.Match.Path);
+        Assert.Equal("Patched: lzma", page.List.Rows.OfType<CompressRow>().First(r => r.Path == _files[0]).Plan);
+        page.ApplyTuned(Path.Combine(_root, "not listed.txt"), "zstd");
+        Assert.Single(page.Patches);
+        w.Close();
+    });
+
+    [Fact]
     public Task TwoInputsWithTheSameNameGetTheirOwnPatches() => Headless.Run(() =>
     {
         string a = Path.Combine(_root, "a"), b = Path.Combine(_root, "b");
