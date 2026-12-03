@@ -93,6 +93,7 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(ExitAppRequest), "exit-app")]
 [JsonDerivedType(typeof(MayExitRequest), "may-exit")]
 [JsonDerivedType(typeof(WindowLog), "window-log")]
+[JsonDerivedType(typeof(SelfTestRequest), "selftest")]
 public abstract record LinkMessage
 {
     public long Id { get; init; }
@@ -224,6 +225,11 @@ public sealed record ExitAppRequest(bool Confirm) : LinkMessage;
 public sealed record MayExitRequest : LinkMessage;
 /// <summary>The window's log lines, forwarded to the tray's log.</summary>
 public sealed record WindowLog(IReadOnlyList<LogEntry> Entries) : LinkMessage;
+/// <summary>A self-test run's request to the tray process (refused unless the link is in self-test mode):
+/// <c>shoot-tray-menu</c> and <c>shoot-tray-frames</c> (<see cref="Data"/>: the PNG's file name; the reply's text is
+/// "width height"), <c>tray-stats</c> (private bytes and handle counts) and <c>hand-over</c> (<see cref="Data"/>: the
+/// window's failure count, then the queued tray checks, one per line).</summary>
+public sealed record SelfTestRequest(string Action, string? Data) : LinkMessage;
 
 // ------------------------------------------------------------------ the data the messages carry
 

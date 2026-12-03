@@ -266,6 +266,52 @@ public class LinkTests
     }
 
     [Fact]
+    public void SelfTestRequestsAreRefusedOutsideASelfTestRun()
+    {
+        using var rig = Linked();
+        bool called = false;
+        rig.Host.SelfTestHandler = _ => { called = true; return new Done(); };
+        Assert.IsType<Failed>(Ask(rig, new SelfTestRequest("shoot-tray-menu", "tray-menu.png")));
+        Assert.IsType<Failed>(Ask(rig, new SelfTestRequest("hand-over", "0")));
+        Assert.False(called);
+    }
+
+    [Fact]
+    public void TheTrayChecksOfASelfTestRunReportEachPath()
+    {
+        var lines = new List<string>();
+        SelfTest.TraySteps.Line = lines.Add;
+        try
+        {
+            string dir = Path.Combine(AppContext.BaseDirectory, "test-work", "tray-steps-" + Guid.NewGuid().ToString("N")[..6]);
+            Directory.CreateDirectory(dir);
+            string there = Path.Combine(dir, "there.txt"), gone = Path.Combine(dir, "gone.txt");
+            File.WriteAllText(there, "x");
+            Assert.True(SelfTest.TraySteps.Run($"ExpectFilesExist: {there}"));
+            Assert.True(SelfTest.TraySteps.Run($"ExpectFilesGone: {gone}"));
+            Assert.True(SelfTest.TraySteps.Run($"ExpectFilesExist: {there}|{gone}"));
+            Assert.True(SelfTest.TraySteps.Run("KillWindowWithPendingQuestion: 0f8fad5b-d9cb-469f-a165-70867728950e"));
+            Assert.False(SelfTest.TraySteps.Run("NoSuchCheck: x"));
+            Assert.StartsWith("ok", lines[0], StringComparison.Ordinal);
+            Assert.StartsWith("ok", lines[1], StringComparison.Ordinal);
+            Assert.StartsWith("FAIL", lines[2], StringComparison.Ordinal);
+            Assert.StartsWith("skip", lines[3], StringComparison.Ordinal); // no window process runs here
+            Assert.StartsWith("FAIL", lines[4], StringComparison.Ordinal);
+            Directory.Delete(dir, recursive: true);
+        }
+        finally { SelfTest.TraySteps.Line = null; }
+    }
+
+    [Fact]
+    public void ASelfTestRunNamesItsOutputAndTheme()
+    {
+        var cmd = Desktop.Shell.AppCommand.Parse(["--selftest-ui", "out", "dark"]);
+        Assert.Equal(("selftest", "out"), (cmd.Kind, cmd.Arg));
+        Assert.Equal(["dark"], cmd.Paths!);
+        Assert.Null(Desktop.Shell.AppCommand.Parse(["--selftest-ui", "out"]).Paths);
+    }
+
+    [Fact]
     public void ExitNamesTheWindowsRunningOperations()
     {
         var window = new RecordingWindow { RunningOperations = ["Lab run"] };

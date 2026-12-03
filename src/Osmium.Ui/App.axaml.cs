@@ -53,6 +53,7 @@ public sealed class App : Application
         Tokens.Install(Resources);
         foreach (var fluent in Styles.OfType<Avalonia.Themes.Fluent.FluentTheme>()) Tokens.Apply(fluent);
         ThemeFollower.Start(this);
+        WindowChrome.Install();
     }
 
     public override void OnFrameworkInitializationCompleted()

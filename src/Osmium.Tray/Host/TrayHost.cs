@@ -154,10 +154,13 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         ApplyRuntimeSettings();
         ShowUnfinishedExtractions();
         if (Command.Kind == "invoke") HandleMessage(new IpcMessage { Verb = Command.Verb, Profile = Command.Profile, Args = Command.Paths ?? [] });
-        else if (Command.Kind is not ("tray" or "selftest")) ShowMain();
+        else if (Command.Kind != "tray") ShowMain();
         AppLog.Info($"Osmium started ({(AppPaths.Portable ? "portable" : "installed")})");
         foreach (var w in _store.Warnings) AppLog.Warn("settings: " + w);
     }
+
+    /// <summary>Answers a self-test run's requests; null outside a self-test run (they are refused).</summary>
+    internal Func<SelfTestRequest, LinkMessage>? SelfTestHandler { get; set; }
 
     /// <summary>rules.json was saved: the window loads it again where it shows it.</summary>
     public void RulesSaved() => Pushed?.Invoke(new RulesChanged());

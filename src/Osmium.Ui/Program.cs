@@ -7,6 +7,7 @@ using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Osmium.Core.Serialization;
 using Osmium.Desktop.Link;
+using Osmium.Desktop.Settings;
 using Osmium.Ui.Host;
 using Osmium.Ui.Shell;
 
@@ -83,6 +84,10 @@ internal static partial class Program
                 return 0;
         }
 
+        // A self-test run's window keeps to the run's folder, as its tray process does (honoured only after a self-test
+        // handshake).
+        if (connection.Mode == LinkMode.SelfTest && parsed.SelfTest && parsed.SelfTestOut is { } runOut)
+            AppPaths.Override = Path.Combine(Path.GetFullPath(runOut), "data");
         ModuleCheck.CheckThisProcess(trayProcess: false); // its lines reach the tray's log once the window runs
         var host = HostLink.ConnectBeforeUi(connection.Transport!, connection.Mode);
         MainWindow.StartOsmium = () => ProgramStarter.Start(ProgramFiles.Tray, "--tray")?.Handle.Dispose();
@@ -94,6 +99,10 @@ internal static partial class Program
             life.Attach(desktop);
             life.Start();
             AppLog.Info("Osmium's window is linked.");
+            // Self-test switches count only when the tray's handshake said self-test.
+            if (connection.Mode == LinkMode.SelfTest && parsed.SelfTest && parsed.SelfTestOut is { } outDir)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() => SelfTest.SelfTest.RunLinked(host, life, outDir, parsed.SelfTestDark),
+                    Avalonia.Threading.DispatcherPriority.Background);
         };
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
     }

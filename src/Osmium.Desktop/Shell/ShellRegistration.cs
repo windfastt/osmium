@@ -174,7 +174,7 @@ public sealed record AppCommand(string Kind, string? Verb = null, string? Profil
         {
             case "--tray": return new("tray");
             case "--quit": return new("quit");
-            case "--selftest-ui": return new("selftest", Arg: args.Length > 1 ? args[1] : "selftest");
+            case "--selftest-ui": return new("selftest", Arg: args.Length > 1 ? args[1] : "selftest", Paths: args.Length > 2 ? args[2..] : null);
             case "--register":
             case "--unregister":
             {

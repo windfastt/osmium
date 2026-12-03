@@ -49,6 +49,11 @@ public class WindowHostTests
         Assert.Null(WindowArgs.Parse([]).Link);
         Assert.Equal(new WindowArgs(null, false, true, "out.log"), WindowArgs.Parse(["--smoke-alone", "out.log"]));
         Assert.Equal(new WindowArgs(null, false, true, null), WindowArgs.Parse(["--smoke-alone"]));
+        var run = WindowArgs.Parse(["--link", "x.link", "--selftest-window", "--selftest-out", "out", "--selftest-dark"]);
+        Assert.Equal(("out", true), (run.SelfTestOut, run.SelfTestDark));
+        // Without the self-test switch, the run's folder and theme are not taken.
+        var plain = WindowArgs.Parse(["--link", "x.link", "--selftest-out", "out", "--selftest-dark"]);
+        Assert.Equal((null, false), (plain.SelfTestOut, plain.SelfTestDark));
     }
 
     [Fact]

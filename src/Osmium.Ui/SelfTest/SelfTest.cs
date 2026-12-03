@@ -32,21 +32,31 @@ internal static partial class SelfTest
     /// <summary>Layout checks; run after the "About dialog" step.</summary>
     static partial void LayoutSteps(SelfTestContext ctx);
 
+    /// <summary>Set for a run in a real window process on Windows: shots capture the real windows and the UI thread is
+    /// pumped through the platform's message loop (headless, it only runs the dispatcher's jobs and captures nothing).</summary>
+    internal static bool Live { get; set; }
+
     /// <summary>Runs every step; the exit code is 0 when none failed. <paramref name="host"/> is the window half of
     /// the isolated self-test link.</summary>
-    public static int Run(HostLink host, string outDir, bool dark)
+    public static int Run(HostLink host, string outDir, bool dark) => Run(host, outDir, dark, out _);
+
+    private static int Run(HostLink host, string outDir, bool dark, out SelfTestContext context)
     {
         Directory.CreateDirectory(outDir);
-        var temp = Path.Combine(Path.GetTempPath(), "osmium-selftest-" + Guid.NewGuid().ToString("N")[..6]);
+        // The run's own temporary folder (the sample folder among it), inside the run's output, deleted at the end.
+        var temp = Path.Combine(Path.GetFullPath(outDir), "work-" + Guid.NewGuid().ToString("N")[..6]);
         Directory.CreateDirectory(temp);
-        var ctx = new SelfTestContext(host, dark, temp, outDir);
+        var ctx = context = new SelfTestContext(host, dark, temp, outDir);
         Ui.Unattended = m => ctx.Problem("message box: " + m);
         try
         {
+            WindowSteps(ctx);
             CompressSteps(ctx);
             ArchiveSteps(ctx);
             PageSteps(ctx);
+            DialogSteps(ctx);
             LayoutSteps(ctx);
+            ProcessSteps(ctx);
         }
         finally
         {
@@ -54,6 +64,29 @@ internal static partial class SelfTest
             try { Directory.Delete(temp, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
         return ctx.Failures == 0 ? 0 : 1;
+    }
+
+    /// <summary>
+    /// The run in a real window process started by a tray process in self-test mode: every step, then the hand-over
+    /// (the window's failure count and the queued tray checks), then the window process exits. The tray process runs
+    /// its checks and ends the run.
+    /// </summary>
+    internal static void RunLinked(HostLink host, WindowHost life, string outDir, bool dark)
+    {
+        Live = OperatingSystem.IsWindows();
+        // The steps close and reopen the main window: the process must not linger out meanwhile.
+        using var running = host.BeginOperation("Self-test");
+        // The tray process opens the main window as a forwarded show does; the steps start once its first frame is
+        // there, so the show never lands in the middle of a step.
+        var until = DateTime.UtcNow.AddSeconds(30);
+        var idle = new SelfTestContext(host, dark, outDir, outDir);
+        while (FirstFrames().Count == 0 && DateTime.UtcNow < until) idle.Pump();
+        int code = Run(host, outDir, dark, out var ctx);
+        string handOver = string.Join("\n", [ctx.Failures.ToString(System.Globalization.CultureInfo.InvariantCulture), .. ctx.Tray.Queued]);
+        var sent = host.RequestAsync(new SelfTestRequest("hand-over", handOver));
+        try { ctx.WaitFor(() => sent.IsCompleted, TimeSpan.FromSeconds(30)); }
+        catch (TimeoutException) { AppLog.Error("Self-test: the tray process did not take the hand-over."); }
+        _ = life.ExitAsync(code);
     }
 }
 
@@ -81,7 +114,16 @@ internal sealed class SelfTestContext
     public HostLink Host { get; }
 
     /// <summary>The main window, hosted at <see cref="SelfTest.MainClient"/>.</summary>
-    public MainWindow Main => _main ??= Host.EnsureMain();
+    public MainWindow Main
+    {
+        get
+        {
+            if (_main is { } open) return open;
+            var w = Host.EnsureMain();
+            w.Closed += (_, _) => { if (ReferenceEquals(_main, w)) _main = null; };
+            return _main = w;
+        }
+    }
 
     public bool Dark { get; }
     /// <summary>"light" or "dark", as the manifest names it.</summary>
@@ -133,12 +175,54 @@ internal sealed class SelfTestContext
 
     internal void Problem(string text) => _problems.Add(text);
 
-    /// <summary>Captures <paramref name="c"/> to &lt;id&gt;.png (&lt;id&gt;-dark.png in the dark run) and lists it in
-    /// the manifest with <paramref name="caption"/>.</summary>
-    public void Shoot(Control c, string id, string caption)
+    /// <summary>Captures <paramref name="c"/> (a window's client area, or a control in it) to &lt;id&gt;.png
+    /// (&lt;id&gt;-dark.png in the dark run) and lists it in the manifest with <paramref name="caption"/>.</summary>
+    public void Shoot(Control c, string id, string caption) => Shoot(c, id, caption, frame: false, review: false);
+
+    /// <summary>Captures <paramref name="w"/> with its title bar and border (the <c>chrome-*</c> shots).</summary>
+    public void ShootChrome(Window w, string id, string caption) => Shoot(w, id, caption, frame: true, review: false);
+
+    /// <summary>Captures <paramref name="c"/> into the <c>review</c> folder for the visual review only: never listed in
+    /// the manifests, which feed the product page.</summary>
+    public void ShootForReview(Control c, string id) => Shoot(c, id, "", frame: false, review: true);
+
+    private void Shoot(Control c, string id, string caption, bool frame, bool review)
     {
         string file = id + (Dark ? "-dark" : "") + ".png";
-        _shots.Add(new SelfTestManifest.Shot(file, (int)c.Bounds.Width, (int)c.Bounds.Height, Theme, caption));
+        int w = (int)c.Bounds.Width, h = (int)c.Bounds.Height;
+        if (SelfTest.Live && OperatingSystem.IsWindows())
+        {
+            Settle();
+            string folder = review ? Path.Combine(_outDir, "review") : _outDir;
+            Directory.CreateDirectory(folder);
+            if (Capture.Shoot(c, Path.Combine(folder, file), frame ? Capture.Area.Frame : Capture.Area.Client, out var problem) is not { } size)
+            {
+                Problem($"{id} was not captured: {problem}");
+                return;
+            }
+            (w, h) = size;
+        }
+        if (!review) _shots.Add(new SelfTestManifest.Shot(file, w, h, Theme, caption));
+    }
+
+    /// <summary>A shot the tray process writes into the output folder (<paramref name="action"/>: shoot-tray-menu or
+    /// shoot-tray-frames), listed in the manifest.</summary>
+    public void ShootTray(string action, string id, string caption)
+    {
+        string file = id + (Dark ? "-dark" : "") + ".png";
+        var asked = Host.RequestAsync(new SelfTestRequest(action, file));
+        WaitFor(() => asked.IsCompleted, TimeSpan.FromSeconds(30));
+        if (asked.IsCompletedSuccessfully && asked.Result is TextReply { Text: var text } && text.Split(' ') is [var a, var b]
+            && int.TryParse(a, System.Globalization.CultureInfo.InvariantCulture, out int w) && int.TryParse(b, System.Globalization.CultureInfo.InvariantCulture, out int h))
+            _shots.Add(new SelfTestManifest.Shot(file, w, h, Theme, caption));
+        else Problem($"{id}: the tray process did not capture it ({(asked.IsCompletedSuccessfully ? (asked.Result as Failed)?.Reason : null) ?? "no answer"})");
+    }
+
+    /// <summary>Lets layout and rendering finish before a capture.</summary>
+    private void Settle()
+    {
+        var until = DateTime.UtcNow.AddMilliseconds(350);
+        while (DateTime.UtcNow < until) Pump();
     }
 
     /// <summary>Shows the main window at <see cref="SelfTest.MainClient"/> on the Compress page.</summary>
@@ -168,12 +252,23 @@ internal sealed class SelfTestContext
         {
             if (DateTime.UtcNow > until) throw new TimeoutException($"Not done within {timeout.TotalSeconds:0} s.");
             Pump();
-            Thread.Sleep(10);
+            if (!SelfTest.Live) Thread.Sleep(10);
         }
     }
 
-    /// <summary>Runs the UI thread's pending work.</summary>
-    public void Pump() => Dispatcher.UIThread.RunJobs();
+    /// <summary>Runs the UI thread's pending work: in a live run, the platform's messages for a moment too (input,
+    /// layout, rendering and the link's replies), through a nested dispatcher frame.</summary>
+    public void Pump()
+    {
+        if (!SelfTest.Live)
+        {
+            Dispatcher.UIThread.RunJobs();
+            return;
+        }
+        var frame = new DispatcherFrame();
+        DispatcherTimer.RunOnce(() => frame.Continue = false, TimeSpan.FromMilliseconds(15));
+        Dispatcher.UIThread.PushFrame(frame);
+    }
 
     /// <summary>Writes the log and the manifest.</summary>
     internal void Finish()

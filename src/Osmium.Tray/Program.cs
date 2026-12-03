@@ -22,7 +22,8 @@ namespace Osmium.Tray;
 /// <c>--unregister</c> change the Explorer integration; <c>--quit</c> ends a running Osmium (or a window process left
 /// after a crash); otherwise this process becomes the tray host on its own Win32 message loop.
 /// <c>--selftest-aot-parity &lt;file&gt; [archives…]</c> writes the parity document (it reads and writes nothing of the
-/// user's).
+/// user's). <c>--selftest-ui &lt;dir&gt; [dark]</c> runs the self-test in both processes, isolated from any Osmium the user
+/// runs (its own pipes, no mutex, every data folder under &lt;dir&gt;), and exits with 0 when no step failed.
 /// </summary>
 internal static class Program
 {
@@ -119,6 +120,15 @@ internal static class Program
         Step("module check");
         ModuleCheck.CheckThisProcess(trayProcess: true);
         Step("settings");
+        bool dark = selfTest && cmd.Paths?.Contains("dark", StringComparer.OrdinalIgnoreCase) == true;
+        if (selfTest && !File.Exists(AppPaths.SettingsFile))
+        {
+            // The run's own settings: its theme, whatever Windows uses.
+            var initial = new OsmiumSettings();
+            initial.General.Theme = dark ? ThemeMode.Dark : ThemeMode.Light;
+            Directory.CreateDirectory(Path.GetDirectoryName(AppPaths.SettingsFile)!);
+            new SettingsStore(AppPaths.SettingsFile).Save(initial);
+        }
         var store = new SettingsStore(AppPaths.SettingsFile);
         var settings = store.Load();
         if (store.LastError is { } err) AppLog.Warn($"settings were unreadable and have been reset ({err}); a backup was kept.");
@@ -132,7 +142,10 @@ internal static class Program
         var platform = new WindowsPlatform(window);
         var mode = selfTest ? LinkMode.SelfTest : LinkMode.Normal;
         Step("the link's server");
-        var launcher = new WindowLauncher(window, new WindowStarter(), new PipeLinkListener(link, mode), mode);
+        string outDir = Path.GetFullPath(cmd.Arg ?? "selftest");
+        var selfTestRun = selfTest ? new SelfTest.TraySelfTest(outDir, dark, window, window.Handle) : null;
+        var starter = new WindowStarter(selfTest ? ["--selftest-out", outDir, .. dark ? new[] { "--selftest-dark" } : []] : null);
+        var launcher = new WindowLauncher(window, starter, new PipeLinkListener(link, mode), mode);
         TrayHost? host = null;
         AppDomain.CurrentDomain.UnhandledException += (_, e) =>
         {
@@ -148,6 +161,11 @@ internal static class Program
         {
             window.Attach(host);
             launcher.Attach(host);
+            if (selfTestRun is not null)
+            {
+                host.SelfTestHandler = selfTestRun.Handle;
+                window.Post(() => selfTestRun.Start(host, launcher));
+            }
             Step("the menu's theme");
             DarkMenus.Apply();
             Step("the message loop");
@@ -157,7 +175,7 @@ internal static class Program
         LogFile.Flush(TimeSpan.FromSeconds(2));
         running?.Dispose();
         single?.Dispose();
-        return 0;
+        return selfTestRun?.ExitCode ?? 0;
     }
 
     /// <summary>

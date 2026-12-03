@@ -309,6 +309,71 @@ jobs:
           $left = Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue
           if ($left) { Fail "Osmium processes left: $($left.Id -join ', ')" }
           Read-Log | Out-File artifacts/tray-smoke.log
+      - name: "Self-test — every shell step, dialog and tray shot on Windows, light and dark, beside a running Osmium"
+        timeout-minutes: 30
+        run: |
+          function Fail([string]$why) {
+            Write-Host "FAIL  $why"
+            Write-Host "::error title=Self-test::$why"
+            Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            exit 1
+          }
+          $dir = Resolve-Path "artifacts/publish/${{ matrix.rid }}"
+          $roaming = Join-Path $env:APPDATA 'Osmium'
+          $local = Join-Path $env:LOCALAPPDATA 'Osmium'
+          $logDir = Join-Path $local 'logs'
+          function Read-Log { if (Test-Path $logDir) { Get-ChildItem $logDir -Filter 'osmium-*.log' | Get-Content } else { @() } }
+          # The user's Osmium: a tray process with its window open, whose data the self-test must leave alone.
+          $tray = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList '--tray' -PassThru
+          $until = (Get-Date).AddSeconds(20)
+          while ((Get-Date) -lt $until -and -not (Read-Log | Select-String -SimpleMatch 'Osmium started')) { Start-Sleep -Milliseconds 250 }
+          Start-Process -FilePath "$dir/Osmium.App.exe" -Wait | Out-Null
+          $until = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $until -and -not (Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 250 }
+          $window = Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $window) { Fail "the user's window did not open" }
+          # Everything of the user's but the logs (which the running tray writes to): hashes and times.
+          function Snapshot {
+            foreach ($root in @($roaming, $local)) {
+              if (Test-Path $root) {
+                Get-ChildItem $root -Recurse -File | Where-Object { $_.DirectoryName -ne $logDir } |
+                  ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$((Get-FileHash $_.FullName).Hash)" }
+              }
+            }
+          }
+          $before = @(Snapshot)
+          $logBefore = @(Read-Log).Count
+          $failed = @()
+          foreach ($mode in @('', 'dark')) {
+            $argv = @('--selftest-ui', '"artifacts/selftest"') + @($mode | Where-Object { $_ })
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList $argv -PassThru
+            if (-not $p.WaitForExit(1200000)) { $p | Stop-Process -Force; $failed += "the $(if ($mode) { 'dark' } else { 'light' }) run did not end within 20 minutes" }
+            $log = if ($mode) { 'artifacts/selftest/selftest-dark.log' } else { 'artifacts/selftest/selftest.log' }
+            Write-Host "--- $log ($([int]$clock.Elapsed.TotalSeconds) s)"
+            if (Test-Path $log) { Get-Content $log } else { $failed += "$log was not written" }
+            if ($p.ExitCode -ne 0) { $failed += "the self-test ($(if ($mode) { 'dark' } else { 'light' })) ended with $($p.ExitCode)" }
+          }
+          # Isolation: the user's files unchanged, nothing of the runs in the user's log, the user's Osmium still running
+          # with the same window.
+          $after = @(Snapshot)
+          if (Compare-Object $before $after) { $failed += "the self-test changed the user's Osmium data: $((Compare-Object $before $after | ForEach-Object { $_.InputObject }) -join '; ')" }
+          $leaked = @(Read-Log | Select-Object -Skip $logBefore | Select-String -Pattern 'Self-test|SelfTest')
+          if ($leaked.Count -gt 0) { $failed += "the user's log has self-test lines: $($leaked[0].Line)" }
+          if ($tray.HasExited) { $failed += "the user's tray process ended during the self-test" }
+          if (-not (Get-Process -Id $window.Id -ErrorAction SilentlyContinue)) { $failed += "the user's window process ended during the self-test" }
+          if (@(Read-Log | Select-Object -Skip $logBefore | Select-String -SimpleMatch "Osmium's window closed unexpectedly").Count -gt 0) { $failed += "the user's window lost its link" }
+          Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList '--quit' -Wait | Out-Null
+          $tray.WaitForExit(15000) | Out-Null
+          Get-ChildItem artifacts/selftest, artifacts/selftest/review -File -ErrorAction SilentlyContinue | Format-Table Name, Length
+          if ($failed.Count -gt 0) { foreach ($f in $failed) { Write-Host "FAIL  $f" }; Fail ($failed -join '; ') }
+          Write-Host 'ok    both runs passed, and the running Osmium was left alone'
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: ui-selftest-screenshots-${{ matrix.rid }}
+          path: artifacts/selftest
+          if-no-files-found: ignore
       - name: Osmium's logs and the system's error reports (always)
         if: always()
         run: |

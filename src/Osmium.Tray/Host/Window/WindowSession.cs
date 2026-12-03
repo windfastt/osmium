@@ -278,6 +278,10 @@ internal sealed class WindowSession
                 return null;
             case MayExitRequest:
                 return new MayExitReply(_launcher.MayExit(this));
+            case SelfTestRequest st:
+                return _mode == LinkMode.SelfTest && _host.SelfTestHandler is { } selfTest
+                    ? selfTest(st)
+                    : new Failed("Self-test requests are taken only in a self-test run.");
             case WindowLog w:
                 foreach (var e in w.Entries.Take(LinkProtocol.MaxLeftOutLines * 10))
                     AppLog.Add(LinkLimits.Cap(e with { Message = "window: " + e.Message }));
