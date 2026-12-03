@@ -434,7 +434,7 @@ public sealed class Planner(PlanOptions o)
 
         if (g.Forced)
         {
-            g.Spec = g.Rules.Apply(g.Rules.Pipeline!);
+            g.Spec = g.Rules.Forced();
             g.Explain.Add($"  forced pipeline: {g.Spec}");
             return;
         }
@@ -610,8 +610,9 @@ public sealed class Planner(PlanOptions o)
         return best;
     }
 
-    /// <summary>±1 step on every tunable parameter dimension, plus removing each filter / adding a natural one.</summary>
-    private IEnumerable<PipelineSpec> Neighbours(PlanGroup g, PipelineSpec spec)
+    /// <summary>±1 step on every tunable parameter dimension, plus removing each filter / adding a natural one.
+    /// A parameter a rule sets is left as the rule set it, and an added filter takes the rules' parameters.</summary>
+    internal IEnumerable<PipelineSpec> Neighbours(PlanGroup g, PipelineSpec spec)
     {
         for (int i = 0; i < spec.Stages.Count; i++)
         {
@@ -619,7 +620,7 @@ public sealed class Planner(PlanOptions o)
             foreach (var d in st.Method.Params)
             {
                 var dim = d.Dimension;
-                if (dim.Count < 2) continue;
+                if (dim.Count < 2 || g.Rules.Fixes(st.Method.Name, d.Name)) continue;
                 long cur = st.Params.Get(d.Name, d.Default);
                 int idx = 0;
                 for (int k = 1; k < dim.Count; k++) if (Math.Abs(dim[k] - cur) < Math.Abs(dim[idx] - cur)) idx = k;
@@ -647,7 +648,7 @@ public sealed class Planner(PlanOptions o)
         };
         if (natural is not null && filters.Count < 3 && !Candidates.HasNaturalFilter(spec, natural))
         {
-            var add = PipelineSpec.Parse(natural + "+store", _reg).Stages[0];
+            var add = g.Rules.Apply(PipelineSpec.Parse(natural + "+store", _reg)).Stages[0];
             yield return spec.WithFilters(filters.Prepend(add));
         }
     }

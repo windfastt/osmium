@@ -159,9 +159,19 @@ public sealed class EffectiveRules
     public HashSet<string> ForbidFilters { get; } = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, long> Params { get; } = new(StringComparer.OrdinalIgnoreCase);
     public List<string> Provenance { get; } = [];
+    /// <summary>For each of <see cref="Params"/>, the rank of the rule that set it; and the rank of the rule that set
+    /// <see cref="Pipeline"/> (-1 when none did), so that <see cref="Forced"/> lets a higher rule's pipeline keep the
+    /// values it writes out.</summary>
+    internal Dictionary<string, int> ParamRank { get; } = new(StringComparer.OrdinalIgnoreCase);
+    internal int PipelineRank { get; set; } = -1;
     public bool Any => Pipeline is not null || Exclude || Solid != "auto" || ForbidCodecs.Count > 0 || ForbidFilters.Count > 0 || Params.Count > 0;
 
     public string Key => $"{Pipeline}|{Solid}|{string.Join(',', ForbidCodecs.Order())}|{string.Join(',', ForbidFilters.Order())}|{string.Join(',', Params.OrderBy(k => k.Key).Select(k => k.Key + "=" + k.Value))}";
+
+    /// <summary>Whether a rule sets <paramref name="method"/>'s parameter <paramref name="name"/> (by its own name or its
+    /// family's), which the parameter search then leaves as it is.</summary>
+    public bool Fixes(string method, string name) =>
+        Params.ContainsKey(method + "." + name) || Params.ContainsKey(MethodFamily.Of(method) + "." + name);
 
     /// <summary>False when a stage is forbidden by its own name or its family's (forbidding x86 also forbids x86v2).</summary>
     public bool Allows(PipelineSpec spec) =>
@@ -173,7 +183,13 @@ public sealed class EffectiveRules
 
     /// <summary>Applies "codec.param" overrides to a spec (unknown names are ignored). A family name also reaches its
     /// newer members ("cm.limit" sets cm2's limit); the method's own name wins over its family's.</summary>
-    public PipelineSpec Apply(PipelineSpec spec)
+    public PipelineSpec Apply(PipelineSpec spec) => Apply(spec, keepBelow: -1);
+
+    /// <summary>The forced <see cref="Pipeline"/> with the rules' parameters: those of rules ranked above the one that
+    /// set the pipeline apply to it; those ranked below apply only to parameters its text leaves out.</summary>
+    public PipelineSpec Forced() => Apply(Pipeline!, PipelineRank);
+
+    private PipelineSpec Apply(PipelineSpec spec, int keepBelow)
     {
         if (Params.Count == 0) return spec;
         var stages = spec.Stages.Select(s =>
@@ -188,6 +204,7 @@ public sealed class EffectiveRules
                     if (dot <= 0) continue;
                     if (!kv.Key[..dot].Equals(prefix, StringComparison.OrdinalIgnoreCase)) continue;
                     string name = kv.Key[(dot + 1)..].ToLowerInvariant();
+                    if (keepBelow >= 0 && ParamRank.GetValueOrDefault(kv.Key) < keepBelow && s.Params.Contains(name)) continue;
                     if (s.Method.Params.Any(d => d.Name == name)) p = p.With(name, kv.Value);
                 }
             return new StageSpec(s.Method, p);
@@ -299,16 +316,22 @@ public sealed class RuleSet
         var eff = new EffectiveRules();
         var matching = Rules.Where(r => r.Matches(relPath, size, analysis))
             .OrderBy(r => r.Layer).ThenBy(r => r.Priority).ThenBy(r => r.Order).ToList();
-        foreach (var r in matching)
+        for (int rank = 0; rank < matching.Count; rank++)
         {
+            var r = matching[rank];
             var a = r.Actions;
             if (a.Exclude == true) { eff.Exclude = true; eff.Provenance.Add($"exclude ← {r.Id}"); }
-            if (a.Store == true) { eff.Pipeline = PipelineSpec.Of(registry.Get("store")); eff.Provenance.Add($"store ← {r.Id}"); }
-            if (a.Pipeline is not null) { eff.Pipeline = PipelineSpec.Parse(a.Pipeline, registry); eff.Provenance.Add($"pipeline ← {r.Id}"); }
+            if (a.Store == true) { eff.Pipeline = PipelineSpec.Of(registry.Get("store")); eff.PipelineRank = rank; eff.Provenance.Add($"store ← {r.Id}"); }
+            if (a.Pipeline is not null) { eff.Pipeline = PipelineSpec.Parse(a.Pipeline, registry); eff.PipelineRank = rank; eff.Provenance.Add($"pipeline ← {r.Id}"); }
             if (a.Solid is not null) { eff.Solid = a.Solid; eff.Provenance.Add($"solid={a.Solid} ← {r.Id}"); }
             foreach (var c in a.ForbidCodecs ?? []) eff.ForbidCodecs.Add(c);
             foreach (var f in a.ForbidFilters ?? []) eff.ForbidFilters.Add(f);
-            foreach (var kv in a.Params ?? []) { eff.Params[kv.Key] = ParamValues.ParseNumber(kv.Value); eff.Provenance.Add($"{kv.Key}={kv.Value} ← {r.Id}"); }
+            foreach (var kv in a.Params ?? [])
+            {
+                eff.Params[kv.Key] = ParamValues.ParseNumber(kv.Value);
+                eff.ParamRank[kv.Key] = rank;
+                eff.Provenance.Add($"{kv.Key}={kv.Value} ← {r.Id}");
+            }
         }
         if (eff.Pipeline is not null && !eff.Allows(eff.Pipeline))
         {

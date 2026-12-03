@@ -37,6 +37,37 @@ public class RuleMatchTests
     public void GlobsCrossAnyCharacterOnlyWhereTheySay(string glob, string path, bool matches) =>
         Assert.Equal(matches, Glob.IsMatch(Glob.ToRegex(glob), path));
 
+    private static Rule Rule(string id, string glob, string? pipeline = null, Dictionary<string, string>? param = null) =>
+        new() { Id = id, Match = new RuleMatch { Globs = [glob] }, Actions = new RuleActions { Pipeline = pipeline, Params = param } };
+
+    [Fact]
+    public void AHigherRulesPipelineKeepsTheValuesItWritesOut()
+    {
+        var global = new RuleSet { Rules = [Rule("logs", "**/*.log", param: new() { ["ppmd.order"] = "16", ["ppmd.mem"] = "16M" })] }.AtLayer(RuleSet.LayerGlobal);
+        var job = new RuleSet { Rules = [Rule("job", "*.log", pipeline: "ppmd(order=6)")] }.AtLayer(RuleSet.LayerJob);
+
+        var eff = RuleSet.Combine(global, job).Resolve("in/a.log", 100, null, Reg);
+
+        Assert.Equal(6, eff.Forced().Codec.Params.Get("order", 0));
+        var later = RuleSet.Combine(job, new RuleSet { Rules = [Rule("late", "*.log", param: new() { ["ppmd.order"] = "4" })] }.AtLayer(RuleSet.LayerJob + 1))
+            .Resolve("in/a.log", 100, null, Reg);
+        Assert.Equal(4, later.Forced().Codec.Params.Get("order", 0));
+    }
+
+    [Fact]
+    public void TheSearchLeavesRuleParametersAndAppliesRulesToAnAddedFilter()
+    {
+        var rules = new RuleSet { Rules = [Rule("r", "*", param: new() { ["lzma.lc"] = "0", ["x86.calls"] = "0" })] }.Resolve("in/a.exe", 100, null, Reg);
+        var g = new PlanGroup { Key = "g", Class = Osmium.Core.Analysis.CompatClass.CodeX86, Rules = rules };
+        var start = rules.Apply(PipelineSpec.Parse("lzma(lc=3,lp=0,pb=2)", Reg));
+
+        var neighbours = new Planner(Options(Profile.Ultra, null)).Neighbours(g, start).ToList();
+
+        Assert.All(neighbours, n => Assert.Equal(0, n.Codec.Params.Get("lc", -1)));
+        var added = Assert.Single(neighbours, n => n.Filters.Any());
+        Assert.Equal(0, added.Filters.Single().Params.Get("calls", 1));
+    }
+
     [Theory]
     [InlineData(@"\data\a.pak")]
     [InlineData("/data/a.pak")]
