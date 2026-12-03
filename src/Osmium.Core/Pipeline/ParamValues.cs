@@ -4,14 +4,14 @@ using Osmium.Core.IO;
 
 namespace Osmium.Core.Pipeline;
 
+/// <summary>A number or size too large (or too small) for a value.</summary>
+public sealed class ValueOutOfRangeException(string text) : FormatException($"'{text}': value out of range.");
+
 /// <summary>
 /// Immutable, ordered set of named integer parameters for one pipeline stage.
 /// Every parameter in Osmium is an integer (booleans are 0/1, enums are indices, sizes are bytes),
 /// which keeps serialization canonical and the tuner's search space simple.
 /// </summary>
-/// <summary>A number or size too large (or too small) for a value.</summary>
-public sealed class ValueOutOfRangeException(string text) : FormatException($"'{text}': value out of range.");
-
 public sealed class ParamValues : IEquatable<ParamValues>
 {
     public static readonly ParamValues Empty = new(new SortedDictionary<string, long>(StringComparer.Ordinal));
