@@ -77,6 +77,9 @@ internal static class WorkerCommand
         {
             Key = key,
             Port = a.Int("port", Protocol.DefaultPort),
+            Bind = a.Get("bind") is { } bind
+                ? System.Net.IPAddress.TryParse(bind, out var address) ? address : throw new ArgumentException($"--bind needs an IP address of this PC, not '{bind}'.")
+                : System.Net.IPAddress.Any,
             Slots = a.Int("slots", Environment.ProcessorCount),
             Memory = a.Size("mem", MemoryBudgets.Default()),
             Name = a.Get("name", Environment.MachineName),

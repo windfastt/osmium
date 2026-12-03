@@ -221,7 +221,7 @@ namespace Osmium.Cli
             [["methods"]] = Options(),
             [["profiles"]] = Options(),
             [["rules"]] = Options(),
-            [["worker"]] = Options("key", "port", "slots", "mem", "name", "no-discovery"),
+            [["worker"]] = Options("key", "port", "bind", "slots", "mem", "name", "no-discovery"),
             [["keygen"]] = Options(),
             [["version", "--version"]] = Options(),
             [["license", "licence", "--license"]] = Options(),
@@ -272,7 +272,7 @@ namespace Osmium.Cli
               tune <file> [--profile insane] [--export-rule rules.json]   Search the best pipeline for a file
               methods | profiles     List codecs/filters with parameters, or profiles
               rules check <rules.json>
-              worker --key OSM1-… [--port 46510] [--slots N] [--mem 4G]   Lend this machine to a cluster
+              worker --key OSM1-… [--port 46510] [--bind IP] [--slots N] [--mem 4G]   Lend this machine to a cluster
               keygen                 Create a cluster pairing key
               license                Show the license and third-party notices
               version                Show the version

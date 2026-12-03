@@ -13,7 +13,9 @@ public sealed record WorkerOptions
 {
     public required ClusterKey Key { get; init; }
     public int Port { get; init; } = Protocol.DefaultPort;
+    /// <summary>The address the worker listens on, for TCP and for discovery; Any for all.</summary>
     public IPAddress Bind { get; init; } = IPAddress.Any;
+    public int DiscoveryPort { get; init; } = Protocol.DiscoveryPort;
     public int Slots { get; init; } = Environment.ProcessorCount;
     public long Memory { get; init; } = MemoryBudgets.Default();
     public string Name { get; init; } = Environment.MachineName;
@@ -52,7 +54,8 @@ public sealed class WorkerServer(WorkerOptions o)
         var listener = new TcpListener(o.Bind, o.Port);
         listener.Start();
         Log($"worker '{o.Name}' listening on {o.Bind}:{o.Port} with {o.Slots} slot(s), {o.Memory >> 20} MiB budget");
-        Task? disc = o.Discovery ? Discovery.RespondAsync(o.Key, o.Port, o.Name, o.Slots, Log, ct) : null;
+        int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        Task? disc = o.Discovery ? Discovery.RespondAsync(o.Key, port, o.Name, o.Slots, Log, ct, o.Bind, o.DiscoveryPort) : null;
         try
         {
             while (!ct.IsCancellationRequested)
