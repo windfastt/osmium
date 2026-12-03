@@ -221,6 +221,56 @@ public class ToolPagesTests
         w.Close();
     });
 
+    // ------------------------------------------------------------------ unsaved edits on close
+
+    [Fact]
+    public Task ClosingTheWindowAsksAboutSettingsRulesAndKeyEditsAndKeepsThem() => Headless.Run(async () =>
+    {
+        var asked = new List<string>();
+        var before = Ui.Unattended;
+        Ui.Unattended = asked.Add; // answers Keep editing, the default
+        try
+        {
+            var host = new FakeHost();
+            var w = PageShots.Open(PageNames.Settings, host: host.Link);
+            var settings = w.Page<SettingsPage>(PageNames.Settings);
+            await settings.ShowCategory("General");
+            var box = (CheckBox)settings.Renderer.Rows.First(r => r.D.ValueType == typeof(bool) && r.D.WarningText is null).Editor;
+            box.IsChecked = !box.IsChecked;
+            w.Navigate(PageNames.Rules);
+            var rules = w.Page<RulesPage>(PageNames.Rules);
+            await rules.FirstLoad;
+            rules.AddExample();
+            w.Navigate(PageNames.Cluster);
+            w.Page<ClusterPage>(PageNames.Cluster).GenerateKey();
+            PageShots.Pump();
+
+            w.Close();
+            PageShots.Pump();
+            var question = Assert.Single(asked);
+            Assert.Contains("Settings", question);
+            Assert.Contains("Rules", question);
+            Assert.Contains("Cluster", question);
+            Assert.True(w.IsVisible); // kept: the window and every edit
+            Assert.True(settings.HasUnsavedChanges && rules.HasUnsavedChanges && w.Page<ClusterPage>(PageNames.Cluster).HasUnsavedChanges);
+            Assert.Equal(0, host.Count<Desktop.Link.ApplySettings>() + host.Count<Desktop.Link.SaveRules>() + host.Count<Desktop.Link.SaveClusterKey>());
+
+            Ui.Unattended = null; // the next close is answered Discard changes through the dialog
+            w.Close();
+            PageShots.Pump();
+            var dialog = Avalonia.Application.Current!.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d
+                ? d.Windows.OfType<MessageDialog>().FirstOrDefault() : null;
+            if (dialog is not null)
+            {
+                dialog.Buttons.First(b => (string?)b.Content == "Discard changes").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+                await PageShots.Until(() => !w.IsVisible);
+                Assert.Equal(0, host.Count<Desktop.Link.ApplySettings>() + host.Count<Desktop.Link.SaveRules>() + host.Count<Desktop.Link.SaveClusterKey>());
+            }
+            else w.Close();
+        }
+        finally { Ui.Unattended = before; }
+    });
+
     // ------------------------------------------------------------------ high contrast
 
     [Fact]
