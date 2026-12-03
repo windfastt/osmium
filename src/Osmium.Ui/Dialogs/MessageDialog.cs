@@ -19,7 +19,7 @@ public enum MessageKind { Info, Error, Question, Warning }
 /// caller makes <c>yes</c> the default. <see cref="Answer"/> is true only when <c>yes</c> was pressed.
 /// </summary>
 [LayoutStrict]
-public sealed class MessageDialog : ThemedDialog
+public sealed partial class MessageDialog : ThemedDialog
 {
     internal MessageDialog(MessageKind kind, string text, string title, string? yes, string? no, bool yesIsDefault = false)
     {
@@ -64,4 +64,31 @@ public sealed class MessageDialog : ThemedDialog
 
     /// <summary>The button Enter presses.</summary>
     public Button DefaultButton => Buttons.First(b => b.IsDefault);
+
+    /// <summary>What Ctrl+C copies: the title, the text and the buttons' words, as Windows' own message boxes do.</summary>
+    public string CopyText =>
+        string.Join(Environment.NewLine, Title, "", Text, "", string.Join("   ", Buttons.Select(b => b.Content as string)));
+
+    protected override void OnKeyDown(Avalonia.Input.KeyEventArgs e)
+    {
+        if (e.Key == Avalonia.Input.Key.C && e.KeyModifiers == Avalonia.Input.KeyModifiers.Control && Clipboard is { } clipboard)
+        {
+            _ = Avalonia.Input.Platform.ClipboardExtensions.SetTextAsync(clipboard, CopyText);
+            e.Handled = true;
+            return;
+        }
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnOpened(EventArgs e)
+    {
+        base.OnOpened(e);
+        // The system sound of the kind, as Windows' message boxes play it.
+        if (OperatingSystem.IsWindows())
+            _ = MessageBeep(Kind switch { MessageKind.Error => 0x10u, MessageKind.Info => 0x40u, MessageKind.Question => 0x20u, _ => 0x30u });
+    }
+
+    [System.Runtime.InteropServices.LibraryImport("user32.dll")]
+    [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+    private static partial bool MessageBeep(uint type);
 }
