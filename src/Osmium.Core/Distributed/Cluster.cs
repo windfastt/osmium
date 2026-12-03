@@ -35,6 +35,8 @@ public sealed class RemoteNode : IAsyncDisposable
         public TaskCompletionSource<(byte Status, string Error, byte[] Header, byte[] Data)> Tcs { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public byte[] Header = [];
         public MemoryStream Data = new();
+        /// <summary>The most result data the call can need; a worker that sends more is dropped.</summary>
+        public long MaxData;
     }
 
     private RemoteNode(string endpoint, TcpClient client, SecureChannel ch, Action<string>? log)
@@ -104,7 +106,12 @@ public sealed class RemoteNode : IAsyncDisposable
                     case Protocol.ResultData:
                     {
                         ulong id = BinaryPrimitives.ReadUInt64LittleEndian(body);
-                        if (_pending.TryGetValue(id, out var p)) p.Data.Write(body, 8, body.Length - 8);
+                        if (_pending.TryGetValue(id, out var p))
+                        {
+                            if (p.Data.Length + body.Length - 8 > p.MaxData)
+                                throw new InvalidDataException("worker sent more result data than the task can need");
+                            p.Data.Write(body, 8, body.Length - 8);
+                        }
                         break;
                     }
                     case Protocol.ResultEnd:
@@ -138,11 +145,11 @@ public sealed class RemoteNode : IAsyncDisposable
         _cts.Cancel();
     }
 
-    private async Task<(byte Status, string Error, byte[] Header, byte[] Data)> CallAsync(byte kind, IReadOnlyList<PipelineSpec> specs, byte[] input, CancellationToken ct)
+    private async Task<(byte Status, string Error, byte[] Header, byte[] Data)> CallAsync(byte kind, IReadOnlyList<PipelineSpec> specs, byte[] input, long maxData, CancellationToken ct)
     {
         if (Dead) throw new IOException("worker is not connected");
         ulong id = (ulong)Interlocked.Increment(ref _nextId);
-        var p = new Pending();
+        var p = new Pending { MaxData = maxData };
         _pending[id] = p;
         Interlocked.Increment(ref _busy);
         try
@@ -168,7 +175,7 @@ public sealed class RemoteNode : IAsyncDisposable
 
     public async Task<long[]> TrialsAsync(IReadOnlyList<PipelineSpec> specs, byte[] sample, CancellationToken ct)
     {
-        var (status, err, header, _) = await CallAsync(Protocol.KindTrials, specs, sample, ct);
+        var (status, err, header, _) = await CallAsync(Protocol.KindTrials, specs, sample, 0, ct);
         if (status != 0) throw new IOException($"worker {Name}: {err}");
         var r = new BlobReader(header);
         int n = r.Int(1024);
@@ -178,14 +185,30 @@ public sealed class RemoteNode : IAsyncDisposable
         return sizes;
     }
 
+    /// <summary>
+    /// Compresses one block on the worker. The result is checked against the request before it is returned (same
+    /// pipeline, stage sizes and payload within what this block can need: <see cref="WorkerResult"/>); a result that
+    /// fails the check throws <see cref="WorkerResultException"/>. The caller still has to decode it and compare.
+    /// </summary>
     public async Task<CompressedBlock> CompressAsync(PipelineSpec spec, byte[] raw, CancellationToken ct)
     {
-        var (status, err, header, data) = await CallAsync(Protocol.KindCompress, [spec], raw, ct);
+        var (status, err, header, data) = await CallAsync(Protocol.KindCompress, [spec], raw, WorkerResult.MaxPayload(spec, raw.Length), ct);
         if (status != 0) throw new IOException($"worker {Name}: {err}");
-        var r = new BlobReader(header);
-        var desc = BlockDescriptor.Deserialize(r.Bytes(1 << 16), MethodRegistry.Default);
-        long len = (long)r.U();
-        if (len != data.Length) throw new InvalidDataException("worker result length mismatch");
+        BlockDescriptor desc;
+        long len;
+        try
+        {
+            var r = new BlobReader(header);
+            desc = BlockDescriptor.Deserialize(r.Bytes(1 << 16), MethodRegistry.Default);
+            len = r.Long(BlockLimits.MaxRawSize * 4);
+            if (!r.End) throw new InvalidDataException("trailing bytes after the result header");
+        }
+        catch (Exception e) when (e is IOException or InvalidDataException or ArgumentException or FormatException or OverflowException)
+        {
+            throw new WorkerResultException($"unreadable result ({e.Message})");
+        }
+        if (len != data.Length) throw new WorkerResultException("result length mismatch");
+        WorkerResult.Check(desc, spec, raw.Length, data.Length);
         return new CompressedBlock(desc, data, Name);
     }
 
@@ -323,23 +346,83 @@ public sealed class DistributedBlockCompressor(Cluster cluster, bool shipSymmetr
                 .OrderBy(n => (double)n.Busy / n.Slots).FirstOrDefault();
             if (node is not null)
             {
-                try
+                CompressedBlock? c = null;
+                try { c = await node.CompressAsync(spec, raw, ctx.Token); }
+                catch (WorkerResultException e)
                 {
-                    var c = await node.CompressAsync(spec, raw, ctx.Token);
-                    var back = PipelineExecutor.Decode(c.Descriptor, c.Payload, new CodecContext { Token = ctx.Token });
-                    if (c.Descriptor.Spec.Equals(spec) && back.AsSpan().SequenceEqual(raw)) return c;
                     node.Quarantined = true;
-                    cluster.Log?.Invoke($"worker {node.Name} returned a block that does not decode correctly; quarantined");
+                    cluster.Log?.Invoke($"worker {node.Name} returned a block that does not match the request ({e.Message}); quarantined");
                 }
-                catch (Exception e) when (e is IOException or InvalidDataException)
+                catch (Exception e) when (e is not OperationCanceledException || !ctx.Token.IsCancellationRequested)
                 {
                     cluster.Log?.Invoke($"block on {node.Name} failed ({e.Message}); compressing locally");
+                }
+                if (c is not null)
+                {
+                    if (DecodesTo(c, raw, ctx.Token)) return c;
+                    node.Quarantined = true;
+                    cluster.Log?.Invoke($"worker {node.Name} returned a block that does not decode correctly; quarantined");
                 }
             }
         }
         Interlocked.Increment(ref _localBusy);
         try { return await LocalBlockCompressor.Instance.CompressAsync(spec, raw, ctx); }
         finally { Interlocked.Decrement(ref _localBusy); }
+    }
+
+    /// <summary>
+    /// Decodes a checked worker block and compares it with the raw bytes. The block has the requested pipeline and stage
+    /// sizes within <see cref="WorkerResult"/>'s bounds, so decoding needs no more memory than the builder reserved for
+    /// this block (the spec's decode memory); any failure but the job's own cancellation, out of memory included, is the
+    /// worker's fault, never the job's.
+    /// </summary>
+    private static bool DecodesTo(CompressedBlock c, byte[] raw, CancellationToken ct)
+    {
+        try
+        {
+            var back = PipelineExecutor.Decode(c.Descriptor, c.Payload, new CodecContext { Token = ct });
+            return back.AsSpan().SequenceEqual(raw);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            return false;
+        }
+    }
+}
+
+/// <summary>A worker's block does not match the request: the worker is quarantined.</summary>
+public sealed class WorkerResultException(string message) : IOException(message);
+
+/// <summary>
+/// The bounds a worker's compressed block must keep before the coordinator decodes it: the requested pipeline, the
+/// block's exact length as the first stage size, filters that keep the length keeping it, other filters and the payload
+/// within a small overhead of the block. A hostile worker can therefore never make the coordinator allocate more than an
+/// honest block of this size needs.
+/// </summary>
+public static class WorkerResult
+{
+    /// <summary>The largest output a filter that may change the length (the text filter) can give for <paramref name="raw"/> bytes.</summary>
+    public static long MaxFilterOutput(long raw) => raw * 2 + (256 << 10);
+
+    /// <summary>The largest payload a block of <paramref name="raw"/> bytes under <paramref name="spec"/> can have.</summary>
+    public static long MaxPayload(PipelineSpec spec, long raw)
+    {
+        long codecInput = spec.Filters.All(f => f.Method is Filters.SameLengthFilter) ? raw : MaxFilterOutput(raw);
+        return codecInput + codecInput / 4 + (64 << 10);
+    }
+
+    public static void Check(BlockDescriptor d, PipelineSpec spec, long raw, long payload)
+    {
+        if (!d.Spec.Equals(spec)) throw new WorkerResultException($"pipeline {d.Spec} instead of {spec}");
+        if (d.InputSizes.Length != spec.Stages.Count) throw new WorkerResultException("wrong number of stage sizes");
+        if (d.InputSizes[0] != raw) throw new WorkerResultException($"block size {d.InputSizes[0]} instead of {raw}");
+        for (int i = 1; i < d.InputSizes.Length; i++)
+        {
+            bool sameLength = spec.Stages[i - 1].Method is Filters.SameLengthFilter;
+            if (sameLength ? d.InputSizes[i] != d.InputSizes[i - 1] : d.InputSizes[i] > MaxFilterOutput(raw))
+                throw new WorkerResultException($"stage {i + 1} size {d.InputSizes[i]} is impossible for a {raw}-byte block");
+        }
+        if (payload > MaxPayload(spec, raw)) throw new WorkerResultException($"payload of {payload} bytes for a {raw}-byte block");
     }
 }
 
