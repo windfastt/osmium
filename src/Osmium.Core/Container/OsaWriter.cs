@@ -116,7 +116,9 @@ public sealed class OsaWriter : IDisposable
     {
         _options = options ?? new OsaWriterOptions();
         FinalPath = Path.GetFullPath(finalPath);
-        TempPath = FinalPath + ".partial-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+        // Named as extraction names its part files: the archive's name is cut short (whole characters) so that the
+        // temporary name fits the 255 characters a file name may have.
+        TempPath = Extractor.PartName(FinalPath, ".partial-", 4);
         if (_options.TestFixedArchiveId is { Length: not 16 }) throw new ArgumentException("An archive id is 16 bytes.", nameof(options));
         if (_options.TestFixedSalt is { Length: not 32 }) throw new ArgumentException("A salt is 32 bytes.", nameof(options));
         if (_options.TestFixedSalt is not null && !string.IsNullOrEmpty(_options.Password) && !_options.TestFixedSaltAcknowledged)
