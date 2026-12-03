@@ -145,10 +145,26 @@ jobs:
           foreach ($exe in 'Osmium.App.exe', 'Osmium.Window.exe') {
             $lines = & $dumpbin /nologo /imports "artifacts/publish/${{ matrix.rid }}/$exe"
             $lines | Out-File -Append artifacts/imports.txt
-            $dlls = $lines | Where-Object { $_ -match '^\s{4}(\S+\.dll)\s*$' } | ForEach-Object { $Matches[1].ToLowerInvariant() } | Sort-Object -Unique
-            foreach ($d in $dlls) {
+            # dumpbin lists the static imports, then (if any) the delay-load imports, each block under its own heading.
+            $section = ''
+            $static = @(); $delay = @()
+            foreach ($line in $lines) {
+              if ($line -match 'Section contains the following delay load imports') { $section = 'delay'; continue }
+              if ($line -match 'Section contains the following imports') { $section = 'static'; continue }
+              if ($line -match '^\s*Summary\s*$') { $section = ''; continue }
+              if ($line -match '^\s{4}(\S+\.dll)\s*$') {
+                $d = $Matches[1].ToLowerInvariant()
+                if ($section -eq 'static') { $static += $d } elseif ($section -eq 'delay') { $delay += $d }
+              }
+            }
+            foreach ($d in ($static | Sort-Object -Unique)) {
               if ($known -contains $d -or $d -like 'api-ms-win-*' -or $d -like 'ext-ms-win-*') { Write-Host "ok    $exe imports $d" }
               else { Write-Host "FAIL  $exe imports $d statically (neither a KnownDLL nor an API set)"; $bad += "$exe -> $d" }
+            }
+            # Delay-loaded libraries are resolved at first use, after Main restricted the search; they must be System32's.
+            foreach ($d in ($delay | Sort-Object -Unique)) {
+              if (Test-Path (Join-Path "$env:SystemRoot\System32" $d)) { Write-Host "delay $exe delay-loads $d (System32)" }
+              else { Write-Host "FAIL  $exe delay-loads $d, which is not a System32 library"; $bad += "$exe -> $d (delay)" }
             }
           }
           if ($bad.Count -gt 0) { throw "static imports outside KnownDLLs and API sets: $($bad -join ', ')" }
