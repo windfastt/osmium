@@ -77,6 +77,25 @@ public class ScannerTreeTests
     }
 
     [Fact]
+    public void AnInputWhoseOwnNameIsNotValidUnicodeIsLeftOutWithAWarning()
+    {
+        // On Windows these are two files; elsewhere the name is stored as UTF-8, so both name one file. Either way the
+        // two names would be written as the same bytes.
+        using var t = new TempDir();
+        string root = t.Sub("in");
+        Directory.CreateDirectory(root);
+        string high = Path.Combine(root, "x\uD800"), low = Path.Combine(root, "x\uDC00");
+        File.WriteAllText(high, "a");
+        File.WriteAllText(low, "b");
+
+        var scan = Scanner.Scan([high, low], ct: Ct);
+
+        Assert.Empty(scan.Files);
+        Assert.Contains($"{Path.GetFullPath(high)}: its name is not valid Unicode, left out", scan.Skipped);
+        Assert.Contains($"{Path.GetFullPath(low)}: its name is not valid Unicode, left out", scan.Skipped);
+    }
+
+    [Fact]
     public async Task AHardLinkChangedThroughAnotherNameIsArchivedWithItsNewContent()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Needs NTFS hard links, whose folder entries keep their own size and time.");

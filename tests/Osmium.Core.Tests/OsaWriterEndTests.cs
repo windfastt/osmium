@@ -119,6 +119,24 @@ public sealed class OsaWriterEndTests
     }
 
     [Fact]
+    public void TwoEntriesWrittenAsTheSamePathAreRefusedBeforeTheArchiveIsMade()
+    {
+        using var t = new TempDir();
+        string path = t.Sub("same.osa");
+        // Half of a surrogate pair is written as U+FFFD: the two names would read back as one, twice.
+        using (var w = new OsaWriter(path))
+        {
+            var ex = Assert.Throws<InvalidOperationException>(() => w.Finish([
+                new ArchiveEntry { Path = "x\uD800", Kind = EntryKind.Directory },
+                new ArchiveEntry { Path = "x\uDC00", Kind = EntryKind.Directory },
+            ], ct: TestContext.Current.CancellationToken));
+            Assert.Contains("x<U+D800>", ex.Message);
+            Assert.Contains("x<U+DC00>", ex.Message);
+        }
+        Assert.Empty(Directory.GetFiles(t.Path));
+    }
+
+    [Fact]
     public void PathsCompareAsTheirUtf8BytesWithoutAllocating()
     {
         string[] paths =

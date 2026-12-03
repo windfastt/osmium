@@ -91,12 +91,18 @@ public sealed class ArchiveIndex
         var sorted = Entries.OrderBy(e => e.Path, Comparer<string>.Create(ComparePaths)).ToList();
         w.U((ulong)sorted.Count);
         byte[] prev = [];
+        string? prevPath = null;
         Span<byte> h = stackalloc byte[16];
         foreach (var e in sorted)
         {
             var w0 = w;
             w = new BlobWriter();
             var p = Encoding.UTF8.GetBytes(e.Path);
+            // Two names that are written as the same bytes (half of a surrogate pair becomes U+FFFD) would make an archive
+            // no reader opens: refused here, before it is written.
+            if (prevPath is not null && p.AsSpan().SequenceEqual(prev))
+                throw new InvalidOperationException($"'{Text.DisplayText.Escape(prevPath)}' and '{Text.DisplayText.Escape(e.Path)}' would be stored as the same name.");
+            prevPath = e.Path;
             int shared = 0;
             while (shared < p.Length && shared < prev.Length && p[shared] == prev[shared]) shared++;
             w.U((ulong)shared).U((ulong)(p.Length - shared)).Raw(p.AsSpan(shared));
