@@ -322,7 +322,8 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   `.zst` file or Zstandard entry in a ZIP file could put uninitialized memory or stale data into the extracted file.
   Zstandard blocks compressed with long-distance matching (which windows of 128 MiB and more turn on) get slightly
   different bytes; they decode as before, and every archive keeps opening in this and earlier versions. Cluster PCs
-  with the old encoders (`managed-1`) and the new ones (`managed-2`) do not work together.
+  with the old encoders (`managed-1`) and the new ones (`managed-2`) do not work together. The native encoders are
+  built from Zstandard 1.6.0 too (`native-2`).
 - **Stricter command line:** commands refuse extra arguments, out-of-range numbers and blank `--include` patterns;
   `t` honours `--include` for .osa; an `--include` that matches nothing fails; SIGTERM and SIGHUP cancel cleanly; if
   workers cannot be searched for, compression warns and runs locally. Text from .osa archives is shown escaped in

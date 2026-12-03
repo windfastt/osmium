@@ -80,7 +80,7 @@ public sealed class CrossDecodeTests
             {
                 ("managed-2", m is LzmaCodec l ? l.EncodeManaged(input, p, CodecContext.None) : ((ZstdCodec)m).EncodeManaged(input, p, CodecContext.None)),
             };
-            if (native) outputs.Add(("native-1", m.Encode(input, p, CodecContext.None)));
+            if (native) outputs.Add(("native-2", m.Encode(input, p, CodecContext.None)));
             foreach (var (gen, data) in outputs)
             {
                 string decoder = EncoderVectorTests.IndependentDecoder(c);
@@ -97,7 +97,7 @@ public sealed class CrossDecodeTests
             }
         }
         _out.WriteLine(string.Join(", ", counts.OrderBy(k => k.Key).Select(k => $"{k.Key}: {k.Value}")));
-        if (!native) _out.WriteLine("native-1 not active here: its outputs were not checked");
+        if (!native) _out.WriteLine("native-2 not active here: its outputs were not checked");
     }
 
     private static void MakeFolder(string root)
@@ -136,7 +136,7 @@ public sealed class CrossDecodeTests
             var r = LoadProbe.Run(exe, ["compress", src, archive, profile], new Dictionary<string, string?> { ["OSMIUM_ENCODERS"] = mode });
             _out.WriteLine($"{mode}: {r.Output}");
             Assert.Equal(0, r.ExitCode);
-            Assert.Equal(mode == "managed" ? "managed-2" : "native-1", r["generation"]);
+            Assert.Equal(mode == "managed" ? "managed-2" : "native-2", r["generation"]);
             using var reader = OsaReader.Open(archive);
             var test = Extractor.Test(reader, null, TestContext.Current.CancellationToken);
             Assert.Equal(0, test.FilesFailed);

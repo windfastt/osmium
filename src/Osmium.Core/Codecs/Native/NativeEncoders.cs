@@ -53,7 +53,7 @@ public static class NativeEncoders
     public static string StatusMessage => Decide().Message;
     public static EncoderGeneration ActiveGeneration => Decide().Generation;
 
-    /// <summary>One line for "osmium version", About and the Log, e.g. "native (LZMA SDK 26.06, Zstandard 1.5.7)" or
+    /// <summary>One line for "osmium version", About and the Log, e.g. "native (LZMA SDK 26.06, Zstandard 1.6.0)" or
     /// "built in (the native library is not in the program folder)".</summary>
     public static string Describe()
     {

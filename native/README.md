@@ -1,7 +1,7 @@
 # osmium_native: native LZMA and Zstandard encoders
 
 `osmium_native` is a small C library that compresses LZMA and Zstandard blocks with the original C code of the
-**LZMA SDK 26.06** (`LzmaEnc`) and of **Zstandard 1.5.7** (`lib/compress`), built by Osmium's CI from the published
+**LZMA SDK 26.06** (`LzmaEnc`) and of **Zstandard 1.6.0** (`lib/compress`), built by Osmium's CI from the published
 upstream sources. Osmium.Core calls it through function pointers. When it is missing, cannot be loaded, or is not
 exactly the file Osmium.Core was built with, Osmium uses its built-in (managed) encoders, as before.
 
@@ -156,7 +156,9 @@ An encoder generation is a fixed set of encoder implementations and settings wit
 - `managed-1`: the built-in encoders of Osmium 0.1.1 (LZMA SDK for C# 22.1.1, ZstdSharp 0.8.8).
 - `managed-2`: the built-in encoders (LZMA SDK for C# 22.1.1, ZstdSharp 0.9.1). Only Zstandard with long-distance
   matching writes other bytes than `managed-1`.
-- `native-1`: this library, LZMA SDK 26.06 and Zstandard 1.5.7, with the settings in `src/osmium_native.c`.
+- `native-1`: this library with LZMA SDK 26.06 and Zstandard 1.5.7 (never shipped).
+- `native-2`: this library, LZMA SDK 26.06 and Zstandard 1.6.0, with the settings in `src/osmium_native.c`. Only
+  Zstandard with long-distance matching writes other bytes than `native-1`.
 
 The managed and native generations write different bytes for the same block (native LZMA blocks are usually slightly smaller;
 native Zstandard frames record the content size, 3 bytes more), and both decode to the same data with any

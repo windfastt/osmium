@@ -24,13 +24,18 @@ public sealed record EncoderGeneration(string Id, string Description, bool Shipp
     public static readonly EncoderGeneration Native1 = new("native-1",
         "Native encoders: LZMA SDK 26.06 and Zstandard 1.5.7 (osmium_native)", Shipped: false);
 
-    public static IReadOnlyList<EncoderGeneration> All { get; } = [Managed1, Managed2, Native1];
+    /// <summary>The osmium_native library: LZMA SDK 26.06 (LzmaEnc) and Zstandard 1.6.0 (lib/compress) with the
+    /// settings of native/src/osmium_native.c.</summary>
+    public static readonly EncoderGeneration Native2 = new("native-2",
+        "Native encoders: LZMA SDK 26.06 and Zstandard 1.6.0 (osmium_native)", Shipped: false);
+
+    public static IReadOnlyList<EncoderGeneration> All { get; } = [Managed1, Managed2, Native1, Native2];
 
     /// <summary>The generation of the built-in encoders this build contains.</summary>
     public static EncoderGeneration CurrentManaged => Managed2;
 
     /// <summary>The generation of the osmium_native library this build accepts.</summary>
-    public static EncoderGeneration CurrentNative => Native1;
+    public static EncoderGeneration CurrentNative => Native2;
 
     /// <summary>The generation this process encodes with. Reading it decides the encoders (and may load the native
     /// library) if nothing has yet; see <see cref="NativeEncoders"/>.</summary>

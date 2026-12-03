@@ -59,7 +59,7 @@ public sealed class NativeProcessTests
         RequireLibrary();
         var r = Run(LoadProbe.Require(), ["configure", "auto"], Env(("OSMIUM_ENCODERS", "managed")));
         Assert.Equal("Active", r["status"]);
-        Assert.Equal("native-1", r["generation"]);
+        Assert.Equal("native-2", r["generation"]);
     }
 
     [Fact]
@@ -78,7 +78,7 @@ public sealed class NativeProcessTests
         RequireLibrary();
         var r = Run(LoadProbe.Require(), ["encode"]);
         Assert.StartsWith("ok", r["lzma"]);
-        Assert.Equal("native-1", r["generation"]);
+        Assert.Equal("native-2", r["generation"]);
         Assert.Equal("True", r["mapped"]);
     }
 
@@ -196,7 +196,7 @@ public sealed class NativeProcessTests
         File.Delete(lib);
         File.Copy(LibraryHere, lib);
         var real = Run(exe, ["encode"]);
-        Assert.Equal("native-1", real["generation"]);
+        Assert.Equal("native-2", real["generation"]);
         Assert.Equal("True", real["mapped"]);
         Assert.StartsWith("ok", real["lzma"]);
     }
@@ -333,8 +333,8 @@ public sealed class NativeProcessTests
         {
             StopWorker(worker);
         }
-        string workerGen = workerMode == "managed" ? "managed-2" : "native-1";
-        string clientGen = coordinatorMode == "managed" ? "managed-2" : "native-1";
+        string workerGen = workerMode == "managed" ? "managed-2" : "native-2";
+        string clientGen = coordinatorMode == "managed" ? "managed-2" : "native-2";
         string log;
         lock (lines) log = string.Join("\n", lines);
         _out.WriteLine("worker:\n" + log);

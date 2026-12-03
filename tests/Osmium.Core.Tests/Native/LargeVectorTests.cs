@@ -66,7 +66,7 @@ public sealed class LargeVectorTests
     }
 
     [Fact(Explicit = true)]
-    public void Native1LargeVectorsMatch()
+    public void Native2LargeVectorsMatch()
     {
         NativeTestSupport.RequireNative();
         var lines = new List<string>();
@@ -92,6 +92,6 @@ public sealed class LargeVectorTests
                 NativeEncode.TestMemCap = null;
             }
         }
-        VectorFile.Check(EncoderGeneration.Native1, lines, "-large");
+        VectorFile.Check(EncoderGeneration.Native2, lines, "-large");
     }
 }

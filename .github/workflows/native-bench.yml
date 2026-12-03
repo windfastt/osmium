@@ -2,7 +2,7 @@ name: Native encoder measurements
 
 # Manual only, and indicative: shared runners are noisy, so the release numbers come from one named machine per
 # platform instead. On Windows x64 and Windows ARM64 it measures Osmium's two encoder generations (managed-2 and
-# native-1) against the runner's 7-Zip on the winapp corpus (Osmium's own publish folder, built with
+# native-2) against the runner's 7-Zip on the winapp corpus (Osmium's own publish folder, built with
 # tools/bench/make_corpora.py), and compares builds of the native library in one process by per-thread CPU cycles:
 # MSVC with and without /Qspectre and, on ARM64, MSVC against clang-cl. The tables are uploaded as an artifact.
 
