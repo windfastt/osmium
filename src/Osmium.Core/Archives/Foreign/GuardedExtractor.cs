@@ -38,13 +38,14 @@ internal sealed class GuardedExtractor : IEntrySink
     // Where each entry goes: names compared case-insensitively on every system (foreign archives come from anywhere).
     private readonly TargetNames _plan;
     private readonly List<string> _createdDirs = [];
-    private readonly HashSet<string> _createdDirSet = new(StringComparer.Ordinal);
+    // Keyed as the file system compares names: a folder entry spelled in another case is the folder made for it.
+    private readonly HashSet<string> _createdDirSet = new(TargetNames.DefaultComparer);
     private readonly List<(ForeignEntry Entry, string Path)> _dirEntries = [];
-    private readonly Dictionary<string, string> _filesByArchivePath = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Path, string? Identity)> _filesByArchivePath = new(StringComparer.Ordinal);
     private readonly Dictionary<string, int> _copies = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _errors = [], _warnings = [];
     private readonly List<ExtractedFile> _out = [];
-    private string? _currentPart;
+    private string? _currentPart, _lastIdentity;
     private long _sinceFreeCheck;
     private int _ok, _failed, _existing, _unsafe, _links, _unsupported, _renamed, _unverified;
 
@@ -73,13 +74,19 @@ internal sealed class GuardedExtractor : IEntrySink
         // reaches it by another path (a link to its folder, a junction, a mapped drive).
         _plan = new TargetNames(_root, StringComparer.OrdinalIgnoreCase, own, [.. request.WrittenEarlier ?? [], Path.GetFullPath(archivePath)],
             TargetNames.FileIdentity(archivePath));
-        CreateRoot();
+        try { CreateRoot(); }
+        catch
+        {
+            Abort(); // the levels made before one failed
+            throw;
+        }
     }
 
     private static readonly AsyncLocal<string?> ZoneSeam = new();
     private static readonly AsyncLocal<Func<string, string, string?>?> ZoneWriterSeam = new();
     private static readonly AsyncLocal<long?> FreeSpaceIntervalSeam = new();
     private static readonly AsyncLocal<int?> MaxCopiesSeam = new();
+    private static readonly AsyncLocal<Func<string, string>?> PartNameSeam = new();
 
     /// <summary>For tests (this async flow only): the Mark-of-the-Web to give files instead of the archive's own.</summary>
     internal static string? ZoneOverride { get => ZoneSeam.Value; set => ZoneSeam.Value = value; }
@@ -89,6 +96,8 @@ internal sealed class GuardedExtractor : IEntrySink
     internal static long? FreeSpaceIntervalOverride { get => FreeSpaceIntervalSeam.Value; set => FreeSpaceIntervalSeam.Value = value; }
     /// <summary>For tests: how many file entries may have one name (<see cref="MaxCopiesOfOneName"/>).</summary>
     internal static int? MaxCopiesOverride { get => MaxCopiesSeam.Value; set => MaxCopiesSeam.Value = value; }
+    /// <summary>For tests: the part file name for a target, instead of <see cref="Extractor.PartName"/>.</summary>
+    internal static Func<string, string>? PartNameOverride { get => PartNameSeam.Value; set => PartNameSeam.Value = value; }
 
     private static string Esc(string s) => DisplayText.Escape(s);
     private string Full(string relative) => PathSafety.Resolve(_root, relative);
@@ -163,7 +172,7 @@ internal sealed class GuardedExtractor : IEntrySink
                 return;
         }
         if (e.Unsupported is { } unsupported) { Refuse(ref _unsupported, e, unsupported); return; }
-        string? hardLinkSource = null;
+        (string Path, string? Identity) hardLinkSource = default;
         if (e.Type == EntryType.HardLink)
         {
             string? key = e.LinkTarget is { } lt && EntryNames.Normalize(lt, int.MaxValue, out var ln) is null ? ln : null;
@@ -211,9 +220,14 @@ internal sealed class GuardedExtractor : IEntrySink
                 return;
             }
             EnsureFolder(Path.GetDirectoryName(target)!);
-            if (hardLinkSource is not null)
+            if (hardLinkSource.Path is not null)
             {
-                using var copy = new CountingStream(new FileStream(hardLinkSource, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBuffer), _guard);
+                if (OpenWrittenFile(hardLinkSource) is not { } source)
+                {
+                    Refuse(ref _links, e, $"a hard link to '{e.LinkTarget}', which is no longer the file this extraction wrote; links are never followed");
+                    return;
+                }
+                using var copy = new CountingStream(source, _guard);
                 Write(e, target, replace, renamed, new EntryContent(copy, Verified: false));
             }
             else
@@ -237,7 +251,7 @@ internal sealed class GuardedExtractor : IEntrySink
             }
             // A later hard link may name this file by its archive path.
             if (_out.Count > 0 && _out[^1].Index == e.Index && EntryNames.Normalize(e.Path, int.MaxValue, out var own) is null)
-                _filesByArchivePath[own!] = _out[^1].Path;
+                _filesByArchivePath[own!] = (_out[^1].Path, _lastIdentity);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not (ExpansionLimitException or FreeSpaceException or EntryLimitException))
         {
@@ -261,14 +275,16 @@ internal sealed class GuardedExtractor : IEntrySink
             _errors.Add($"{Esc(e.Path)}: not extracted: the name '{Esc(tooLong)}' is longer than {EntryNames.MaxComponent} characters, which file systems refuse");
             return;
         }
-        string part = Extractor.PartName(target);
-        _currentPart = part;
+        string part = PartNameOverride?.Invoke(target) ?? Extractor.PartName(target);
         _progress.Current(e.Path);
+        _lastIdentity = null;
         bool keep = false;
         try
         {
             using (var fs = new FileStream(part, FileMode.CreateNew, FileAccess.Write, FileShare.None, 1 << 16))
             {
+                _currentPart = part; // only now: a file that was there under this name is never deleted
+                _lastIdentity = TargetNames.FileIdentity(fs.SafeFileHandle);
                 var buf = new byte[CopyBuffer];
                 while (true)
                 {
@@ -290,7 +306,7 @@ internal sealed class GuardedExtractor : IEntrySink
             if (replace && _request.BeforeReplace is { } before)
             {
                 try { before(target); }
-                catch (Exception ex)
+                catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _failed++;
                     _errors.Add($"{Esc(e.Path)}: the existing file was not replaced ({Esc(ex.Message)})");
@@ -302,7 +318,12 @@ internal sealed class GuardedExtractor : IEntrySink
                 Refuse(ref _unsafe, e, moved);
                 return;
             }
-            FileRetry.Move(part, target, overwrite: replace);
+            if (replace)
+            {
+                if (new FileInfo(target).LinkTarget is not null) _warnings.Add(Extractor.LinkReplaced(Esc(e.Path)));
+                FileRetry.AllowReplace(target);
+            }
+            FileRetry.Move(part, target, overwrite: replace, _ct);
             _currentPart = null;
             SetFileMetadata(target, e);
             _ok++;
@@ -344,6 +365,17 @@ internal sealed class GuardedExtractor : IEntrySink
     internal static string? TooLongName(string root, string target) =>
         Path.GetRelativePath(root, target).Split(Path.DirectorySeparatorChar).FirstOrDefault(n => n.Length > EntryNames.MaxComponent);
 
+    /// <summary>The file this run wrote for a hard link's target, opened for reading if it is still that file: no link
+    /// at its name or on the way to it, and the same file identity as when it was written. Null when it is not.</summary>
+    private FileStream? OpenWrittenFile((string Path, string? Identity) written)
+    {
+        if (TargetNames.LinkOnTheWay(_root, written.Path) is not null || new FileInfo(written.Path).LinkTarget is not null) return null;
+        var fs = new FileStream(written.Path, FileMode.Open, FileAccess.Read, FileShare.Read, CopyBuffer);
+        if (written.Identity is null || TargetNames.FileIdentity(fs.SafeFileHandle) == written.Identity) return fs;
+        fs.Dispose();
+        return null;
+    }
+
     private static int ReadContent(Stream s, byte[] buf)
     {
         try { return s.Read(buf, 0, buf.Length); }
@@ -355,6 +387,10 @@ internal sealed class GuardedExtractor : IEntrySink
         try
         {
             if (_request.RestoreTimes && e.ModifiedUtc is { } m) File.SetLastWriteTimeUtc(path, Clamp(m));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        try
+        {
             if (_request.RestoreAttributes && OperatingSystem.IsWindows() && (e.ReadOnly || e.Hidden))
             {
                 var a = File.GetAttributes(path);

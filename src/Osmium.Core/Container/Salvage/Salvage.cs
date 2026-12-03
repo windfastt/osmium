@@ -767,7 +767,12 @@ internal sealed class SalvageRun : IDisposable
         if (NoRoom(planned.Sum(j => j.Entry.Size))) return [];
 
         var created = new List<string>(); // folders this run created
-        Extractor.CreateFolder(_dest, created);
+        try { Extractor.CreateFolder(_dest, created); }
+        catch
+        {
+            Extractor.RemoveEmptyFolders(created);
+            throw;
+        }
         _zone = _o.Zone ?? Extractor.ReadZoneIdentifier(_archive);
         var eo = new ExtractOptions { Overwrite = _o.Overwrite, RestoreTimes = _o.RestoreTimes, RestoreAttributes = _o.RestoreAttributes };
         foreach (var (e, path) in folders)
@@ -856,7 +861,8 @@ internal sealed class SalvageRun : IDisposable
                 // The plan checked the folders for links; checked again now, as they may have changed since.
                 if (new FileInfo(j.PartPath!).LinkTarget is not null) throw new IOException("its part file was replaced by a link while it was written");
                 if (TargetNames.LinkOnTheWay(_dest, j.Target) is { } link) throw new IOException(link);
-                FileRetry.Move(j.PartPath!, j.Target, overwrite: j.Replaces);
+                if (j.Replaces) FileRetry.AllowReplace(j.Target);
+                FileRetry.Move(j.PartPath!, j.Target, overwrite: j.Replaces, _ct);
                 j.PartPath = null;
                 Extractor.ApplyFileMetadata(j.Target, j.Entry, eo);
                 Interlocked.Increment(ref _recovered);
@@ -1073,7 +1079,8 @@ internal sealed class SalvageRun : IDisposable
                             if (_o.Overwrite == OverwriteMode.Fail) throw new IOException($"'{Path.GetFileName(target)}' is already in the destination.");
                             if (_o.Overwrite == OverwriteMode.Rename) target = Extractor.UniqueName(target);
                         }
-                        FileRetry.Move(part, target, overwrite: _o.Overwrite == OverwriteMode.Overwrite);
+                        if (_o.Overwrite == OverwriteMode.Overwrite) FileRetry.AllowReplace(target);
+                        FileRetry.Move(part, target, overwrite: _o.Overwrite == OverwriteMode.Overwrite, _ct);
                         f.Output = Relative(target);
                         _written.Enqueue(f.Output);
                         _bytesRecovered += f.RawSize;

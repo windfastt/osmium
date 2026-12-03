@@ -157,6 +157,7 @@ public static class Extractor
         public int Remaining = entry.Segments.Count;
         public long[] SegmentFileOffsets { get; } = Offsets(entry);
         public bool Failed;
+        public bool WriteFailed;                           // failed writing, not because of damage
         public bool Written;                               // verified and in place at Target
         public bool Done;                                  // completed: written, or failed and cleaned up
         public bool Replaces;                              // planned to replace a file that is in the destination
@@ -255,7 +256,12 @@ public static class Extractor
                 }
             }
             // Nothing is written before this point. Folders: the destination, the folder entries, the files' folders.
-            CreateFolder(root!, created);
+            try { CreateFolder(root!, created); }
+            catch
+            {
+                RemoveEmptyFolders(created); // the levels made before one failed
+                throw;
+            }
             foreach (var (e, path) in folders)
             {
                 try { CreateFolder(path, created); }
@@ -423,7 +429,7 @@ public static class Extractor
                 }
                 else
                 {
-                    if (f.Failed) { Cleanup(f); return false; }
+                    if (f.Failed) { Cleanup(f, keep: !f.WriteFailed); return false; }
                     if (f.Part is null) (f.PartPath, f.Part) = CreatePart(root!, f.Target!); // an empty file
                     hash = HashFile(f.Part);
                     f.Part.Dispose(); // verified: closed before the mark and the rename
@@ -432,7 +438,7 @@ public static class Extractor
                 if (hash != f.Entry.Hash)
                 {
                     errors.Enqueue($"{f.Entry.Path}: content hash mismatch");
-                    if (!test) Cleanup(f);
+                    if (!test) Cleanup(f, keep: true);
                     return false;
                 }
                 if (!test)
@@ -442,6 +448,11 @@ public static class Extractor
                     if (f.Replaces && options.BeforeReplace is { } beforeReplace && File.Exists(f.Target!))
                     {
                         try { beforeReplace(f.Target!); }
+                        catch (OperationCanceledException)
+                        {
+                            Cleanup(f);
+                            throw;
+                        }
                         catch (Exception ex)
                         {
                             errors.Enqueue($"{f.Entry.Path}: {ex.Message}");
@@ -455,7 +466,12 @@ public static class Extractor
                     // The plan checked the folders for links; checked again now, as they may have changed since.
                     if (new FileInfo(f.PartPath!).LinkTarget is not null) throw new IOException("its part file was replaced by a link while it was written");
                     if (TargetNames.LinkOnTheWay(root!, f.Target!) is { } link) throw new IOException(link);
-                    Osmium.Core.IO.FileRetry.Move(f.PartPath!, f.Target!, overwrite: f.Replaces);
+                    if (f.Replaces)
+                    {
+                        if (new FileInfo(f.Target!).LinkTarget is not null) warnings.Enqueue(LinkReplaced(f.Entry.Path));
+                        Osmium.Core.IO.FileRetry.AllowReplace(f.Target!);
+                    }
+                    Osmium.Core.IO.FileRetry.Move(f.PartPath!, f.Target!, overwrite: f.Replaces, ct);
                     f.PartPath = null;
                     ApplyFileMetadata(f.Target!, f.Entry, options);
                     f.Written = true;
@@ -474,12 +490,13 @@ public static class Extractor
             }
         }
 
-        // Deletes the part file of an entry that did not complete; only ever one this run created.
-        void Cleanup(FileState f)
+        // Deletes the part file of an entry that did not complete; only ever one this run created. With KeepBroken, the
+        // part of a file that failed verification (damage) stays.
+        void Cleanup(FileState f, bool keep = false)
         {
             f.Part?.Dispose();
             f.Part = null;
-            if (f.PartPath is null || options.KeepBroken) return;
+            if (f.PartPath is null || (keep && options.KeepBroken)) return;
             try { File.Delete(f.PartPath); } catch (IOException) { } catch (UnauthorizedAccessException) { }
             f.PartPath = null;
         }
@@ -515,15 +532,19 @@ public static class Extractor
         return h.GetCurrentHashAsUInt128();
     }
 
-    /// <summary>Creates <paramref name="folder"/> and the folders above it that are missing, adding each one this call
-    /// created to <paramref name="created"/>, outermost first.</summary>
+    /// <summary>Creates <paramref name="folder"/> and the folders above it that are missing, one level at a time,
+    /// adding each one this call created to <paramref name="created"/> as soon as it is made, outermost first (so that
+    /// a failure part of the way still leaves the levels made before it on the list).</summary>
     internal static void CreateFolder(string folder, List<string> created)
     {
         var missing = new List<string>();
         for (string? d = folder; d is not null && !Directory.Exists(d); d = Path.GetDirectoryName(d)) missing.Add(d);
-        if (missing.Count == 0) return;
-        Directory.CreateDirectory(folder);
-        for (int i = missing.Count - 1; i >= 0; i--) created.Add(missing[i]);
+        for (int i = missing.Count - 1; i >= 0; i--)
+        {
+            if (Directory.Exists(missing[i])) continue; // made by someone else meanwhile: not this run's
+            Directory.CreateDirectory(missing[i]);
+            created.Add(missing[i]);
+        }
     }
 
     /// <summary>Deletes the folders this run created that are empty, deepest first.</summary>
@@ -546,9 +567,11 @@ public static class Extractor
         var ours = new HashSet<string>(created, names);
         foreach (var (e, path) in folders.Where(f => ours.Contains(f.Path)).OrderByDescending(f => f.Path.Length))
         {
+            // Each on its own: a time the file system refuses does not keep the attributes from being set.
+            try { if (o.RestoreTimes && e.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(path, m); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
             try
             {
-                if (o.RestoreTimes && e.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(path, m);
                 if (o.RestoreAttributes && e.Attributes is { } a && OperatingSystem.IsWindows())
                     File.SetAttributes(path, (a & ~(FileAttributes.System | FileAttributes.ReadOnly)) | FileAttributes.Directory);
             }
@@ -586,7 +609,7 @@ public static class Extractor
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            f.Failed = true;
+            f.Failed = f.WriteFailed = true;
             errors.Enqueue($"{f.Entry.Path}: {ex.Message}");
         }
     }
@@ -649,6 +672,10 @@ public static class Extractor
         }
     }
 
+    /// <summary>The warning for a file written in Overwrite mode where a link was: the link was replaced, not its target.</summary>
+    internal static string LinkReplaced(string path) =>
+        $"{path}: a link was in its place; the link itself was replaced, not the file it points to";
+
     /// <summary>The warning for a file that came from a downloaded archive but could not be marked as such.</summary>
     internal static string ZoneWarning(string path, string why) =>
         $"{path}: the mark that it came from the internet (Mark-of-the-Web) could not be written ({why.TrimEnd('.')}); treat it as downloaded";
@@ -663,34 +690,29 @@ public static class Extractor
         }
     }
 
+    /// <summary>
+    /// The stored times and attributes of an extracted file, each on its own (a time the file system refuses does not
+    /// keep ReadOnly or Hidden from being set). Never System: with Hidden it makes a file Explorer hides even from
+    /// those who show hidden files, and in a folder Explorer customises it is how a desktop.ini is read.
+    /// </summary>
     internal static void ApplyFileMetadata(string path, ArchiveEntry e, ExtractOptions o)
     {
+        if (o.RestoreTimes)
+        {
+            try { if (e.ModifiedUtc is { } m) File.SetLastWriteTimeUtc(path, m); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            try { if (e.CreatedUtc is { } c && OperatingSystem.IsWindows()) File.SetCreationTimeUtc(path, c); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+        }
         try
         {
-            if (o.RestoreTimes)
-            {
-                if (e.ModifiedUtc is { } m) File.SetLastWriteTimeUtc(path, m);
-                if (e.CreatedUtc is { } c && OperatingSystem.IsWindows()) File.SetCreationTimeUtc(path, c);
-            }
             if (o.RestoreAttributes && e.Attributes is { } a && OperatingSystem.IsWindows())
+            {
+                a &= ~FileAttributes.System;
                 File.SetAttributes(path, a == 0 ? FileAttributes.Normal : a);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
-    }
-
-    /// <param name="outPath">The output path of each folder relative to <paramref name="root"/> (null: its archive path).</param>
-    internal static void ApplyDirectoryMetadata(IEnumerable<ArchiveEntry> dirs, string root, ExtractOptions o, Func<ArchiveEntry, string>? outPath = null)
-    {
-        foreach (var d in dirs.OrderByDescending(d => d.Path.Count(c => c == '/')))
-        {
-            try
-            {
-                var p = PathSafety.Resolve(root, outPath?.Invoke(d) ?? d.Path);
-                if (o.RestoreTimes && d.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(p, m);
-                if (o.RestoreAttributes && d.Attributes is { } a && OperatingSystem.IsWindows()) File.SetAttributes(p, a | FileAttributes.Directory);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or CorruptDataException) { }
-        }
     }
 }
 

@@ -32,7 +32,7 @@ internal sealed partial class TargetNames
     private readonly string _root;
     private readonly StringComparer _names;
     private readonly HashSet<string> _reserved, _files, _dirs;
-    private readonly Dictionary<string, string> _dirRenames;
+    private readonly Dictionary<string, string> _dirRenames, _renamedFrom;
     private readonly Dictionary<string, Dictionary<string, bool>?> _listings;
     private readonly Dictionary<string, int> _nextFree;
     private readonly Dictionary<string, string?> _links;
@@ -52,6 +52,7 @@ internal sealed partial class TargetNames
         _files = new HashSet<string>(names);
         _dirs = new HashSet<string>(names);
         _dirRenames = new Dictionary<string, string>(names);
+        _renamedFrom = new Dictionary<string, string>(names);
         _listings = new Dictionary<string, Dictionary<string, bool>?>(names);
         _nextFree = new Dictionary<string, int>(names);
         _links = new Dictionary<string, string?>(names);
@@ -87,11 +88,11 @@ internal sealed partial class TargetNames
         {
             string next = Path.Combine(current, parts[i]);
             if (_dirRenames.TryGetValue(next, out var moved)) next = moved;
-            else if (_files.Contains(next)) next = _dirRenames[next] = FreeName(next, folder: true);
+            else if (_files.Contains(next)) next = RenameFolder(next);
             else if (!_dirs.Contains(next) && OnDisk(next) == OnDiskKind.File)
             {
                 if (FileInTheWay(mode) is { } refused) return refused;
-                next = _dirRenames[next] = FreeName(next, folder: true);
+                next = RenameFolder(next);
             }
             _dirs.Add(next);
             if (LinkAt(next) is { } why) return new(Outcome.Unsafe, null, false, false, why);
@@ -102,11 +103,11 @@ internal sealed partial class TargetNames
         if (isDirectory)
         {
             if (_dirRenames.TryGetValue(path, out var moved)) path = moved;
-            else if (_files.Contains(path)) path = _dirRenames[path] = FreeName(path, folder: true);
+            else if (_files.Contains(path)) path = RenameFolder(path);
             else if (!_dirs.Contains(path) && OnDisk(path) == OnDiskKind.File)
             {
                 if (FileInTheWay(mode) is { } refused) return refused;
-                path = _dirRenames[path] = FreeName(path, folder: true);
+                path = RenameFolder(path);
             }
             if (LinkAt(path) is { } why) return new(Outcome.Unsafe, null, false, false, why);
             _dirs.Add(path);
@@ -127,15 +128,42 @@ internal sealed partial class TargetNames
                 {
                     case OverwriteMode.Skip: return new(Outcome.Skipped, null, false, false, null);
                     case OverwriteMode.Fail: return new(Outcome.Failed, null, false, false, kind == OnDiskKind.Directory ? "A folder of this name exists." : "File exists.");
-                    case OverwriteMode.Overwrite when kind == OnDiskKind.File && !otherSpelling: replaces = true; break;
-                    // Overwrite never replaces a folder by a file (that would delete what the folder holds): the file
-                    // gets a free name, as in Rename or for a name known only by another spelling.
+                    case OverwriteMode.Overwrite when kind == OnDiskKind.File && !otherSpelling && !CustomizedFolderFile(path): replaces = true; break;
+                    // Overwrite never replaces a folder by a file (that would delete what the folder holds), nor the
+                    // desktop.ini of a folder Explorer customises: the file gets a free name, as in Rename or for a name
+                    // known only by another spelling.
                     default: path = FreeName(path, folder: false); break;
                 }
             }
         }
         _files.Add(path);
         return new(Outcome.Planned, path, replaces, !_names.Equals(path, own), null);
+    }
+
+    /// <summary>Moves a folder of the archive to a free name, remembering where it came from.</summary>
+    private string RenameFolder(string path)
+    {
+        string free = _dirRenames[path] = FreeName(path, folder: true);
+        _renamedFrom[free] = path;
+        return free;
+    }
+
+    /// <summary>The entry's own path that <paramref name="path"/> stands for: below a folder moved to a free name, the
+    /// same path below the folder's own name (an entry's own name there is reserved too).</summary>
+    private string OwnPathOf(string path)
+    {
+        for (string? a = Path.GetDirectoryName(path); a is not null && a.Length > _root.Length; a = Path.GetDirectoryName(a))
+            if (_renamedFrom.TryGetValue(a, out var original)) return OwnPathOf(original + path[a.Length..]);
+        return path;
+    }
+
+    /// <summary>Windows: <paramref name="path"/> is the desktop.ini of a folder that is ReadOnly or System, which
+    /// Explorer reads to customise the folder (its icon can be a path on another computer). An archive never replaces it.</summary>
+    private static bool CustomizedFolderFile(string path)
+    {
+        if (!OperatingSystem.IsWindows() || !string.Equals(Path.GetFileName(path), "desktop.ini", StringComparison.OrdinalIgnoreCase)) return false;
+        try { return (File.GetAttributes(Path.GetDirectoryName(path)!) & (FileAttributes.ReadOnly | FileAttributes.System)) != 0; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 
     /// <summary>What becomes of a folder of the archive where a file is already in the destination: skipped in Skip
@@ -166,7 +194,7 @@ internal sealed partial class TargetNames
         for (int i = _nextFree.GetValueOrDefault(key, 2); ; i++)
         {
             string candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
-            if (_reserved.Contains(candidate) || _files.Contains(candidate) || _dirs.Contains(candidate) || OnDisk(candidate) != OnDiskKind.None) continue;
+            if (_reserved.Contains(candidate) || _reserved.Contains(OwnPathOf(candidate)) || _files.Contains(candidate) || _dirs.Contains(candidate) || OnDisk(candidate) != OnDiskKind.None) continue;
             _nextFree[key] = i + 1;
             return candidate;
         }

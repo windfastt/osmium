@@ -534,7 +534,7 @@ public class GuardedExtractorTests
         foreach (var destination in new[] { s.T.Sub(new string('n', 300)), Path.Combine(s.T.Path, "missing", "x.txt") })
         {
             var sw = System.Diagnostics.Stopwatch.StartNew();
-            Assert.ThrowsAny<IOException>(() => Osmium.Core.IO.FileRetry.Move(source, destination, overwrite: false));
+            Assert.ThrowsAny<IOException>(() => Osmium.Core.IO.FileRetry.Move(source, destination, overwrite: false, TestContext.Current.CancellationToken));
             Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"{destination.Length} characters: took {sw.Elapsed.TotalSeconds:F1} s");
             Assert.True(File.Exists(source));
         }

@@ -86,11 +86,12 @@ internal static class ZipWriter
         var changed = new List<string>();
         var leftOut = new HashSet<string>(IgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var progress = new Reporter(o.Progress, hooks?.EveryProgressStep == true);
-        var createdFolders = CreateFolder(folder);
+        var createdFolders = new List<string>();
         string? partial = null;
         bool committed = false;
         try
         {
+            Container.Extractor.CreateFolder(folder, createdFolders);
             for (int pass = 0; ; pass++)
             {
                 var kept = items.Where(i => i.File is null || !leftOut.Contains(i.File.FullPath)).ToList();
@@ -133,7 +134,8 @@ internal static class ZipWriter
                 if (o.Overwrite && !o.AllowPartial && (missing > 0 || written.Count == 0) && File.Exists(output))
                     throw KeptExisting(output, missing, warnings);
                 if (new FileInfo(partial).LinkTarget is not null) throw new IOException($"'{partial}' was replaced by a link while it was written.");
-                FileRetry.Move(partial, output, overwrite: o.Overwrite);
+                if (o.Overwrite) FileRetry.AllowReplace(output);
+                FileRetry.Move(partial, output, overwrite: o.Overwrite, ct);
                 committed = true;
                 long bytes = written.Sum(w => w.Length);
                 progress.Report(bytes, bytes, written.Count, written.Count, null, force: true, o.Verify ? ZipPhase.Verifying : ZipPhase.Writing);
@@ -470,15 +472,6 @@ internal static class ZipWriter
             _last = now;
             callback(new ZipProgress(done, total, files, filesTotal, current, phase));
         }
-    }
-
-    /// <summary>Creates <paramref name="folder"/> if needed; returns the folders it created, outermost first.</summary>
-    private static List<string> CreateFolder(string folder)
-    {
-        var missing = new List<string>();
-        for (string? f = folder; f is not null && !Directory.Exists(f); f = Path.GetDirectoryName(f)) missing.Insert(0, f);
-        if (missing.Count > 0) Directory.CreateDirectory(folder);
-        return missing;
     }
 
     private static bool IsUnder(string path, string folder)
