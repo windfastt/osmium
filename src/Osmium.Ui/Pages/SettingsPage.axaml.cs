@@ -44,6 +44,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
     private readonly TextBlock _applyBlocked = PageParts.Caption();
     private readonly DispatcherTimer _searchDelay = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _savedTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly Banner _loadProblems = new() { Kind = BannerKind.Warning, Live = true, IsVisible = false, Margin = new Thickness(0, 0, 12, 16) };
     private readonly Card _watchCard;
     private readonly OsmiumList _watchList = new() { ListName = "Watched folders", MinHeight = 160, Height = 200 };
 
@@ -141,8 +142,10 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
 
         var right = new DockPanel();
         DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(_loadProblems, Dock.Top);
         DockPanel.SetDock(_unsavedBar, Dock.Bottom);
         right.Children.Add(top);
+        right.Children.Add(_loadProblems);
         right.Children.Add(_unsavedBar);
         right.Children.Add(_scroll);
 
@@ -174,6 +177,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
         host.WatchFolders.Changed += FillWatch;
         DetachedFromVisualTree += (_, _) => { _searchDelay.Stop(); _savedTimer.Stop(); };
         _categories.SelectedIndex = 0;
+        ShowLoadProblems();
         UpdateUnsaved();
     }
 
@@ -263,6 +267,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
     /// </summary>
     private void OnSettingsChanged()
     {
+        ShowLoadProblems();
         var current = Host.Settings.Current;
         var before = SettingReflector.Describe(_saved).ToDictionary(d => d.Key, StringComparer.Ordinal);
         var changed = SettingReflector.Describe(current).Where(d => !before.TryGetValue(d.Key, out var b) || !Same(b.Get(), d.Get()))
@@ -280,6 +285,31 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
     }
 
     private bool _keySetSeen, _rendered;
+
+    /// <summary>What the last load of settings.json repaired or could not use (a damaged or unreadable file, a value
+    /// that could not be read, one out of range), in a warning banner at the top of the settings; hidden when nothing.
+    /// It is a live region, so a screen reader announces it when it appears, and its name is the whole text.</summary>
+    private void ShowLoadProblems()
+    {
+        var warnings = Host.Settings.Warnings;
+        string text = LoadProblemsText(warnings);
+        if (_loadProblems.Text != text) _loadProblems.Text = text;
+        _loadProblems.IsVisible = warnings.Count > 0;
+    }
+
+    /// <summary>The banner's text: a lead line, then each warning on a line of its own, at most 20 of them.</summary>
+    internal static string LoadProblemsText(IReadOnlyList<string> warnings)
+    {
+        if (warnings.Count == 0) return "";
+        const int Most = 20;
+        var lines = new List<string> { warnings.Count == 1 ? "When the settings were loaded:" : $"When the settings were loaded ({warnings.Count} notes):" };
+        lines.AddRange(warnings.Take(Most).Select(w => "• " + Core.Text.DisplayText.Message(w)));
+        if (warnings.Count > Most) lines.Add($"… and {warnings.Count - Most} more; the log has them all.");
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>The banner with the load problems; for tests and the self-test.</summary>
+    internal Banner LoadProblems => _loadProblems;
 
     private static bool SameValue(string key, OsmiumSettings a, OsmiumSettings b)
     {

@@ -18,6 +18,8 @@ internal sealed class FakeHost
     public OsmiumSettings Settings { get; private set; } = new();
     public string Rules { get; set; } = new Core.Planning.RuleSet().ToJson();
     public List<string> Workers { get; } = [];
+    /// <summary>What the last load of settings.json repaired or could not use, sent with the settings.</summary>
+    public List<string> Warnings { get; } = [];
     public List<LinkMessage> Received { get; } = [];
     public HostLink Link { get; }
 
@@ -39,7 +41,7 @@ internal sealed class FakeHost
         var copy = Settings.Clone();
         bool set = !string.IsNullOrWhiteSpace(copy.Cluster.ClusterKey);
         copy.Cluster.ClusterKey = "";
-        SendAsync(new SettingsState(copy, set)).GetAwaiter().GetResult();
+        SendAsync(new SettingsState(copy, set) { Warnings = [.. Warnings] }).GetAwaiter().GetResult();
     }
 
     /// <summary>Changes the settings elsewhere (the tray menu, another page) and pushes them.</summary>
