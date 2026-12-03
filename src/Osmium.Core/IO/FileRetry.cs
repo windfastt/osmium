@@ -4,7 +4,7 @@ namespace Osmium.Core.IO;
 /// Antivirus scanners and indexers (e.g. Windows Defender) briefly lock files that were just written, which makes
 /// an immediate rename fail with a sharing violation. Retry for up to ~3 seconds before giving up, waiting on the
 /// cancellation rather than sleeping. Only those passing errors are retried; every other error (a name too long or not
-/// valid, a folder that is missing, a read-only file in the way) fails at once.
+/// valid, a folder that is missing, a read-only file or a folder in the way) fails at once.
 /// </summary>
 public static class FileRetry
 {
@@ -33,6 +33,8 @@ public static class FileRetry
     private static bool Passing(Exception e, string destination)
     {
         if (!OperatingSystem.IsWindows()) return false;
+        // A folder where the file should go denies access on Windows too, and always will.
+        if (Directory.Exists(destination)) return false;
         if (e is UnauthorizedAccessException) return !ReadOnly(destination);
         const int SharingViolation = 32, LockViolation = 33;
         uint hr = unchecked((uint)e.HResult);

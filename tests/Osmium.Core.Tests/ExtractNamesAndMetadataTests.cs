@@ -81,14 +81,20 @@ public class ExtractNamesAndMetadataTests
         using var t = new TempDir();
         string source = P(t, "source.txt");
         File.WriteAllText(source, "x");
+        // A folder in the way is a permanent error everywhere (Windows reports it as access denied): no retries, even
+        // with a live token.
+        Directory.CreateDirectory(P(t, "folder"));
+        var sw = Stopwatch.StartNew();
+        var e = Record.Exception(() => Osmium.Core.IO.FileRetry.Move(source, P(t, "folder"), overwrite: true, Ct));
+        Assert.True(e is IOException or UnauthorizedAccessException, e?.ToString() ?? "no exception");
+        Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"took {sw.Elapsed.TotalSeconds:F1} s");
+        Assert.True(File.Exists(source));
+        // A cancelled token stops at the first error.
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
         cts.Cancel();
-        var sw = Stopwatch.StartNew();
-        // A folder in the way is a permanent error everywhere: no retries, whatever the token.
-        Directory.CreateDirectory(P(t, "folder"));
-        Assert.ThrowsAny<IOException>(() => Osmium.Core.IO.FileRetry.Move(source, P(t, "folder"), overwrite: true, cts.Token));
+        sw.Restart();
+        Assert.True(Record.Exception(() => Osmium.Core.IO.FileRetry.Move(source, P(t, "folder"), overwrite: true, cts.Token)) is not null);
         Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1));
-        Assert.True(File.Exists(source));
     }
 
     [Fact]
