@@ -256,17 +256,16 @@ public class ToolPagesTests
             Assert.Equal(0, host.Count<Desktop.Link.ApplySettings>() + host.Count<Desktop.Link.SaveRules>() + host.Count<Desktop.Link.SaveClusterKey>());
 
             Ui.Unattended = null; // the next close is answered Discard changes through the dialog
-            w.Close();
-            PageShots.Pump();
-            var dialog = Avalonia.Application.Current!.ApplicationLifetime is Avalonia.Controls.ApplicationLifetimes.IClassicDesktopStyleApplicationLifetime d
-                ? d.Windows.OfType<MessageDialog>().FirstOrDefault() : null;
-            if (dialog is not null)
+            MessageDialog? dialog = null;
+            using (Window.WindowOpenedEvent.AddClassHandler<MessageDialog>((d, _) => dialog = d))
             {
-                dialog.Buttons.First(b => (string?)b.Content == "Discard changes").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
-                await PageShots.Until(() => !w.IsVisible);
-                Assert.Equal(0, host.Count<Desktop.Link.ApplySettings>() + host.Count<Desktop.Link.SaveRules>() + host.Count<Desktop.Link.SaveClusterKey>());
+                w.Close();
+                await PageShots.Until(() => dialog is not null);
             }
-            else w.Close();
+            Assert.NotNull(dialog); // the question is shown, so Discard changes can be pressed
+            dialog.Buttons.First(b => (string?)b.Content == "Discard changes").RaiseEvent(new Avalonia.Interactivity.RoutedEventArgs(Button.ClickEvent));
+            await PageShots.Until(() => !w.IsVisible);
+            Assert.Equal(0, host.Count<Desktop.Link.ApplySettings>() + host.Count<Desktop.Link.SaveRules>() + host.Count<Desktop.Link.SaveClusterKey>());
         }
         finally { Ui.Unattended = before; }
     });
