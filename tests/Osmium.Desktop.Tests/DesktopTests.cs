@@ -201,7 +201,7 @@ public class DesktopTests
     [Fact]
     public async Task JobManagerCompressesAndExtracts()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "osm-jobs-" + Guid.NewGuid().ToString("N")[..6]);
+        var dir = TestFolder.Create("osm-jobs-");
         Directory.CreateDirectory(Path.Combine(dir, "in"));
         try
         {
@@ -222,6 +222,6 @@ public class DesktopTests
             Assert.Equal(JobState.Completed, r.State);
             Assert.Equal(File.ReadAllText(Path.Combine(dir, "in", "a.txt")), File.ReadAllText(Path.Combine(dir, "out", "in", "a.txt")));
         }
-        finally { Directory.Delete(dir, true); }
+        finally { TestFolder.Delete(dir); }
     }
 }

@@ -11,7 +11,7 @@ namespace Osmium.Desktop.Tests;
 /// </summary>
 public sealed class RecycleCandidatesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-recycle-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-recycle-");
     private static readonly Func<string, DriveType> Fixed = _ => DriveType.Fixed;
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
 
@@ -19,8 +19,7 @@ public sealed class RecycleCandidatesTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private string Write(string rel, string text = "some text")

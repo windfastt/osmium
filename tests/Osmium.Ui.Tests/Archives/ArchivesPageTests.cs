@@ -26,7 +26,7 @@ namespace Osmium.Ui.Tests.Archives;
 /// <summary>Shared files of the Archives page tests: the nested archive and the temporary folders.</summary>
 public sealed class ArchivesFixture : IDisposable
 {
-    public string Root { get; } = Path.Combine(Path.GetTempPath(), "osm-archpage-" + Guid.NewGuid().ToString("N")[..8]);
+    public string Root { get; } = TestFolder.Create("osm-archpage-");
     private readonly Lazy<string> _nested;
 
     public ArchivesFixture()
@@ -42,7 +42,7 @@ public sealed class ArchivesFixture : IDisposable
     public void Dispose()
     {
         ArchiveTemp.Reset();
-        try { Directory.Delete(Root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        TestFolder.Delete(Root);
     }
 }
 

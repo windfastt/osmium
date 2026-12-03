@@ -11,13 +11,13 @@ namespace Osmium.Cli.Tests;
 public sealed class OsaEscapingTests : IDisposable
 {
     private const string Hostile = "a\u001b[2J\u001b]0;owned\u0007‮txt.exe";
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-esc-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-esc-");
 
     public OsaEscapingTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);
