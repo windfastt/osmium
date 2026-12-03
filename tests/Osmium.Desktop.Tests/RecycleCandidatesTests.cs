@@ -697,6 +697,25 @@ public sealed class RecycleCandidatesTests : IDisposable
     }
 
     [Fact]
+    public void AFileWhoseLinksCannotBeCountedStaysNamedAsUnreadable()
+    {
+        // Windows opens the file to count its names; another program holding it shut refuses that before any read.
+        string file = Write("a.txt");
+        string folder = Folder("in");
+        string inner = Write("in/b.txt", "more text");
+        var facts = Facts([file, folder]);
+        var held = new FileSystemQueries
+        {
+            Links = p => p == file || p == Path.GetFullPath(inner) ? throw new IOException("held by another program") : 1u,
+        };
+        var recheck = RecycleCandidates.Recheck(facts, Fixed, held, Ct);
+        Assert.Equal("it could not be read to compare it with the archive (held by another program)", recheck(file));
+        Assert.Equal("b.txt could not be read to compare it with the archive (held by another program)", recheck(folder));
+        var d = RecycleCandidates.Decide(facts, Fixed, held, Ct);
+        Assert.Empty(d.Move);
+    }
+
+    [Fact]
     public void AFileThatCannotBeReadStays()
     {
         string file = Write("a.txt");

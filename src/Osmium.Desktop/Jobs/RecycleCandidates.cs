@@ -284,9 +284,26 @@ public static class RecycleCandidates
         if (!archived.Files.TryGetValue(full, out var held)) return "it is not in the archive" + Describe(file.Attributes);
         if (held is null || file.Length != held.Scanned.Size || file.LastWriteTimeUtc != held.Scanned.ModifiedUtc) return "it changed after it was read";
         if (PathSafety.Validate(held.Scanned.RelPath) is { } unsafeName) return $"Osmium cannot extract it under its name ({unsafeName})";
-        if (rules.Links(full) > 1) return "it has other names (hard links), so moving it would free no space";
+        if (HardLinks(full, null, rules) is { } links) return links;
         contents?.Add(new Content(full, null, held.Hash));
         return null;
+    }
+
+    /// <summary>
+    /// Why a file stays because of its hard links: it has other names, so moving it would free no space, or it cannot
+    /// be opened to count them (held by another program), so it cannot be compared with the archive either.
+    /// </summary>
+    /// <param name="rel">The file's path below the input, or null when the file is the input.</param>
+    private static string? HardLinks(string path, string? rel, Rules rules)
+    {
+        uint links;
+        try { links = rules.Links(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or SecurityException)
+        {
+            return Unreadable(new Content(path, rel, default), e);
+        }
+        if (links <= 1) return null;
+        return rel is null ? "it has other names (hard links), so moving it would free no space" : $"it holds a file with other names (hard links): {rel}";
     }
 
     private static string? JudgeFolder(string full, DirectoryInfo dir, Rules rules, List<Content>? contents)
@@ -308,7 +325,7 @@ public static class RecycleCandidates
             if (!archived.Files.TryGetValue(path, out var file)) return $"it holds a file that is not in the archive: {rel}{Describe(info.Attributes)}";
             if (file is null || info.Length != file.Scanned.Size || info.LastWriteTimeUtc != file.Scanned.ModifiedUtc) return $"{rel} changed after it was read";
             if (PathSafety.Validate(file.Scanned.RelPath) is { } unsafeName) return $"Osmium cannot extract {rel} under its name ({unsafeName})";
-            if (rules.Links(path) > 1) return $"it holds a file with other names (hard links): {rel}";
+            if (HardLinks(path, rel, rules) is { } links) return links;
             held.Add(new Content(path, rel, file.Hash));
         }
         foreach (var path in archived.Under(prefix))
