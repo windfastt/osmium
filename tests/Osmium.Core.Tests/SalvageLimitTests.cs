@@ -30,6 +30,53 @@ public sealed class SalvageLimitTests
         return path;
     }
 
+    /// <summary>The archive's bytes with <paramref name="inserted"/> put just before its index frame (the footer still
+    /// ends the file and checks out).</summary>
+    private static string InsertBeforeIndex(string archive, string path, IEnumerable<byte[]> inserted)
+    {
+        var b = File.ReadAllBytes(archive);
+        long indexOffset = BitConverter.ToInt64(b, b.Length - 32);
+        File.WriteAllBytes(path, [.. b[..(int)indexOffset], .. inserted.SelectMany(x => x), .. b[(int)indexOffset..]]);
+        return path;
+    }
+
+    private static byte[] IndexFrameOf(string archive)
+    {
+        var b = File.ReadAllBytes(archive);
+        long offset = BitConverter.ToInt64(b, b.Length - 32), length = BitConverter.ToInt64(b, b.Length - 24);
+        return b[(int)offset..(int)(offset + length)];
+    }
+
+    [Fact]
+    public void CopiesOfOneIndexFrameAreDecodedOnce()
+    {
+        using var t = new TempDir();
+        string archive = Write(t.Sub("a.osa"), [("a.txt", "alpha"u8.ToArray()), ("b.txt", "beta"u8.ToArray())]);
+        var index = IndexFrameOf(archive);
+        string crafted = InsertBeforeIndex(archive, t.Sub("copies.osa"), Enumerable.Repeat(index, 200));
+        int decodes = 0;
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { OnIndexDecode = _ => Interlocked.Increment(ref decodes) }, Ct);
+        Assert.Equal(1, decodes);
+        Assert.Equal(2, res.FilesRecovered);
+        Assert.Equal(200, res.Frames.Count(f => f.IsIndex && f.State == SalvageFrameState.Duplicate));
+    }
+
+    [Fact]
+    public void OnlySoManyDifferentIndexFramesAreDecodedAndTheReportSaysSo()
+    {
+        using var t = new TempDir();
+        string archive = Write(t.Sub("a.osa"), [("a.txt", "alpha"u8.ToArray()), ("b.txt", "beta"u8.ToArray())]);
+        // Index frames of other archives, each different, between this archive's blocks and its index.
+        var others = Enumerable.Range(0, 40).Select(i => IndexFrameOf(Write(t.Sub($"o{i}.osa"), [($"other-{i}.txt", new byte[10 + i])]))).ToList();
+        string crafted = InsertBeforeIndex(archive, t.Sub("many.osa"), others);
+        int decodes = 0;
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { OnIndexDecode = _ => Interlocked.Increment(ref decodes) }, Ct);
+        Assert.InRange(decodes, 1, 17);
+        Assert.Equal(2, res.FilesRecovered); // the file list at the end is always decoded first
+        Assert.Contains(res.Notes, n => n.Contains("different file lists"));
+        Assert.Contains(res.Frames, f => f.IsIndex && f.Problem?.Contains("not checked") == true);
+    }
+
     [Fact]
     public void WithItsFileListASmallArchiveCannotWriteFarMoreThanItsSize()
     {

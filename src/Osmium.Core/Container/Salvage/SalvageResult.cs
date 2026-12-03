@@ -40,6 +40,10 @@ public sealed record SalvageOptions
     public Action<SalvageProgress>? Progress { get; init; }
     /// <summary>Without the index, at most this many block files besides one per block number.</summary>
     internal int MaxExtraBlockFiles { get; init; } = 10_000;
+    /// <summary>At most this many index frames with different contents are decoded (copies of one count once).</summary>
+    internal int MaxIndexCandidates { get; init; } = 16;
+    /// <summary>Called with the offset of each index frame decoded (tests).</summary>
+    internal Action<long>? OnIndexDecode { get; init; }
     /// <summary>The Mark-of-the-Web to give written files instead of the archive's own (tests).</summary>
     internal string? Zone { get; init; }
     /// <summary>Writes the Mark-of-the-Web instead of <see cref="Extractor.WriteZoneIdentifier"/> (tests).</summary>
