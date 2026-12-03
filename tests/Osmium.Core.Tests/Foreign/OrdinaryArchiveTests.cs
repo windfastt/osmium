@@ -134,6 +134,24 @@ public class OrdinaryArchiveTests
         Assert.Equal(r.Warnings, x.Warnings);
     }
 
+    [Fact]
+    public void AGzipFileTakesTheTimeInItsHeader()
+    {
+        using var t = new TempDir();
+        var gz = ForeignData.GZip(Hello);
+        BitConverter.GetBytes(1_600_000_000u).CopyTo(gz, 4);
+        string stamped = ForeignData.Write(t, "stamped.txt.gz", gz);
+        using (var s = ArchiveSources.Open(stamped, null, Ct))
+            Assert.Equal(DateTime.UnixEpoch.AddSeconds(1_600_000_000), s.Items[0].ModifiedUtc);
+        // No time in the header (0): the file's own time.
+        BitConverter.GetBytes(0u).CopyTo(gz, 4);
+        string plain = ForeignData.Write(t, "plain.txt.gz", gz);
+        var when = new DateTime(2021, 5, 6, 7, 8, 9, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(plain, when);
+        using (var s = ArchiveSources.Open(plain, null, Ct))
+            Assert.Equal(when, s.Items[0].ModifiedUtc);
+    }
+
     private static IArchiveSource OpenZip(TempDir t, ZipCraft z) => ArchiveSources.Open(ForeignData.Write(t, "z.zip", z.Build()), null, Ct);
 
     private static byte[] UnixTime(uint seconds) => [0x55, 0x54, 5, 0, 1, .. BitConverter.GetBytes(seconds)];
