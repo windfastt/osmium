@@ -105,7 +105,12 @@ internal sealed class SevenZipSource : ForeignSource
             for (int i = 0; i < _db.Folders.Count; i++) if (drop(i)) _db.Folders[i].UnpackCrc = null;
         }
         var entries = new List<ForeignEntry>(_db.Files.Count);
-        for (int i = 0; i < _db.Files.Count; i++) entries.Add(Make(_db.Files[i], i));
+        for (int i = 0; i < _db.Files.Count; i++)
+        {
+            entries.Add(Make(_db.Files[i], i));
+            if (_db.Files[i].NameNotUtf16)
+                OpenWarnings.Add($"{DisplayText.Escape(entries[i].Path)}: its name is not valid UTF-16; what is not was replaced with U+FFFD");
+        }
         SetEntries(entries, complete: true);
 
         byte[] DecodeHeader(SzDatabase packed, SzFolder folder, long size)
@@ -182,7 +187,8 @@ internal sealed class SevenZipSource : ForeignSource
             Size = type == EntryType.File ? f.Size : null,
             PackedSize = null,
             ModifiedUtc = f.ModifiedUtc,
-            Encrypted = type == EntryType.File && folder is { IsEncrypted: true },
+            // A link's target is stored in its block too: reading it needs the password as a file does.
+            Encrypted = folder is { IsEncrypted: true },
             Method = type == EntryType.File && folder is not null ? SevenZipDecoder.Methods(folder) : null,
             ReadOnly = type == EntryType.File && ((attr & 1) != 0 || (mode != 0 && (mode & 0x80) == 0)),
             Hidden = (attr & 2) != 0,
@@ -292,6 +298,34 @@ internal sealed class SevenZipSource : ForeignSource
         return false;
     }
 
+    /// <summary>A solid folder is decoded from its start to its last selected file: every file before it (selected or
+    /// not, links included, whose stored targets are data too) is decoded.</summary>
+    protected override long DecodedBeyond(List<ForeignEntry> chosen, Func<ForeignEntry, string?> pathOf, ISet<int> counted,
+        IReadOnlySet<int> notWritten, bool writes)
+    {
+        var byFolder = FilesByFolder();
+        var selected = chosen.Select(e => e.Index).ToHashSet();
+        long extra = 0;
+        foreach (int folder in chosen.Select(e => _db.Files[e.Index].Folder).Where(f => f >= 0).Distinct())
+        {
+            var files = byFolder[folder];
+            int last = files.FindLastIndex(selected.Contains);
+            for (int k = 0; k <= last; k++)
+                if (!counted.Contains(files[k])) extra = LimitGuard.Add(extra, _db.Files[files[k]].Size);
+        }
+        return extra;
+    }
+
+    /// <summary>A block is decoded from its start to the last file written from it: a skipped file is decoded only
+    /// when one after it in its block is written.</summary>
+    protected override bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written)
+    {
+        int folder = _db.Files[skipped.Index].Folder;
+        if (folder < 0) return false;
+        var files = FilesByFolder()[folder];
+        return files.FindLastIndex(written.Contains) > files.IndexOf(skipped.Index);
+    }
+
     protected override void Run(Operation op)
     {
         _ct = op.Token;
@@ -314,9 +348,14 @@ internal sealed class SevenZipSource : ForeignSource
         }
         for (int folder = 0; folder < _db.Folders.Count; folder++)
         {
-            op.Token.ThrowIfCancellationRequested();
+            op.Guard.Checkpoint();
             if (!byFolder.TryGetValue(folder, out var files)) continue;
-            var wanted = files.Where(i => op.Selected(Entries[i]) is not null).ToList();
+            // Files already there in Skip mode are left alone and refused entries refused, without their data; a block
+            // that holds no other wanted entry is not read.
+            foreach (int i in files)
+                if ((op.SkippedAtStart.Contains(i) || op.RefusedAtStart.Contains(i)) && op.Selected(Entries[i]) is { } notWantedRel)
+                    op.Sink.Accept(Entries[i], notWantedRel, null);
+            var wanted = files.Where(i => op.Wanted(Entries[i])).ToList();
             if (wanted.Count == 0) continue;
             var f = _db.Folders[folder];
             bool unprovable = f.IsEncrypted && !Checkable(folder, byFolder);
@@ -333,6 +372,7 @@ internal sealed class SevenZipSource : ForeignSource
             }
             int last = wanted[^1];
             var accepted = new HashSet<int>();
+            int readingThrough = -1;
             Stream? folderStream = null;
             try
             {
@@ -342,9 +382,13 @@ internal sealed class SevenZipSource : ForeignSource
                 {
                     var file = _db.Files[i];
                     var e = Entries[i];
-                    string? rel = op.Selected(e);
+                    bool skippedHere = op.SkippedAtStart.Contains(i) || op.RefusedAtStart.Contains(i);
+                    string? rel = skippedHere ? null : op.Selected(e);
                     using (var part = new ExactStream(new NonClosing(folderStream), file.Size, "a file"))
                     {
+                        // A selected entry is checked against its CRC whoever reads it: the sink, or the read-through
+                        // below when the sink skips it (a file already there, a link, which is never created).
+                        Stream data = rel is null && !skippedHere ? part : new VerifyingStream(new NonClosing(part), file.Size, file.Crc, "the file");
                         if (rel is not null && f.IsEncrypted && !PasswordProven && file.Crc is null && file.Size > 0)
                         {
                             // Nothing proved the password, and nothing checks this file: it is not written under it.
@@ -356,10 +400,12 @@ internal sealed class SevenZipSource : ForeignSource
                             accepted.Add(i);
                             bool verified = file.Crc is not null;
                             if (!verified && f.IsEncrypted) op.Sink.Warn($"{DisplayText.Escape(e.Path)}: no stored checksum; the contents were not checked");
-                            op.Sink.Accept(e, rel, () => new EntryContent(new VerifyingStream(new NonClosing(part), file.Size, file.Crc, "the file"), verified));
+                            op.Sink.Accept(e, rel, () => new EntryContent(new NonClosing(data), verified));
                         }
                         // Whatever the sink did not read (an entry refused or skipped, or not selected) is read through.
-                        while (part.Read(scratch, 0, scratch.Length) > 0) { }
+                        readingThrough = rel is null && !skippedHere ? -1 : i;
+                        while (data.Read(scratch, 0, scratch.Length) > 0) { }
+                        readingThrough = -1;
                     }
                     if (i == last) break;
                 }
@@ -371,8 +417,11 @@ internal sealed class SevenZipSource : ForeignSource
                 {
                     EntryDataException => "not read: an earlier file of its solid block is damaged",
                     NotSupportedException => "not read: " + ex.Message,
-                    _ => $"not read: damaged data ({DisplayText.Escape(ForeignErrors.Reason(ex))})",
+                    _ => $"not read: damaged data ({DisplayText.Message(ForeignErrors.Reason(ex))})",
                 };
+                // Damage found while reading through a selected entry the sink skipped is still reported.
+                if (readingThrough >= 0 && ex is not EntryDataException)
+                    op.Sink.Damaged($"{DisplayText.Escape(Entries[readingThrough].Path)}: damaged data ({DisplayText.Escape(ForeignErrors.Reason(ex))})");
                 foreach (int i in wanted)
                     if (!accepted.Contains(i)) op.Sink.Fail(Entries[i], message);
             }
@@ -404,7 +453,16 @@ internal sealed class SevenZipSource : ForeignSource
         return d;
     }
 
-    public override void Dispose() => _handle.Dispose();
+    /// <summary>Closes the archive and wipes the AES keys it kept.</summary>
+    public override void Dispose()
+    {
+        lock (_keys)
+        {
+            foreach (var key in _keys.Values) System.Security.Cryptography.CryptographicOperations.ZeroMemory(key);
+            _keys.Clear();
+        }
+        _handle.Dispose();
+    }
 
     private sealed class NonClosing(Stream inner) : ReadOnlyStream
     {

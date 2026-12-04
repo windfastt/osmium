@@ -50,6 +50,7 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(JobChanged), "job-changed")]
 [JsonDerivedType(typeof(JobProgress), "job-progress")]
 [JsonDerivedType(typeof(LogAppended), "log-appended")]
+[JsonDerivedType(typeof(RulesChanged), "rules-changed")]
 // Tray to window: requests.
 [JsonDerivedType(typeof(ShowPage), "show")]
 [JsonDerivedType(typeof(OpenArchive), "open-archive")]
@@ -92,6 +93,7 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(ExitAppRequest), "exit-app")]
 [JsonDerivedType(typeof(MayExitRequest), "may-exit")]
 [JsonDerivedType(typeof(WindowLog), "window-log")]
+[JsonDerivedType(typeof(SelfTestRequest), "selftest")]
 public abstract record LinkMessage
 {
     public long Id { get; init; }
@@ -128,7 +130,12 @@ public sealed record JobsPage(IReadOnlyList<JobSnapshot> Jobs) : PagedPart;
 public sealed record HistoryPage(IReadOnlyList<JobSnapshot> Jobs) : PagedPart;
 /// <summary>The settings as the tray holds them, with the cluster key withheld (<see cref="ClusterKeySet"/> says
 /// whether one is set; the key itself comes only through <see cref="RevealClusterKey"/>).</summary>
-public sealed record SettingsState(OsmiumSettings Settings, bool ClusterKeySet) : LinkMessage;
+public sealed record SettingsState(OsmiumSettings Settings, bool ClusterKeySet) : LinkMessage
+{
+    /// <summary>What the last load of settings.json repaired or could not take (a value from a newer version, a damaged
+    /// or unreadable file); the window shows it.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 public sealed record StagingPage(IReadOnlyList<StagingItem> Items) : PagedPart;
 public sealed record WatchFoldersPage(IReadOnlyList<WatchFolderState> Folders) : PagedPart;
 public sealed record ClusterStateMessage(ClusterState State) : LinkMessage;
@@ -143,6 +150,8 @@ public sealed record JobChanged(JobSnapshot Job) : LinkMessage;
 public sealed record JobProgress(Guid Job, string Phase, double Fraction, long BytesIn, long BytesOut, long BytesTotal,
     TimeSpan Elapsed, TimeSpan? Eta, string? Detail) : LinkMessage;
 public sealed record LogAppended(IReadOnlyList<LogEntry> Entries) : LinkMessage;
+/// <summary>rules.json was saved: pages that show the rules load them again.</summary>
+public sealed record RulesChanged : LinkMessage;
 
 // ------------------------------------------------------------------ tray to window: requests
 
@@ -216,6 +225,11 @@ public sealed record ExitAppRequest(bool Confirm) : LinkMessage;
 public sealed record MayExitRequest : LinkMessage;
 /// <summary>The window's log lines, forwarded to the tray's log.</summary>
 public sealed record WindowLog(IReadOnlyList<LogEntry> Entries) : LinkMessage;
+/// <summary>A self-test run's request to the tray process (refused unless the link is in self-test mode):
+/// <c>shoot-tray-menu</c> and <c>shoot-tray-frames</c> (<see cref="Data"/>: the PNG's file name; the reply's text is
+/// "width height"), <c>tray-stats</c> (private bytes and handle counts) and <c>hand-over</c> (<see cref="Data"/>: the
+/// window's failure count, then the queued tray checks, one per line).</summary>
+public sealed record SelfTestRequest(string Action, string? Data) : LinkMessage;
 
 // ------------------------------------------------------------------ the data the messages carry
 

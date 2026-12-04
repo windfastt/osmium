@@ -1,16 +1,21 @@
+using System.Text.RegularExpressions;
 using Osmium.Desktop.Shell;
 
 namespace Osmium.Desktop.Tests;
 
-/// <summary>The installer removes every key the app can write, for every extension any version registered.</summary>
-public class InstallerSyncTests
+/// <summary>The installer removes every key the app can write, for every extension any version registered, and never
+/// starts a file its user could have replaced with more rights than that user has.</summary>
+public partial class InstallerSyncTests
 {
-    private static string Script()
+    private static string Script() => RepoFile("installer", "osmium.iss");
+
+    private static string RepoFile(string folder, string name)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Osmium.sln"))) dir = dir.Parent;
         Assert.NotNull(dir);
-        return File.ReadAllText(Path.Combine(dir.FullName, "installer", "osmium.iss"));
+        // A Windows checkout may have CRLF line ends.
+        return File.ReadAllText(Path.Combine(dir.FullName, folder, name)).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     [Fact]
@@ -36,5 +41,272 @@ public class InstallerSyncTests
         Assert.Contains("Osmium (ZIP)\"; Filename: \"{app}\\{#AppExe}\"; Parameters: \"--shell zip\"", iss, StringComparison.Ordinal);
         Assert.Contains("Add Osmium to the Explorer menu of files, folders and archives", iss, StringComparison.Ordinal);
         Assert.Contains("any kept copies of files you changed after opening them from an archive?", iss, StringComparison.Ordinal);
+    }
+
+    /// <summary>The body of the [Code] function or procedure <paramref name="name"/>.</summary>
+    private static string Body(string iss, string name)
+    {
+        var m = Regex.Match(iss, @"\n(?:function|procedure) " + Regex.Escape(name) + @"\b.*?\nbegin\n(.*?)\nend;\n", RegexOptions.Singleline);
+        Assert.True(m.Success, "no function " + name);
+        return m.Groups[1].Value;
+    }
+
+    [GeneratedRegex(@"\bExec(?:AsOriginalUser)?\(ExpandConstant\('\{app\}")]
+    private static partial Regex RunsAnInstalledFile();
+
+    [Fact]
+    public void TheTrayExecutableIsNamedOnce()
+    {
+        string iss = Script();
+        Assert.Single(Regex.Matches(iss, Regex.Escape("Osmium.App.exe")));
+        Assert.Contains("#define AppExe \"Osmium.App.exe\"", iss, StringComparison.Ordinal);
+        // The uninstall entry setup looks for is this AppId's.
+        string id = Regex.Match(iss, @"AppId=\{\{([0-9A-F-]{36})\}").Groups[1].Value;
+        Assert.Contains($@"\Uninstall\{{{id}}}_is1""", iss, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void SetupAndUninstallStartInstalledFilesOnlyWhereThatIsSafe()
+    {
+        string iss = Script();
+        // Every start of a file in {app}: setup's through the two gated helpers, the uninstaller's behind its own gate.
+        foreach (Match m in RunsAnInstalledFile().Matches(iss))
+        {
+            string before = iss[Math.Max(0, m.Index - 400)..m.Index];
+            Assert.True(before.Contains("MayRunInstalledProgram() and", StringComparison.Ordinal)
+                || before.Contains("UninstallMayRunInstalledProgram() and", StringComparison.Ordinal), "an ungated start of an installed file: " + iss.Substring(m.Index, 80));
+        }
+        Assert.Equal(4, RunsAnInstalledFile().Matches(iss).Count);
+        Assert.Contains("IsAdminInstallMode or not OriginalUserIsElevated()", Body(iss, "MayRunInstalledProgram"), StringComparison.Ordinal);
+        // --quit runs as the user who runs the tray; the tray is never started elevated.
+        Assert.Contains("RunInstalledAsUser('--quit', Code)", Body(iss, "StopRunning"), StringComparison.Ordinal);
+        Assert.Contains("runasoriginaluser; Check: not OriginalUserIsElevated", iss, StringComparison.Ordinal);
+        Assert.DoesNotContain("{app}", iss[iss.IndexOf("[UninstallRun]", StringComparison.Ordinal)..iss.IndexOf("[Code]", StringComparison.Ordinal)], StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AnAllUsersInstallStaysUnderProgramFilesAndReplacesAPerUserCopy()
+    {
+        string iss = Script();
+        string prepare = Body(iss, "PrepareToInstall");
+        Assert.True(prepare.IndexOf("InstallFolderProblem", StringComparison.Ordinal) < prepare.IndexOf("RemovePerUserCopy", StringComparison.Ordinal));
+        Assert.True(prepare.IndexOf("RemovePerUserCopy", StringComparison.Ordinal) < prepare.IndexOf("StopRunning", StringComparison.Ordinal));
+        Assert.Contains("{commonpf64}", Body(iss, "InstallFolderProblem"), StringComparison.Ordinal);
+        string remove = Body(iss, "RemovePerUserCopy");
+        Assert.Contains("ExecAsOriginalUser(RemoveQuotes(Uninstaller)", remove, StringComparison.Ordinal);
+        Assert.Contains("or OriginalUserHasPerUserCopy() then", remove, StringComparison.Ordinal); // still there: stop
+    }
+
+    [Fact]
+    public void TasksTurnedOffOnAnUpgradeRemoveWhatTheyAdded()
+    {
+        string iss = Script();
+        string post = Body(iss, "CurStepChanged");
+        Assert.Contains("then AddToPath(ExpandConstant('{app}')) else RemoveFromPath(ExpandConstant('{app}'))", post, StringComparison.Ordinal);
+        Assert.Contains("RegValueExists(HKA, EnvKey(), 'Path')", Body(iss, "AddToPath"), StringComparison.Ordinal);
+        // Both rules go on every all-users install, before the task is looked at; then they cover both programs.
+        string firewall = Body(iss, "UpdateFirewall");
+        Assert.True(firewall.IndexOf("DeleteRule(RuleDiscovery)", StringComparison.Ordinal) < firewall.IndexOf("WizardIsTaskSelected('firewall')", StringComparison.Ordinal));
+        Assert.Equal(2, Regex.Matches(firewall, Regex.Escape("{#CliExe}')) and Added")).Count);
+        Assert.Contains("IsAdminInstallMode", post, StringComparison.Ordinal);
+        // Start with Windows is the user's own Run value; an all-users one an earlier version wrote is removed.
+        Assert.Contains("WizardIsTaskSelected('startup') and not IsAdminInstallMode", Body(iss, "Features"), StringComparison.Ordinal);
+        Assert.Contains("RegDeleteValue(HKLM, RunKey, RunValue)", Body(iss, "RemoveMachineStartup"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheLicensePageSaysWhereTheOtherLicensesAre() =>
+        Assert.Contains("THIRD-PARTY-NOTICES.txt in the installation folder", Script(), StringComparison.Ordinal);
+
+    [Fact]
+    public void TheInstallerIsBuiltOnlyByThePinnedInnoSetup()
+    {
+        // The compiler's own version decides: release builds pass the pinned version, and the script stops with an
+        // error under any other compiler.
+        string iss = Script();
+        Assert.Contains("#ifdef RequiredInnoVersion\n  #if DecodeVer(Ver) != RequiredInnoVersion\n", iss, StringComparison.Ordinal);
+        string publish = RepoFile("build", "publish.ps1");
+        Assert.Contains("\"/DRequiredInnoVersion=$innoVersion\"", publish, StringComparison.Ordinal);
+        // A version that cannot be read never passes for the pinned one.
+        Assert.DoesNotContain("FileMajorPart).$(", publish, StringComparison.Ordinal);
+    }
+
+    // Pascal Script's reserved words (its tokenizer's keyword table), and type names a declaration would hide.
+    private static readonly HashSet<string> ReservedInCode = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and", "array", "as", "begin", "case", "chr", "class", "const", "constructor", "destructor", "div", "do",
+        "downto", "else", "end", "except", "exit", "export", "external", "finalization", "finally", "for", "forward",
+        "function", "goto", "if", "implementation", "in", "inherited", "initialization", "interface", "is", "label",
+        "mod", "nil", "not", "of", "or", "ord", "out", "override", "default", "private", "procedure", "program",
+        "property", "protected", "public", "published", "record", "repeat", "set", "shl", "shr", "then", "to", "try",
+        "type", "unit", "until", "uses", "var", "virtual", "while", "with", "xor",
+        "string", "integer", "boolean", "cardinal", "char", "result",
+    };
+
+    /// <summary>Every name the [Code] section declares: routines, their parameters, and constants and variables.</summary>
+    private static List<string> DeclaredInCode(string iss)
+    {
+        string code = iss[iss.IndexOf("\n[Code]\n", StringComparison.Ordinal)..];
+        var names = new List<string>();
+        foreach (Match m in Regex.Matches(code, @"\n(?:function|procedure) (\w+)(?:\(([^)]*)\))?"))
+        {
+            names.Add(m.Groups[1].Value);
+            foreach (var group in m.Groups[2].Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string list = group.Split(':')[0].Trim();
+                list = Regex.Replace(list, @"^(?:var|const|out)\s+", "", RegexOptions.IgnoreCase);
+                names.AddRange(list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            }
+        }
+        // Lines of var and const blocks: "  A, B: Type;" and "  Name = value;".
+        foreach (Match block in Regex.Matches(code, @"(?<=\n)(?:var|const)\n((?:  .*\n)+)"))
+            foreach (Match line in Regex.Matches(block.Groups[1].Value, @"^  ([\w, ]+?)\s*[:=]", RegexOptions.Multiline))
+                names.AddRange(line.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        return names;
+    }
+
+    [Fact]
+    public void TheCodeDeclaresNoReservedWord()
+    {
+        var names = DeclaredInCode(Script());
+        Assert.Contains("RunKey", names);
+        Assert.Contains("CurUninstallStep", names);
+        Assert.Contains("ElevatedOriginalUser", names);
+        Assert.DoesNotContain(names, ReservedInCode.Contains);
+    }
+
+    [Fact]
+    public void ReservedWordsAreFoundInEveryKindOfDeclaration()
+    {
+        var names = DeclaredInCode("x\n[Code]\nconst\n  Unit = 1;\nvar\n  A, Type: Integer;\n\n" +
+            "function Program(Uses, Begin: String; var Interface: Integer): Boolean;\nvar\n  Record: String;\nbegin\nend;\n");
+        Assert.Equal(["Program", "Uses", "Begin", "Interface", "Unit", "A", "Type", "Record"], names);
+        Assert.Equal(["A"], names.Where(n => !ReservedInCode.Contains(n)));
+    }
+
+    [Fact]
+    public void UninstallingAnAllUsersCopyRemovesItsUsersRunValues()
+    {
+        // At sign-in Windows would try to start the deleted tray. Before the files go, the uninstaller removes every
+        // loaded user's Run value that starts this installation's tray, and only those: another copy keeps its own.
+        string iss = Script();
+        string remove = Body(iss, "RemoveUsersStartup");
+        Assert.Contains("RegGetSubkeyNames(HKU, '', Users)", remove, StringComparison.Ordinal);
+        Assert.Contains("Ours := Uppercase('\"' + ExpandConstant('{app}\\{#AppExe}') + '\"');", remove, StringComparison.Ordinal);
+        Assert.Contains("(Pos(Ours, Uppercase(Trim(Value))) = 1)", remove, StringComparison.Ordinal);
+        Assert.Contains("RegDeleteValue(HKU, Key, RunValue);", remove, StringComparison.Ordinal);
+        string step = Body(iss, "CurUninstallStepChanged");
+        int at = step.IndexOf("if (CurUninstallStep = usUninstall) and IsAdminInstallMode then RemoveUsersStartup();", StringComparison.Ordinal);
+        Assert.True(at >= 0, "the uninstall step does not remove the users' Run values");
+        Assert.True(at < step.IndexOf("usPostUninstall", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnAllUsersUpgradeClosesEveryUsersOsmiumOrChangesNothing()
+    {
+        // Setup run as SYSTEM (a managed deployment) cannot close a tray in a user's session with Restart Manager, and a
+        // file still in use part way through the copy would leave two versions in the folder. So before any file is
+        // touched, each tray started from the folder is asked to quit as its user, the way its Exit does; if anything
+        // still holds a file there, setup stops with nothing changed.
+        string iss = Script();
+        Assert.Contains("Source: \"close-running.ps1\"; Flags: dontcopy", iss, StringComparison.Ordinal);
+        string prepare = Body(iss, "PrepareToInstall");
+        Assert.Contains("if IsAdminInstallMode then Result := CloseRunningCopies() else StopRunning();", prepare, StringComparison.Ordinal);
+        Assert.Contains("ExtractTemporaryFile('close-running.ps1');", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("ExecAndCaptureOutput(", Body(iss, "RunCheck"), StringComparison.Ordinal);
+        Assert.Contains("Log('Osmium was closed for ' + Closed", Body(iss, "CurStepChanged"), StringComparison.Ordinal);
+
+        string script = RepoFile("installer", "close-running.ps1");
+        Assert.Contains("-Argument '--quit'", script, StringComparison.Ordinal);
+        Assert.Contains("-LogonType Interactive", script, StringComparison.Ordinal);
+        Assert.Contains("[IO.FileShare]::None", script, StringComparison.Ordinal);
+        // Nothing is ended by force: a job cut off mid-write could leave a half archive behind.
+        foreach (var kill in new[] { "Stop-Process", "taskkill", ".Kill(", "Stop-ScheduledTask" })
+            Assert.DoesNotContain(kill, script, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AnAllUsersUninstallClosesEveryUsersOsmiumOrDeletesNothing()
+    {
+        // The uninstaller holds no packed files, so an all-users install keeps the script in its own folder, which only
+        // administrators can change. The uninstaller's first phase runs from the folder until the end, so its files and
+        // the script itself are left out of the in-use check.
+        string iss = Script();
+        Assert.Contains("Source: \"close-running.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion; Check: IsAdminInstallMode", iss, StringComparison.Ordinal);
+        string init = Body(iss, "InitializeUninstall");
+        Assert.Contains("CloseRunning(ExpandConstant('{app}'), 'unins*,close-running.ps1,files-in-use.ps1')", init, StringComparison.Ordinal);
+        Assert.Contains("Result := False;", init, StringComparison.Ordinal);
+        Assert.Contains("CloseRunning(ExpandConstant('{tmp}'), '')", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("[string] $Skip = ''", RepoFile("installer", "close-running.ps1"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RestartManagerMustFindNoProgramUsingTheFolderBeforeAnythingChanges()
+    {
+        // A second check, independent of the open check: Windows' Restart Manager lists every process using a file in
+        // the folder, in any session. Setup and uninstall go on only when both find nothing.
+        string iss = Script();
+        Assert.Contains("Source: \"files-in-use.ps1\"; Flags: dontcopy", iss, StringComparison.Ordinal);
+        Assert.Contains("Source: \"files-in-use.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion; Check: IsAdminInstallMode", iss, StringComparison.Ordinal);
+        string close = Body(iss, "CloseRunning");
+        int open = close.IndexOf("'close-running.ps1'", StringComparison.Ordinal);
+        int rm = close.IndexOf("'files-in-use.ps1'", StringComparison.Ordinal);
+        Assert.True(open >= 0 && rm > open, "Restart Manager is not asked after the open check");
+        Assert.Contains("ExtractTemporaryFile('files-in-use.ps1');", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("'unins*,close-running.ps1,files-in-use.ps1'", Body(iss, "InitializeUninstall"), StringComparison.Ordinal);
+
+        string script = RepoFile("installer", "files-in-use.ps1");
+        foreach (var call in new[] { "RmStartSession", "RmRegisterResources", "RmGetList", "RmEndSession" })
+            Assert.Contains(call, script, StringComparison.Ordinal);
+        Assert.DoesNotContain("RmShutdown", script, StringComparison.Ordinal);
+        Assert.Contains("checked: ", RepoFile("installer", "close-running.ps1"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EveryRoutineInTheCodeEndsBeforeTheNextBegins()
+    {
+        // At the top level of [Code], a routine's closing "end;" is followed only by a comment, a declaration or the end.
+        string code = Script()[Script().IndexOf("\n[Code]\n", StringComparison.Ordinal)..];
+        var lines = code.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i] != "end;") continue;
+            string next = lines.Skip(i + 1).FirstOrDefault(l => l.Trim().Length > 0) ?? "";
+            Assert.True(next.Length == 0 || Regex.IsMatch(next, @"^(?:\{|function |procedure |var$|const$)"),
+                $"line {i + 1} of [Code] ends a routine, and then comes: {next}");
+        }
+    }
+
+    [Fact]
+    public void BothChecksNameTheFilesInUse()
+    {
+        // The open check takes every error in one catch and unwraps it itself, instead of trusting typed catch clauses
+        // with a .NET method's wrapped exception, and can print each file's outcome. Restart Manager names the files a
+        // process uses, after it reported one, by halving the list.
+        string open = RepoFile("installer", "close-running.ps1");
+        Assert.DoesNotContain("catch [", open, StringComparison.Ordinal);
+        Assert.Contains("$env:OSMIUM_CHECK_TRACE -eq '1'", open, StringComparison.Ordinal);
+        Assert.Contains("Write-Output \"in use: $file\"", open, StringComparison.Ordinal);
+        string rm = RepoFile("installer", "files-in-use.ps1");
+        Assert.Contains("function FilesInUse([string[]] $all, [int] $max)", rm, StringComparison.Ordinal);
+        Assert.Contains("foreach ($file in FilesInUse $files 20) { Write-Output \"in use: $file\" }", rm, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("close-running.ps1", new[] { "CimCmdlets", "ScheduledTasks" })]
+    [InlineData("files-in-use.ps1", new string[0])]
+    public void TheElevatedChecksLoadNothingFromAUsersFolders(string name, string[] modules)
+    {
+        // Setup and the uninstaller run these scripts elevated. Windows PowerShell looks for a command's module in the
+        // user's Documents folder first, so before any command the module path is cut to PowerShell's own folder, which
+        // only administrators change, and the modules used are loaded from there by full path. Nothing is compiled
+        // either: a compiler writes its output to the user's temporary folder before loading it.
+        string script = RepoFile("installer", name);
+        var rest = Regex.Replace(script, @"^<#.*?#>\s*", "", RegexOptions.Singleline);
+        rest = Regex.Replace(rest, @"^param\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*", "", RegexOptions.Singleline);
+        Assert.StartsWith("$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')\n", rest, StringComparison.Ordinal);
+        foreach (var module in modules)
+            Assert.Contains($"Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', '{module}'))", rest, StringComparison.Ordinal);
+        Assert.DoesNotContain("Add-Type", script, StringComparison.OrdinalIgnoreCase);
     }
 }

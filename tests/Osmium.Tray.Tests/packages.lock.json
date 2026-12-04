@@ -152,8 +152,8 @@
       "Osmium.App": {
         "type": "Project",
         "dependencies": {
-          "Osmium.Core": "[0.1.1, )",
-          "Osmium.Desktop": "[0.1.1, )"
+          "Osmium.Core": "[0.4.0-dev, )",
+          "Osmium.Desktop": "[0.4.0-dev, )"
         }
       },
       "osmium.core": {
@@ -168,7 +168,7 @@
       "osmium.desktop": {
         "type": "Project",
         "dependencies": {
-          "Osmium.Core": "[0.1.1, )"
+          "Osmium.Core": "[0.4.0-dev, )"
         }
       }
     }

@@ -22,7 +22,7 @@ frame and the header (second line, §4.1); readers never depend on them being th
 | 10 | 2 | minor = 1 (0 in archives of Osmium 0.1.x). Minor versions only add what older readers can ignore: readers accept every minor of major 1 |
 | 12 | 4 | flags. Bits 0–15 are **critical** (refuse if an unknown one is set), bits 16–31 informational. bit0 = encrypted · bit3 = block frames are padded ("Hide exact sizes", §5 item 6; only in archives encrypted with Argon2id, kdf 2, and damage anywhere else) · bit16 = experimental features used |
 | 16 | 16 | archive id (random) |
-| 32 | 4 | `extLen` |
+| 32 | 4 | `extLen` (at most 1 MiB; readers refuse a larger one as damaged) |
 | 36 | extLen | extension records: `varint type, bytes value`. **Odd type = critical** (refuse if unknown), even = ignorable |
 | 36+extLen | 4 | CRC-32 of all preceding header bytes |
 
@@ -93,7 +93,10 @@ stage*: varint methodId
         bytes  params                  varint count · (str name · svarint value)*, names strictly ascending
 ```
 Decoding runs the stages in reverse; each must produce exactly its recorded `inputSize`, then the final output's
-XxHash128 must equal `rawHash`. A method id, parameter name or parameter value outside the declared range that this
+XxHash128 must equal `rawHash`. Sizes no writer produces make the block corrupt before any of it is decoded (the index
+still opens): a filter that keeps the length (`x86`, `arm64`, `delta`, `transpose`, `pcm16`, `image`, `x86v2`) whose
+`inputSize` differs from the next stage's, and a `text` stage whose `inputSize` is more than 32 times the next stage's.
+A method id, parameter name or parameter value outside the declared range that this
 reader does not know makes only that block undecodable, never the whole archive: the archive opens, listings show
 the block's pipeline as "needs a newer Osmium (method id 63)", every other block extracts, and reading the block
 reports "This archive needs a newer version of Osmium: block 3 uses method id 63." Stored values are checked, never
@@ -126,7 +129,8 @@ Ids ≥ 128 are reserved for experimental methods.
 
 ## 3. Index frame
 The index frame is an ordinary frame (flag bit1) whose body is a block body: its descriptor says how the index was
-compressed (zstd by default, LZMA on Ultra/Insane) and its rawHash covers the raw index.
+compressed (Osmium's writer uses `zstd(level=19)`, and `lzma(dict=16M)` on the Ultra, Insane and Exhaustive profiles)
+and its rawHash covers the raw index.
 
 Raw index:
 ```
@@ -151,8 +155,21 @@ varint metaCount · (str key · bytes value)*        e.g. "creator" (UTF-8, what
 - Frame offsets are implicit: `offset(frame k) = headerLength + Σ_{j<k} (gapBefore_j + frameLength_j) + gapBefore_k`.
 - A file is the concatenation of its segments; segments of different files may overlap (dedup). Empty files have no
   segments; every directory (including empty ones) is stored so attributes and times can be restored.
-- Reader invariants: no duplicate paths; Σ segment lengths = size; offset + length ≤ rawSize of the frame; rawSize ≤ 2^30;
-  path ≤ 32 KiB; stageCount ≤ 8; decodeMemKiB ≤ the configured limit (otherwise ask before decoding).
+- Reader invariants: every path comes after the one before it in ordinal byte order (so none repeats); every segment
+  is at least 1 byte long; Σ segment lengths = size; offset + length ≤ rawSize of the frame; rawSize ≤ 2^30;
+  path ≤ 32 KiB; stageCount ≤ 8.
+- `decodeMemKiB` is the writer's estimate of the memory that decoding the block needs. Before a reader decodes a block
+  it reserves the larger of `decodeMemKiB` plus twice `rawSize` and its own estimate for the largest stage of the
+  pipeline (each stage holds its whole output, and a crafted descriptor can declare too little). A block whose
+  reservation is above the configured memory limit is neither refused nor asked about: the reservation is cut to the
+  whole limit, so the block waits until no other block holds memory and then decodes alone. Extraction, Test and
+  salvage do the same.
+- Test hashes the pieces of a file as they come out of their blocks. Pieces that arrive before the ones in front of
+  them are held within a quarter of the memory limit; a file that would need more is checked afterwards, its pieces in
+  file order, keeping the blocks it uses within a quarter of the limit (a larger block counts against the limit while
+  its pieces are hashed and is let go before the next block decodes). When that would decode more than four times the
+  file's size plus its blocks, the file is reported as **not verified**, with a warning, never as damaged; `osmium t`
+  then exits with 4 if nothing else went wrong.
 - Readers check the index as they decode it, before they allocate anything for what it declares: every count against
   the bytes that are left (at the fewest bytes an item can take), the entry count and every path's depth against their
   own limits, and the path text the front coding builds up against a cap (64 bytes per byte of index, at least 64 MiB
@@ -177,9 +194,12 @@ unless the index points there (§4.1).
 
 An archive of container 1.1 may carry spare copies of its index frame and its header. Whether it does is the writer's
 choice; readers never depend on it. Osmium's writer adds them by default where they cost little: when its block frames
-(header and body) total at least 1 MiB (2^20 bytes) and the index frame is at most 2 % of those bytes. Archives of many
-small files, whose file list is large next to their data, therefore get none unless the writer is asked for them; the
-writer can also be told to add them whenever an archive has a block, or never.
+(header and body) total at least 1 MiB (2^20 bytes) and one index frame holding the file list uncompressed would be at
+most 2 % of those bytes: 28 bytes of frame header, the raw index of §3 with the `spares` key (padded to its Padmé length
+in an Argon2id archive, §5) and, when encrypted, the 16-byte tag. One frame is counted, not both copies, and the file
+list before compression, not after. Archives of many small files, whose file list is large next to their data,
+therefore get none unless the writer is asked for them; the writer can also be told to add them whenever an archive has
+a block, or never.
 
 ```
 … [last block frame] [B: copy of the index frame] [H: header copy] [A: index frame] [footer 32 B]
@@ -206,9 +226,9 @@ writer can also be told to add them whenever an archive has a block, or never.
   makes H 4096 bytes long (none when the header is longer) and may add more, for example to align A, but the padding
   length is always below 65,536: readers take a trailer with more as damaged.
 
-The spare copies cost a copy of the index frame plus at least 4 KiB. The index frame's length, which decides whether they
-are worth it, is known before the index is sealed (the tag adds 16 bytes), so the index is sealed once either way. An
-archive without spare copies has no `spares` key, and still has minor 1.
+The spare copies cost a copy of the index frame plus at least 4 KiB. Whether they are worth it is decided from the
+file list before it is compressed, so it is compressed and sealed once either way. An archive without spare copies has
+no `spares` key, and still has minor 1.
 
 Readers:
 1. **Every open** with an intact A that holds `spares` checks H's trailer (magic, CRC, flags and reserved 0, lengths a
@@ -235,8 +255,8 @@ Readers:
    same way; its archive id must match the footer's. An encrypted archive's index is then authenticated with H's
    header bytes, which are the original header bytes. Warning: "The header of this archive was damaged; Osmium used its
    spare copy." An intact header with a feature of a newer version is never replaced by its copy.
-5. **The footer fails**: the archive does not open, and the error says "The end of this archive is damaged. Try Recover
-   files in the app or osmium salvage." Salvage scans for frames and finds A or B (§8).
+5. **The footer fails**: the archive does not open, and the error says that the end of the archive is damaged and
+   names `osmium salvage`, which scans for frames and finds A or B (§8).
 
 A reader of container 1.0 checks the header without looking at the minor version, follows the footer to A and ignores
 metadata keys it does not know; it never reads B or H. Archives with spare copies therefore open in Osmium 0.1.x as
@@ -358,8 +378,12 @@ index's offsets:
    file follows wins. Without footers, an index is set aside when it lies inside a damaged frame, within the bytes the
    blocks of another index occupy, or before intact frames it does not list (an archive has one index, after all its
    frames); of the rest, the one that lists the most frames found wins. The frames a set-aside index lists belong to
-   another archive. Each block of the chosen index is matched to a found frame by frame number, frame length, raw size
-   and descriptor, and a file is written (§7) only when all its blocks verified and its XxHash128 matches.
+   another archive, except those the chosen index places where its own blocks belong (two archives can hold the same
+   blocks). A frame counts as intact only once its descriptor can be read. Copies of one index frame are decoded
+   once, and at most 16 different index frames are decoded, those a footer follows first (the one at the end of the
+   file before all); the report says when others were not checked. Each block of the chosen index is matched to a
+   found frame by frame number, frame length, raw size and descriptor, and a file is written (§7) only when all its
+   blocks verified and its XxHash128 matches.
 5. Without an intact index, each verified block is written as `block-<frame number>.bin`, with a `salvage-report.txt`
    giving its pipeline, sizes and hashes; file names, folders and times are lost. A frame that may belong to another
    archive is written as `block-<frame number>-at-<offset>.bin` and never stands for this archive's block. An
@@ -373,7 +397,8 @@ index's offsets:
    the password is wrong. Otherwise it reads them from the damaged header. Block frames are authenticated with
    `archiveId ‖ frameNumber` alone, so when the header is damaged elsewhere its key fields, read from their fixed
    places (the record at offset 36; for kdf 2 the three varints after the kdf byte, then salt, cipher id and
-   verifier), still yield the blocks once they authenticate a frame. When the kdf byte itself is damaged, kdf 2 is
+   verifier), still yield the blocks once they authenticate a frame; when the verifier they hold refuses the
+   password, once more than one frame authenticates, and the report says so. When the kdf byte itself is damaged, kdf 2 is
    tried first, then kdf 1; a reading that would be refused (too weak, too much memory or work) counts as one that
    does not authenticate. The limits of §5 apply before every derivation, and every check of the settings comes
    before the password is asked for. The index frame also binds the exact header bytes: salvage rebuilds the header
@@ -396,7 +421,10 @@ index's offsets:
    archive's (§4.1, readers, item 2), so it is not reported
    as unrecognised data, and the spare index frame B, which the index names in `spares`, is a copy of the index frame,
    not damage: an intact archive with spare copies salvages as complete. When A is destroyed, B is the index salvage
-   uses, and every file comes back with its name.
+   uses, and every file comes back with its name. A header copy whose trailer a newer writer made (a flag or reserved
+   bit set) is part of the archive too, though salvage never uses it.
+9. The footer is part of the archive: when it is missing, or does not point at an index frame of its length right
+   before it naming this archive, the archive is reported as damaged, even when every file comes back.
 
 ## 9. Reserved identifiers
 So that later versions can add them without clashing, these are reserved; this version never writes them:

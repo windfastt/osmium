@@ -129,7 +129,9 @@ public sealed class Rule
         }
         if (m.Regex is not null)
         {
-            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
+            // No time limit: the engine is linear in the path's length, and a limit counts the wall clock, so on a busy
+            // machine the first match (which builds the matcher's states) could throw instead of answering.
+            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout);
             if (!_regex.IsMatch(relPath)) return false;
         }
         if (m.Extensions is { Length: > 0 })
@@ -329,6 +331,7 @@ public sealed class RuleSet
         foreach (var kv in r.Actions.Params ?? [])
         {
             try { ParamValues.ParseNumber(kv.Value); }
+            catch (ValueOutOfRangeException) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is out of range"); }
             catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
             if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
         }

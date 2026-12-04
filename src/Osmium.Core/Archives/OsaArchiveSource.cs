@@ -2,6 +2,7 @@ using Osmium.Core.Archives.Foreign;
 using Osmium.Core.Container;
 using Osmium.Core.Crypto;
 using Osmium.Core.Pipeline;
+using Osmium.Core.Text;
 
 namespace Osmium.Core.Archives;
 
@@ -118,6 +119,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             MapPath = map,
             BeforeReplace = request.BeforeReplace,
             WrittenEarlier = request.WrittenEarlier,
+            Gate = request.Gate,
         }, progress, ct);
         return Map(result);
     }
@@ -145,6 +147,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             SkippedUnsafe = r.SkippedUnsafe,
             Renamed = r.Renamed,
             NeedNewerVersion = newer,
+            NotChecked = r.FilesNotChecked,
             FoldersFailed = r.FoldersFailed,
             Errors = r.Errors,
             Warnings = r.Warnings,
@@ -209,7 +212,7 @@ public sealed class OsaArchiveSource : IArchiveSource
         new("Original size", Bytes(r.TotalUnpacked)),
         new("Archive size", Bytes(r.FileLength)),
         new("Ratio", $"{(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2}"),
-        new("Extraction", $"~{Duration(TimeSpan.FromSeconds(r.EstimatedDecodeSeconds))} single-core"),
+        new("Extraction", $"~{Units.CompactDuration(r.EstimatedDecodeSeconds)} single-core"),
         new("Memory per block", $"up to {Bytes(r.MaxBlockDecodeMemory)}"),
         new("Encrypted", r.Header.Encrypted ? "yes" : "no"),
         // An open source has checked the password and authenticated the file list.
@@ -223,14 +226,5 @@ public sealed class OsaArchiveSource : IArchiveSource
         new("Experimental features", r.Header.Experimental ? "yes" : "no"),
     ];
 
-    private static string Bytes(long b) => b switch
-    {
-        < 1024 => $"{b} B",
-        < 1 << 20 => $"{b / 1024.0:F1} KB",
-        < 1 << 30 => $"{b / 1048576.0:F1} MB",
-        _ => $"{b / 1073741824.0:F2} GB",
-    };
-
-    private static string Duration(TimeSpan t) =>
-        t.TotalSeconds < 60 ? $"{t.TotalSeconds:F0}s" : t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes}m {t.Seconds:D2}s" : $"{(int)t.TotalHours}h {t.Minutes:D2}m";
+    private static string Bytes(long b) => Units.Size(b, SizeStyle.Short);
 }

@@ -286,7 +286,7 @@ internal static class Registration
             string exe = Environment.ProcessPath ?? Application.ExecutablePath;
             string icon = Path.Combine(AppContext.BaseDirectory, "icons", "archive.ico");
             var root = Root(scope);
-            foreach (var v in ShellRegistrationPlan.Build(exe, icon, features, quickProfiles))
+            foreach (var v in ShellRegistrationPlan.Build(exe, icon, ShellRegistrationPlan.ForScope(scope, features), quickProfiles))
             {
                 using var k = root.CreateSubKey(v.Key, writable: true);
                 k.SetValue(v.Name ?? "", v.Value);
@@ -353,7 +353,7 @@ internal static class AppLog
         try
         {
             Directory.CreateDirectory(AppPaths.LogDir);
-            File.AppendAllText(Path.Combine(AppPaths.LogDir, $"osmium-{DateTime.Now:yyyyMMdd}.log"), $"{e.Time:HH:mm:ss.fff} [{level}] {m}{Environment.NewLine}");
+            File.AppendAllText(Path.Combine(AppPaths.LogDir, string.Create(System.Globalization.CultureInfo.InvariantCulture, $"osmium-{DateTime.Now:yyyyMMdd}.log")), string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{e.Time:HH:mm:ss.fff} [{level}] {m}{Environment.NewLine}"));
         }
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }

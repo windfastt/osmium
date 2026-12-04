@@ -10,7 +10,7 @@ namespace Osmium.Desktop.Tests;
 public sealed class JobSecretsTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-secrets-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-secrets-");
     private const string Right = "violet anchor meadow quartz", Wrong = "violet anchor meadow quart";
 
     public JobSecretsTests()
@@ -21,7 +21,7 @@ public sealed class JobSecretsTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private static async Task<JobSnapshot> Run(JobManager jm, JobRequest r)

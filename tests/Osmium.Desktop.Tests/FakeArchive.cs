@@ -29,6 +29,8 @@ internal sealed class FakeArchive
     public ManualResetEventSlim? HoldUnknownTotal { get; init; }
     public Action? WhileRunning { get; init; }
     public int Unverified { get; init; }
+    public int NotChecked { get; init; }
+    public int NeedNewerVersion { get; init; }
 
     public List<ArchiveOpenOptions> Opens { get; } = [];
     public int PasswordCalls;
@@ -125,7 +127,12 @@ internal sealed class FakeArchive
             }
             long output = a.Entries.Sum(e => (long)e.Text.Length);
             if (a.Entries.Any(e => e.Bomb) && !options.Limits.AllowLargeExpansion) throw new ExpansionLimitException(options.Limits.MaxExpansionRatio, output);
-            return new ArchiveExtractResult { FilesOk = a.Entries.Count, Unverified = a.Unverified };
+            return new ArchiveExtractResult
+            {
+                FilesOk = a.Entries.Count - a.NotChecked - a.NeedNewerVersion, Unverified = a.Unverified, NotChecked = a.NotChecked,
+                NeedNewerVersion = a.NeedNewerVersion,
+                Warnings = a.NotChecked > 0 ? ["big.bin: not verified: it could not be checked within the memory limit"] : [],
+            };
         }
 
         public void Dispose() { }
@@ -137,7 +144,7 @@ internal sealed class FakeBin : IRecycler
 {
     public List<string> Taken { get; } = [];
     public bool Refuse { get; set; }
-    public string Folder { get; init; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "osm-fake-bin-" + Guid.NewGuid().ToString("N")[..6]);
+    public string Folder { get; init; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "osm-fake-bin-" + Guid.NewGuid().ToString("N"));
 
     public DriveType DriveTypeOf(string path) => DriveType.Fixed;
 

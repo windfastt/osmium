@@ -172,6 +172,23 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void AGapInTheTicksLikeSleepRestartsTheWaitOfFilesTouchedBeforeIt()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        e.Touch(c, In(c, "before.txt"), 10, _mtime);
+        _now = _now.AddSeconds(5);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddHours(2); // the PC slept with the clock running on
+        e.Touch(c, In(c, "after.txt"), 10, _mtime);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(9);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(2);
+        Assert.Equal(2, e.Tick(_ => (10, _mtime)).Count);
+    }
+
+    [Fact]
     public void AnEventGoesToTheMostSpecificFolderAndADisabledChildStopsItsParent()
     {
         var parent = Folder("p");
@@ -192,6 +209,76 @@ public class WatchTransientTests
         Assert.Same(child, WatchFolderEngine.MostSpecific(s.Watch.Folders, In(child, "y.bin")));
         // A sibling whose name starts like the parent's is not inside it.
         Assert.Null(WatchFolderEngine.MostSpecific([parent], Path.Combine(Root, "p-other", "z.bin")));
+    }
+
+    [Fact]
+    public void ChangedFolderOptionsApplyToWaitingFilesAndToTheRunningWatcher()
+    {
+        // The watcher was made with the folder's old options; the settings are then replaced as a whole.
+        var old = Folder("w");
+        var settings = Watching(old);
+        var e = new WatchFolderEngine(() => _now, _ => true) { Settings = () => settings };
+        e.Touch(old, In(old, "a.txt"), 10, _mtime);
+        e.Touch(old, In(old, "b.log"), 10, _mtime);
+        var current = Folder("w");
+        current.SettleSeconds = 30;
+        current.Exclude = "*.log";
+        current.Profile = ProfileName.Ultra;
+        current.OutputSubfolder = "archives";
+        settings = Watching(current);
+
+        _now = _now.AddSeconds(11);
+        Assert.Empty(e.Tick(_ => (10, _mtime))); // the new settle time
+        _now = _now.AddSeconds(20);
+        var ready = Assert.Single(e.Tick(_ => (10, _mtime)));
+        Assert.Equal(In(current, "a.txt"), ready.Path);
+        Assert.Same(current, ready.Config); // its profile and output folder are the new ones
+        Assert.Equal(0, e.PendingCount);    // b.log is excluded now
+
+        e.Touch(old, In(old, "c.log"), 10, _mtime); // the running watcher's event
+        Assert.Equal(0, e.PendingCount);
+    }
+
+    [Fact]
+    public void ANewFolderInsideOrAroundAWatchedOneIsWarnedAboutAndAListedOneIsRefused()
+    {
+        var parent = Folder("p");
+        var child = Folder("p", "c");
+        var apart = WatchFolderEngine.CheckNew([parent], Path.Combine(Root, "p-other"));
+        Assert.Null(apart.Refusal);
+        Assert.Null(apart.Warning);
+        var inside = WatchFolderEngine.CheckNew([parent], child.Path);
+        Assert.Null(inside.Refusal);
+        Assert.Contains(parent.Path, inside.Warning, StringComparison.Ordinal);
+        Assert.Contains("inside", inside.Warning, StringComparison.Ordinal);
+        var around = WatchFolderEngine.CheckNew([child], parent.Path);
+        Assert.Null(around.Refusal);
+        Assert.Contains(child.Path, around.Warning, StringComparison.Ordinal);
+        parent.IncludeSubfolders = false; // its watcher does not look inside the child
+        Assert.Null(WatchFolderEngine.CheckNew([parent], child.Path).Warning);
+        var again = WatchFolderEngine.CheckNew([parent], parent.Path + Path.DirectorySeparatorChar);
+        Assert.Contains("already", again.Refusal, StringComparison.Ordinal);
+        Assert.Null(WatchFolderEngine.ListedTwice([parent, child]));
+        Assert.Contains(parent.Path, WatchFolderEngine.ListedTwice([parent, child, Folder("p")]), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void AWaitingFileMovesToTheFolderThatOwnsItWhenANestedFolderIsRemovedOrAdded()
+    {
+        var parent = Folder("p");
+        var child = Folder("p", "c");
+        child.Profile = ProfileName.Ultra;
+        var settings = Watching(parent, child);
+        var e = new WatchFolderEngine(() => _now, _ => true) { Settings = () => settings };
+        e.Touch(child, In(child, "x.docx"), 10, _mtime);
+        settings = Watching(parent); // the nested folder is removed
+        _now = _now.AddSeconds(11);
+        Assert.Same(parent, Assert.Single(e.Tick(_ => (10, _mtime))).Config);
+
+        e.Touch(parent, In(child, "y.docx"), 10, _mtime);
+        settings = Watching(parent, child); // and added again
+        _now = _now.AddSeconds(11);
+        Assert.Same(child, Assert.Single(e.Tick(_ => (10, _mtime))).Config);
     }
 
     [Fact]

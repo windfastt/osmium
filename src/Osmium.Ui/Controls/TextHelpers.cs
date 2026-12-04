@@ -38,20 +38,23 @@ public sealed class MiddleEllipsis : TextBlock
     {
         if (FullText is { Length: > 3 } full && double.IsFinite(finalSize.Width))
         {
-            Text = Fit(full, finalSize.Width);
+            Text = Fit(full, finalSize.Width, Measure);
         }
         return base.ArrangeOverride(finalSize);
     }
 
-    private string Fit(string full, double width)
+    /// <summary>What of <paramref name="full"/> is shown in <paramref name="width"/>, as <paramref name="measure"/>
+    /// measures text.</summary>
+    internal static string Fit(string full, double width, Func<string, double> measure)
     {
-        if (Measure(full) <= width) return full;
-        int cut = Math.Max(full.LastIndexOfAny(['\\', '/']), full.Length / 2);
+        if (measure(full) <= width) return full;
+        // Both sides of the "…" end where DisplayText may cut: never inside a surrogate pair or an escape marker.
+        int cut = Osmium.Core.Text.DisplayText.CutAt(full, Math.Max(full.LastIndexOfAny(['\\', '/']), full.Length / 2), after: true);
         string tail = full[cut..];
-        for (int keep = cut - 1; keep > 0; keep--)
+        for (int keep = Osmium.Core.Text.DisplayText.CutAt(full, cut - 1); keep > 0; keep = Osmium.Core.Text.DisplayText.CutAt(full, keep - 1))
         {
             string candidate = full[..keep] + "…" + tail;
-            if (Measure(candidate) <= width) return candidate;
+            if (measure(candidate) <= width) return candidate;
         }
         return "…" + tail;
     }
