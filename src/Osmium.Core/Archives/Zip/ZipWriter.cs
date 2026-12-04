@@ -100,8 +100,9 @@ internal static class ZipWriter
                 using var fs = new FileStream(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16);
                 partial = name;
                 if (new FileInfo(partial).LinkTarget is not null) throw new IOException($"'{partial}' is a link; nothing is written through it.");
-                var (written, failed) = WritePass(fs, kept, o, hooks, unreadable, self, outputId, progress, ct);
+                var (written, failed) = WritePass(fs, kept, o, hooks, unreadable, changed, self, outputId, progress, ct);
                 foreach (var (path, _) in unreadable) leftOut.Add(path);
+                foreach (var path in changed) leftOut.Add(path);
                 foreach (var path in self) leftOut.Add(path);
                 if (failed.Count > 0)
                 {
@@ -227,10 +228,11 @@ internal static class ZipWriter
     /// Writes the items until one fails. Returns the file entries written and the file whose entry was started but
     /// that changed or failed while it was read (the pass stops there: the ZIP is written again without it); files
     /// that cannot be opened at all, or that are no longer the scanned file, are left out and added to
-    /// <paramref name="unreadable"/>, and the output itself, reached by another path, to <paramref name="self"/>.
+    /// <paramref name="unreadable"/>, those no longer of their scanned length to <paramref name="changed"/>, and the
+    /// output itself, reached by another path, to <paramref name="self"/>. No file is read past its scanned length.
     /// </summary>
     private static (List<WrittenFile> Written, List<Failure> Failed) WritePass(FileStream fs, List<Item> items, ZipOptions o,
-        ZipTestHooks? hooks, List<(string Path, string Reason)> unreadable, List<string> self, string? outputId, Reporter progress,
+        ZipTestHooks? hooks, List<(string Path, string Reason)> unreadable, List<string> changed, List<string> self, string? outputId, Reporter progress,
         CancellationToken ct)
     {
         var written = new List<WrittenFile>();
@@ -294,6 +296,13 @@ internal static class ZipWriter
                         Unreadable(e.Message);
                         continue;
                     }
+                    // Grown or shrunk since the scan: left out before its entry is started, so the pass goes on.
+                    if (lengthBefore != src.Size)
+                    {
+                        changed.Add(src.FullPath);
+                        TakeOff();
+                        continue;
+                    }
                     if (lengthBefore == SentinelLength)
                     {
                         Unreadable("it is exactly 4,294,967,295 bytes long, a size this ZIP writer cannot record correctly; use an .osa archive for it");
@@ -323,7 +332,7 @@ internal static class ZipWriter
                             es.Write(buffer, 0, n);
                             read += n;
                             bytesDone += n;
-                            // Longer than it was when opened: it changed, and need not be read to its end to know it.
+                            // Longer than it was when scanned and opened: it changed, and is not read past that length.
                             if (read > lengthBefore) break;
                             o.Gate?.WaitIfPaused(ct);
                             ct.ThrowIfCancellationRequested();

@@ -69,8 +69,9 @@ public static class ZipCreator
     /// of name. An input that is the output file itself (by its path or its file identity) is left out too
     /// (<see cref="ZipResult.LeftOutSkipped"/>, with what the scan skipped). Each such file or folder has a line in
     /// <see cref="ZipResult.Warnings"/>; so does each set of names that differ only in case. A file whose size or
-    /// last-write time changes while it is read is left out too (<see cref="ZipResult.LeftOutChanged"/>): the ZIP is
-    /// written again without it, never with a torn copy. The third time files change, the operation fails with
+    /// last-write time changes while it is read, or whose size is no longer the scanned one when it is opened, is left
+    /// out too (<see cref="ZipResult.LeftOutChanged"/>), and no file is read past its scanned size: the ZIP is written
+    /// again without a file that changed while it was read, never with a torn copy. The third time files change, the operation fails with
     /// <see cref="Osmium.Core.Planning.SourceChangedException"/>.</para>
     /// <para>Progress: while files are added (<see cref="ZipPhase.Writing"/>), <see cref="ZipProgress.Current"/> names
     /// the file being added and BytesDone counts the source bytes read; a file that cannot be read is taken off the

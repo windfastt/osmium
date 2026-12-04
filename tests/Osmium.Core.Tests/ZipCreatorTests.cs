@@ -574,6 +574,32 @@ public class ZipCreatorTests
     }
 
     [Fact]
+    public async Task AFileThatGrewAfterTheScanIsLeftOutAsChanged()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        var scan = Scanner.Scan([input], ct: Ct);
+        string victim = Path.Combine(input, "random.bin");
+        using (var f = new FileStream(victim, FileMode.Append, FileAccess.Write)) f.Write(new byte[3 << 20]);
+        var reports = new ConcurrentQueue<ZipProgress>();
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output, Progress = reports.Enqueue }, new ZipTestHooks { EveryProgressStep = true }, Ct);
+
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal(0, r.LeftOutUnreadable);
+        Assert.Equal($"{victim}: it changed while it was being read, so it was left out", Assert.Single(r.Warnings));
+        var expected = Expected(input);
+        expected.Remove("in/random.bin");
+        AssertSameContent(expected, ReadWithBcl(output));
+        // Nothing past the scanned sizes was read, and the file left out is off the totals.
+        long rest = scan.Files.Sum(f => f.Size) - 1_500_000;
+        Assert.All(reports, p => Assert.True(p.BytesDone <= p.BytesTotal));
+        Assert.Equal(rest, reports.Last(p => p.Phase == ZipPhase.Writing).BytesTotal);
+        Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
     public async Task FilesThatKeepChangingFailTheZipAfterTwoRestarts()
     {
         using var t = new TempDir();
