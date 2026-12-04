@@ -406,6 +406,108 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void LinksToAFileLeftInTheArchiveAreCountedAsOneReadAndCopiesBeforeTheStart()
+    {
+        // Only the links are chosen: the first reads big.bin by one more pass, the next two copy what it wrote, so
+        // the extraction decodes big.bin four times in all (once while reading the archive). It is refused before
+        // anything is written.
+        using var t = new TempDir();
+        const int Size = 4 << 20;
+        string path = TarWithLinks(t, Size, ("l1", "big.bin"), ("l2", "big.bin"), ("l3", "big.bin"));
+        var limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 2.5 / new FileInfo(path).Length };
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        string dest = P(t, "out");
+        int parts = 0;
+        GuardedExtractor.PartNameOverride = target => { parts++; return Extractor.PartName(target); };
+        try
+        {
+            Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest { Indices = new HashSet<int> { 1, 2, 3 }, Limits = limits }, null, Ct));
+        }
+        finally { GuardedExtractor.PartNameOverride = null; }
+        Assert.Equal(0, parts);
+        var all = s.Extract(dest, new ArchiveExtractRequest { Indices = new HashSet<int> { 1, 2, 3 }, Limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 4.5 / new FileInfo(path).Length } }, null, Ct);
+        Assert.Equal(3, all.FilesOk);
+        foreach (var name in new[] { "l1", "l2", "l3" }) Assert.Equal(Size, new FileInfo(P(t, "out", name)).Length);
+    }
+
+    [Fact]
+    public void EveryShapeOfTarHardLinksIsCountedBeforeTheStartAsTheExtractionReadsIt()
+    {
+        // A file before (never chosen); the file the links name (not chosen, chosen, chosen and already there, or
+        // chosen but refused for its name); up to three hard links, each not chosen, chosen, or chosen and already
+        // there, each after the first naming the file or the link before it (chains of up to two links); and a file
+        // after. Extracted with Skip or Overwrite (only Skip looks at what is there), and tested. What the check before
+        // the start adds for the links must be exactly what the run decodes beyond its one pass over the archive:
+        // these names take one header each, so there is no slack.
+        using var t = new TempDir();
+        const int Size = 2048;
+        var unlimited = NoReserve with { AllowLargeExpansion = true };
+        var wrong = new List<string>();
+        int cases = 0;
+        foreach (var target in new[] { "not chosen", "chosen", "there", "refused" })
+            for (int n = 0; n <= 3; n++)
+                foreach (var states in Combinations(3, n))
+                    foreach (var chain in Combinations(2, Math.Max(0, n - 1)))
+                        foreach (var mode in new[] { "Skip", "Overwrite", "Test" })
+                        {
+                            if (mode != "Skip" && (target == "there" || states.Contains(2))) continue;
+                            if (mode == "Test" && n > 2) continue;
+                            cases++;
+                            string file = target == "refused" ? "CON" : "f";
+                            var tar = new List<byte>(RawTar.Entry(RawTar.Header("a.bin", size: 512), new byte[512]));
+                            tar.AddRange(RawTar.Entry(RawTar.Header(file, size: Size), [.. Enumerable.Range(0, Size).Select(i => (byte)i)]));
+                            for (int i = 0; i < n; i++)
+                                tar.AddRange(RawTar.Entry(RawTar.Header($"l{i + 1}", '1', link: i > 0 && chain[i - 1] == 1 ? $"l{i}" : file), []));
+                            tar.AddRange(RawTar.Entry(RawTar.Header("z.bin", size: 512), new byte[512]));
+                            tar.AddRange(RawTar.End);
+                            string dir = P(t, cases.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                            string dest = Path.Combine(dir, "out");
+                            Directory.CreateDirectory(dest);
+                            string path = Path.Combine(dir, "a.tar");
+                            File.WriteAllBytes(path, [.. tar]);
+                            var indices = new HashSet<int> { n + 2 };
+                            if (target != "not chosen") indices.Add(1);
+                            if (target == "there") File.WriteAllText(Path.Combine(dest, "f"), "old");
+                            for (int i = 0; i < n; i++)
+                            {
+                                if (states[i] != 0) indices.Add(i + 2);
+                                if (states[i] == 2) File.WriteAllText(Path.Combine(dest, $"l{i + 1}"), "old");
+                            }
+                            long before = -1, counted = -1;
+                            ForeignSource.CountedOverride = (b, c) => (before, counted) = (b, c);
+                            try
+                            {
+                                using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = unlimited }, Ct);
+                                var res = mode == "Test"
+                                    ? s.Test(item => indices.Contains(item.Index), null, Ct)
+                                    : s.Extract(dest, new ArchiveExtractRequest
+                                    {
+                                        Indices = indices, Limits = unlimited, Overwrite = mode == "Skip" ? OverwriteMode.Skip : OverwriteMode.Overwrite,
+                                    }, null, Ct);
+                                Assert.Equal(0, res.FilesFailed);
+                            }
+                            finally { ForeignSource.CountedOverride = null; }
+                            string shape = $"{mode}, file {target}, links [{string.Join(", ", states.Select((st, i) =>
+                                $"{(st == 0 ? "not chosen" : st == 1 ? "chosen" : "there")} to {(i > 0 && chain[i - 1] == 1 ? $"l{i}" : "the file")}"))}]";
+                            if (before != counted - tar.Count) wrong.Add($"{shape}: counted {before} before the start, read {counted - tar.Count}");
+                        }
+        Assert.InRange(cases, 300, 800);
+        Assert.True(wrong.Count == 0, $"{wrong.Count} of {cases} shapes:\n" + string.Join("\n", wrong.Take(40)));
+    }
+
+    /// <summary>Every sequence of <paramref name="length"/> values below <paramref name="values"/>.</summary>
+    private static IEnumerable<int[]> Combinations(int values, int length)
+    {
+        int count = (int)Math.Pow(values, length);
+        for (int c = 0; c < count; c++)
+        {
+            var seq = new int[length];
+            for (int i = 0, v = c; i < length; i++, v /= values) seq[i] = v % values;
+            yield return seq;
+        }
+    }
+
+    [Fact]
     public void SkippingALinkAlreadyThereCountsNothingForIt()
     {
         // big.bin and its link are both there already: with Skip the extraction only reads the archive through.

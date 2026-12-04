@@ -43,6 +43,11 @@ internal abstract class ForeignSource : IArchiveSource
     private List<ArchiveItem> _items = [];
     private IReadOnlyList<ArchiveDetail>? _details;
 
+    private static readonly AsyncLocal<Action<long, long>?> CountedSeam = new();
+    /// <summary>For tests (this async flow only): called when an operation ends with what <see cref="DecodedBeyond"/>
+    /// counted before the start and every byte the limits counted while it ran.</summary>
+    internal static Action<long, long>? CountedOverride { get => CountedSeam.Value; set => CountedSeam.Value = value; }
+
     protected ForeignSource(string path, ArchiveOpenOptions options)
     {
         Path = System.IO.Path.GetFullPath(path);
@@ -249,8 +254,9 @@ internal abstract class ForeignSource : IArchiveSource
             EntryNames.MapForWindows(n!, out var mapped);
             return PathSafety.Validate(mapped) is null;
         }
-        guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond([.. chosen.Where(e => !undecoded.Contains(e))], counted,
-            skipped.Concat(refused).ToHashSet(), writes: destination is not null)));
+        long beyond = chosen is null ? 0 : DecodedBeyond([.. chosen.Where(e => !undecoded.Contains(e))], counted,
+            skipped.Concat(refused).ToHashSet(), writes: destination is not null);
+        guard.CheckDeclared(LimitGuard.Add(declared, beyond));
         Operation? op = null;
         var reporter = new ProgressReporter(progress, sizesKnown ? output : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0, sizesKnown);
         op = new Operation(guard, Selected, reporter, ct) { SkippedAtStart = skipped, RefusedAtStart = refused };
@@ -283,6 +289,7 @@ internal abstract class ForeignSource : IArchiveSource
             throw;
         }
         var result = sink.Result();
+        CountedOverride?.Invoke(beyond, guard.Output);
         reporter.Final();
         return result;
     }

@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Microsoft.Win32.SafeHandles;
 using Osmium.Core.Archives.Foreign.Compression;
 using Osmium.Core.Text;
@@ -143,13 +144,16 @@ internal sealed class TarSource : ForeignSource
     {
         bool complete = ItemsComplete;
         var listed = complete ? null : new List<ForeignEntry>();
-        // The last file entry of each path so far: what a later hard link names.
-        var files = new Dictionary<string, int>(StringComparer.Ordinal);
+        var writer = op.Sink as GuardedExtractor;
+        // The same decisions as the check before the start; when the listing was not complete, nothing was counted
+        // before the start, and what the extraction wrote is asked of it.
+        var links = new TarLinks(e => op.Selected(e) is not null, op.SkippedAtStart.Concat(op.RefusedAtStart).ToHashSet(),
+            writes: writer is not null, wrote: complete ? null : writer is null ? null : writer.Wrote);
         long nameChars = 0;
         int index = 0, unverified = 0;
         bool damaged = false;
-        // Selected hard links whose file this run did not write: served after the main pass, by one more pass.
-        var pending = new List<(ForeignEntry Link, string Rel)>();
+        // Selected hard links whose file the main pass does not write: served after it, by one more pass.
+        var pending = new List<(ForeignEntry Link, string Rel, bool Read)>();
         try
         {
             Pass(op.Guard, read => op.Read(read - op.ArchiveBytesRead), (reader, header) =>
@@ -158,20 +162,25 @@ internal sealed class TarSource : ForeignSource
                 var e = complete ? Entries[index] : Make(header, index, ref nameChars);
                 index++;
                 listed?.Add(e);
-                if (e.HasData && EntryNames.Normalize(e.Path, int.MaxValue, out var own) is null) files[own!] = e.Index;
+                var decision = links.Next(e);
                 if (op.Selected(e) is not { } rel) return true;
                 if (e.HasData) unverified++;
-                Func<EntryContent>? open = e.HasData ? () => new EntryContent(reader.OpenData(), Verified: false) : null;
-                // A hard link whose file this run did not write (not selected, or skipped) waits for the pass after
-                // this one, which reads the files such links name once, in archive order.
-                if (e.Type == EntryType.HardLink && op.Sink is GuardedExtractor writer && e.LinkTarget is { } lt
-                    && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && !writer.Wrote(target!)
-                    && files.TryGetValue(target!, out int targetIndex))
+                Debug.Assert(!complete || writer is null || e.Type != EntryType.HardLink || e.LinkTarget is not { } lt
+                    || EntryNames.Normalize(lt, int.MaxValue, out var key) is not null || !writer.Wrote(key!) || decision.Step is TarLinks.Step.Copy or TarLinks.Step.LeftAlone,
+                    "a hard link to a file the extraction wrote is not planned as a copy of it");
+                switch (decision.Step)
                 {
-                    pending.Add((e.WithLinkTarget(targetIndex), rel));
-                    return true;
+                    // A hard link whose file the main pass does not write (not selected, refused, or left alone as
+                    // already there) waits for the pass after this one, which reads the files such links name once,
+                    // in archive order. Later links to the same file copy what the first one wrote.
+                    case TarLinks.Step.SecondPass or TarLinks.Step.CopyOfSecondPass:
+                        pending.Add((e.WithLinkTarget(decision.Target), rel, decision.Step == TarLinks.Step.SecondPass || !complete));
+                        return true;
+                    case TarLinks.Step.Copy:
+                        op.Sink.Accept(e, rel, null);
+                        return true;
                 }
-                op.Sink.Accept(e, rel, open);
+                op.Sink.Accept(e, rel, e.HasData ? () => new EntryContent(reader.OpenData(), Verified: false) : null);
                 return true;
             }, onEnd: ex =>
             {
@@ -203,9 +212,11 @@ internal sealed class TarSource : ForeignSource
     /// <summary>
     /// Writes the hard links whose files the main pass did not write, from one more pass over the archive that reads
     /// the files they name in archive order (counted against the limits, and in the check before decoding by
-    /// <see cref="DecodedBeyond"/>). Links to the same file after the first copy that file.
+    /// <see cref="DecodedBeyond"/>). Links to the same file after the first copy that file; one whose first copy was
+    /// not written is not extracted (<paramref name="pending"/> says which may read the archive: only the first, when
+    /// the listing was complete).
     /// </summary>
-    private void ServeLinks(Operation op, List<(ForeignEntry Link, string Rel)> pending)
+    private void ServeLinks(Operation op, List<(ForeignEntry Link, string Rel, bool Read)> pending)
     {
         CountingStream? decoded = null;
         TarHeaderReader? reader = null;
@@ -213,8 +224,8 @@ internal sealed class TarSource : ForeignSource
         bool used = false;
         try
         {
-            foreach (var (link, rel) in pending.OrderBy(p => p.Link.LinkTargetIndex!.Value))
-                op.Sink.Accept(link, rel, () => new EntryContent(Data(link.LinkTargetIndex!.Value), Verified: false));
+            foreach (var (link, rel, read) in pending.OrderBy(p => p.Link.LinkTargetIndex!.Value))
+                op.Sink.Accept(link, rel, read ? () => new EntryContent(Data(link.LinkTargetIndex!.Value), Verified: false) : null);
         }
         finally { decoded?.Dispose(); }
 
@@ -234,37 +245,29 @@ internal sealed class TarSource : ForeignSource
         }
     }
 
-    /// <summary>Selected hard links whose file this run does not write (not selected, refused, or left alone as already
-    /// there) are read by one more pass over the archive, up to the furthest such file; one whose file it writes is a
-    /// copy of that file, its size again. A test makes neither: it hands links on without data.</summary>
+    /// <summary>What an extraction decodes for hard links, decided as the run decides it (<see cref="TarLinks"/>): a
+    /// copy of a file it writes, its size again; and for links whose file it does not write, one more pass over the
+    /// archive up to the furthest such file, with at least one 512-byte header for each entry before it and the
+    /// padding of their data. A test makes neither: it hands links on without data.</summary>
     protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten, bool writes)
     {
         if (!writes) return 0;
         var selected = chosen.Select(e => e.Index).ToHashSet();
-        var files = new Dictionary<string, int>(StringComparer.Ordinal);
+        var links = new TarLinks(e => selected.Contains(e.Index), notWritten, writes);
         int furthest = -1;
-        long copies = 0;
+        long work = 0;
         foreach (var e in Entries)
         {
-            if (e.HasData && EntryNames.Normalize(e.Path, int.MaxValue, out var own) is null) files[own!] = e.Index;
-            else if (e.Type == EntryType.HardLink && selected.Contains(e.Index) && !notWritten.Contains(e.Index) && e.LinkTarget is { } lt
-                && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && files.TryGetValue(target!, out int t))
-            {
-                if (!selected.Contains(t) || notWritten.Contains(t)) furthest = Math.Max(furthest, t);
-                else
-                {
-                    copies = LimitGuard.Add(copies, Math.Max(0, Entries[t].Size ?? 0));
-                    // A link copied in the main pass is a file a later link can name, as the extraction records it: a
-                    // chain copies the same file again. It stands for an earlier entry, so a chain cannot loop. A link
-                    // left for the second pass is not recorded: the extraction refuses links to it.
-                    if (EntryNames.Normalize(e.Path, int.MaxValue, out var linkOwn) is null) files[linkOwn!] = t;
-                }
-            }
+            var d = links.Next(e);
+            if (d.Step is TarLinks.Step.Copy or TarLinks.Step.CopyOfSecondPass) work = LimitGuard.Add(work, SizeOf(d.Target));
+            else if (d.Step == TarLinks.Step.SecondPass) furthest = Math.Max(furthest, d.Target);
         }
-        long work = copies;
-        for (int i = 0; i <= furthest; i++)
-            if (Entries[i].HasData) work = LimitGuard.Add(work, Math.Max(0, Entries[i].Size ?? 0));
-        return work;
+        if (furthest < 0) return work;
+        work = LimitGuard.Add(work, SizeOf(furthest));
+        for (int i = 0; i < furthest; i++) work = LimitGuard.Add(work, (SizeOf(i) + 511) / 512 * 512);
+        return LimitGuard.Add(work, 512L * (furthest + 1));
+
+        long SizeOf(int index) => Entries[index].HasData ? Math.Clamp(Entries[index].Size ?? 0, 0, long.MaxValue - 511) : 0;
     }
 
     /// <summary>The data of the entry at <paramref name="index"/>, from a second pass over the archive (its bytes
