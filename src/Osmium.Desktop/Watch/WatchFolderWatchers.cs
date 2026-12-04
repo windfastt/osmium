@@ -184,7 +184,7 @@ public sealed class WatchFolderWatchers : IDisposable
             _folders[key] = f;
             Start(f);
         }
-        foreach (var f in _folders.Values.Where(f => f.Watcher is not null)) Offer(f);
+        Offer();
         _host.StateChanged();
     }
 
@@ -197,33 +197,59 @@ public sealed class WatchFolderWatchers : IDisposable
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
-    /// <summary>Offers <paramref name="f"/>, whose watcher runs, the files it holds that the last run left waiting: each
-    /// that is still there, and whose version was not handled, waits to settle under the folder's rules.</summary>
-    private void Offer(Folder f)
+    /// <summary>Offers each folder whose watcher runs the files it holds that the last run left waiting.</summary>
+    private void Offer()
     {
-        if (_carried.Count == 0) return;
+        if (_carried.Count == 0 || _disposed) return;
         var s = _settings();
-        var mine = _carried.Where(p => !_offered.Contains(p) && string.Equals(OwnerKey(s, p), f.Key, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (mine.Count == 0) return;
+        var byFolder = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var path in _carried)
+        {
+            if (_offered.Contains(path) || OwnerKey(s, path) is not { } owner || !_folders.TryGetValue(owner, out var f) || f.Watcher is null) continue;
+            if (!byFolder.TryGetValue(owner, out var mine)) byFolder[owner] = mine = [];
+            mine.Add(path);
+        }
+        foreach (var (key, mine) in byFolder) Offer(_folders[key], mine);
+    }
+
+    /// <summary>Offers <paramref name="f"/> the files <paramref name="mine"/>: each that is still there, and whose version
+    /// was not handled, waits to settle under the folder's rules.</summary>
+    private void Offer(Folder f, List<string> mine)
+    {
         _offered.UnionWith(mine);
         var cfg = f.Config;
         var records = _records;
         _host.Background(() =>
         {
-            int touched = 0;
+            var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in mine)
             {
-                if (_stat(path) is not { } st || records?.WasHandled(path, st.Size, st.Mtime) == true) continue;
+                if (_stat(path) is not { } st || records?.WasHandled(path, st.Size, st.Mtime) == true) { gone.Add(path); continue; }
                 _engine.Touch(cfg, path, st.Size, st.Mtime);
-                touched++;
             }
             // Until now the files were listed as waiting by the records; from now on the engine lists those it took.
-            _host.Post(() =>
-            {
-                foreach (var path in mine) { _carried.Remove(path); _offered.Remove(path); }
-                if (touched > 0) _host.Wake();
-            });
+            _host.Post(() => Offered(f, mine, gone));
         });
+    }
+
+    private void Offered(Folder f, List<string> offered, HashSet<string> gone)
+    {
+        var s = _settings();
+        bool again = false;
+        foreach (var path in offered)
+        {
+            _offered.Remove(path);
+            if (!gone.Contains(path) && !_engine.Holds(path) && OwnerKey(s, path) is { } owner
+                && !string.Equals(owner, f.Key, StringComparison.OrdinalIgnoreCase))
+            {
+                // Another folder holds it now (one was added or removed meanwhile): it is offered to that one.
+                again = true;
+                continue;
+            }
+            _carried.Remove(path);
+        }
+        if (again) Offer();
+        if (offered.Count > gone.Count) _host.Wake();
     }
 
     private void Stop(Folder f)
@@ -266,7 +292,6 @@ public sealed class WatchFolderWatchers : IDisposable
         f.Started = _host.Clock();
         _engine.ReportError(f.Config.Path, null);
         List(f);
-        Offer(f);
     }
 
     /// <summary>A watcher's event (any thread).</summary>
@@ -302,6 +327,7 @@ public sealed class WatchFolderWatchers : IDisposable
             f.Retry = null;
             if (!Current(f)) return;
             Start(f);
+            Offer();
             _host.StateChanged();
         });
     }

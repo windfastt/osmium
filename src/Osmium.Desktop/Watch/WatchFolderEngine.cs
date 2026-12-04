@@ -296,6 +296,12 @@ public sealed class WatchFolderEngine
             return _pending.Keys.Concat(_taking.Keys).ToList();
     }
 
+    /// <summary>Whether <paramref name="path"/> waits to settle, or a tick holds it for a job.</summary>
+    public bool Holds(string path)
+    {
+        lock (_lock) return _pending.ContainsKey(path) || _taking.ContainsKey(path);
+    }
+
     /// <summary>A file a tick held became a job: it is no longer held; returns the version taken (null: not held).</summary>
     public (long Size, DateTime Mtime)? Took(string path)
     {

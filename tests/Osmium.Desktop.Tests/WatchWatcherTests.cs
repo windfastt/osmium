@@ -605,6 +605,28 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AWaitingFileOfferedToTheOuterFolderAsANestedOneIsAddedGoesToTheNestedOne()
+    {
+        var o = Folder("o");
+        var sub = Nested(o, "sub");
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), o);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var x = Add(sub, "x.txt", _old);
+        Live(o).Change(x);
+        watchers.Dispose();
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        _deferred = []; // the looks at start have not ended
+        var (next, again) = Start(new WatchRecords(RecordsFile), o);
+        _settings.Watch.Folders.Add(sub);
+        again.Apply();
+        var work = _deferred;
+        _deferred = null;
+        foreach (var w in work) w(); // the outer folder's look at x ends after the nested folder was added
+        Assert.Equal([x], next.PendingIn(WatchFolderEngine.FolderKey(sub.Path)));
+    }
+
+    [Fact]
     public void AFileHandledByTheOuterFolderIsNotTakenAgainByANestedFolderAddedRightAfter()
     {
         var o = Folder("o");
