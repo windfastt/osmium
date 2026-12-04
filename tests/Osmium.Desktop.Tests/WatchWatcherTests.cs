@@ -376,7 +376,7 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
-    public async Task AnOlderSaveThatFinishesLastDoesNotReplaceANewerOne()
+    public async Task ASaveThatStartsWhileAnotherWritesEndsWithTheNewerRecords()
     {
         var a = Folder("a");
         string key = WatchFolderEngine.FolderKey(a.Path);
@@ -384,19 +384,23 @@ public sealed class WatchWatcherTests : IDisposable
         records.Begin(key, _timers.Now);
         using var serialized = new ManualResetEventSlim();
         using var go = new ManualResetEventSlim();
-        int calls = 0;
+        var waiting = new TaskCompletionSource();
+        int writes = 0;
         records.BeforeWrite = () =>
         {
-            if (Interlocked.Increment(ref calls) != 1) return;
+            if (Interlocked.Increment(ref writes) != 1) return;
             serialized.Set();
             Assert.True(go.Wait(TimeSpan.FromSeconds(30)));
         };
-        var older = Task.Run(() => records.Save(), TestContext.Current.CancellationToken); // a background save holds the older state
+        records.BeforeLock = () => { if (Volatile.Read(ref writes) >= 1) waiting.TrySetResult(); };
+        var older = Task.Run(() => records.Save(), TestContext.Current.CancellationToken); // writes the older records
         Assert.True(serialized.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
         records.Handled(key, new WatchHandled(Path.Combine(a.Path, "y.txt"), 1, _old, _timers.Now));
-        records.Save(); // the newer state is written first
+        var newer = Task.Run(() => records.Save(), TestContext.Current.CancellationToken);
+        await Task.WhenAny(newer, waiting.Task);
         go.Set();
         await older.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await newer.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         Assert.Single(new WatchRecords(RecordsFile).Get(key)!.Handled);
     }
 
@@ -524,6 +528,38 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.True(attempts.Count <= 12);
         Assert.Equal(1, engine.PendingCount); // still waiting
         Assert.Equal(start.AddSeconds(10), attempts[0]);
+    }
+
+    [Fact]
+    public async Task TheSaveAtExitWaitsForASaveThatStillWritesAndWritesWhatItCouldNot()
+    {
+        var a = Folder("a");
+        var records = new WatchRecords(RecordsFile);
+        records.Begin(WatchFolderEngine.FolderKey(a.Path), _timers.Now);
+        Directory.CreateDirectory(RecordsFile); // the background save's write fails
+        using var serialized = new ManualResetEventSlim();
+        using var go = new ManualResetEventSlim();
+        var waiting = new TaskCompletionSource();
+        int writes = 0;
+        records.BeforeWrite = () =>
+        {
+            if (Interlocked.Increment(ref writes) == 1)
+            {
+                serialized.Set();
+                Assert.True(go.Wait(TimeSpan.FromSeconds(30)));
+            }
+            else Directory.Delete(RecordsFile); // the save at exit can write
+        };
+        records.BeforeLock = () => { if (Volatile.Read(ref writes) >= 1) waiting.TrySetResult(); };
+        var background = Task.Run(() => records.Save(), TestContext.Current.CancellationToken);
+        Assert.True(serialized.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        var atExit = Task.Run(() => records.Save(WatchFolderWatchers.SaveWait), TestContext.Current.CancellationToken);
+        await Task.WhenAny(atExit, waiting.Task);
+        go.Set();
+        await background.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        await atExit.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.True(File.Exists(RecordsFile));
+        Assert.NotNull(new WatchRecords(RecordsFile).Get(WatchFolderEngine.FolderKey(a.Path)));
     }
 
     [Fact]
