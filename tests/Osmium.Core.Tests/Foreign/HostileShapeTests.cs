@@ -206,6 +206,44 @@ public class HostileShapeTests
         Assert.True(input.Disposed);
     }
 
+    [Theory]
+    [InlineData(14, new byte[] { 9, 20, 4, 0 })] // LZMA whose properties are not 5 bytes
+    [InlineData(98, new byte[] { 0x04, 0x20 })] // PPMd with the model frozen when full
+    [InlineData(1, new byte[0])] // Shrink
+    public void AZipDecoderThatCannotBeBuiltDisposesTheDecryptingStreamBelowIt(int method, byte[] head)
+    {
+        var below = new Tracked([.. head, .. new byte[64]]);
+        var r = new Osmium.Core.Archives.Foreign.Zip.ZipRecord { Method = (ushort)method, CompressedSize = head.Length + 64, UncompressedSize = 100 };
+        Assert.ThrowsAny<Exception>(() => Osmium.Core.Archives.Foreign.Zip.ZipSource.Decoder(r, below, "x", null, ImportLimits.Default, Ct));
+        Assert.True(below.Disposed);
+    }
+
+    [Fact]
+    public void A7zCoderThatCannotBeBuiltDisposesTheDecryptingCoderBelowIt()
+    {
+        using var t = new TempDir();
+        string path = Path.Combine(t.Path, "a.7z");
+        File.WriteAllBytes(path, new byte[32 + 16]);
+        // LZMA (with a properties byte out of range) over AES over the one packed stream.
+        var f = new Osmium.Core.Archives.Foreign.SevenZip.SzFolder
+        {
+            Coders =
+            [
+                new() { MethodId = [0x03, 0x01, 0x01], Props = [230, 0, 0, 1, 0] },
+                new() { MethodId = [0x06, 0xF1, 0x07, 0x01], Props = SevenZipCraft.AesProps(0, [], new byte[16]) },
+            ],
+            BindPairs = [(0, 1)],
+            PackedStreams = [1],
+            UnpackSizes = [16, 16],
+        };
+        var db = new Osmium.Core.Archives.Foreign.SevenZip.SzDatabase { PackSizes = [16], Folders = [f] };
+        var aes = new List<Osmium.Core.Archives.Foreign.SevenZip.SevenZipAesStream>();
+        using (var handle = File.OpenHandle(path))
+            Assert.ThrowsAny<Exception>(() => Osmium.Core.Archives.Foreign.SevenZip.SevenZipDecoder.Open(handle, db, f, ImportLimits.Default, "a.7z", _ => new byte[32], null, aes));
+        var decrypting = Assert.Single(aes);
+        Assert.False(decrypting.CanRead);
+    }
+
     private static Exception? OpenTar(TempDir t, byte[] tar)
     {
         string path = ForeignData.Write(t, "h.tar", tar);

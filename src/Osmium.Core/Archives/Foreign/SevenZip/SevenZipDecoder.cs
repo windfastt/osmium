@@ -87,6 +87,7 @@ internal static class SevenZipDecoder
         LimitGuard.CheckMemory(name, Memory(f), limits);
         var packed = new Stream[f.PackedStreams.Count];
         var building = new HashSet<int>();
+        var built = new List<Stream>();
         try
         {
             for (int j = 0; j < packed.Length; j++)
@@ -101,14 +102,21 @@ internal static class SevenZipDecoder
         }
         catch (OutOfMemoryException)
         {
-            foreach (var p in packed) p?.Dispose();
+            Release();
             throw LimitGuard.MemoryRefusal(name, Memory(f));
         }
         catch
         {
-            // Coders built before the one that failed read from these; nothing else holds them.
-            foreach (var p in packed) p?.Dispose();
+            Release();
             throw;
+        }
+
+        // The coders built before the one that failed (a decrypting coder holds its cipher) and the packed streams
+        // they read: nothing else holds them.
+        void Release()
+        {
+            for (int i = built.Count - 1; i >= 0; i--) built[i].Dispose();
+            foreach (var p in packed) p?.Dispose();
         }
 
         // data: every byte this output gives the coder above it reaches the result (BCJ2's range-coder input is the
@@ -140,7 +148,9 @@ internal static class SevenZipDecoder
                     inputs[k] = packed[p];
                 }
             }
-            return Coder(c, inputs, f.UnpackSizes[outIndex], limits, name, key, aes, data);
+            var coder = Coder(c, inputs, f.UnpackSizes[outIndex], limits, name, key, aes, data);
+            built.Add(coder);
+            return coder;
         }
     }
 
@@ -280,7 +290,9 @@ internal sealed class SevenZipAesStream : ReadOnlyStream
     private readonly ICryptoTransform _decryptor;
     private readonly byte[] _in = new byte[1 << 16], _out = new byte[1 << 16];
     private int _start, _end;
-    private bool _eof;
+    private bool _eof, _disposed;
+
+    public override bool CanRead => !_disposed;
 
     /// <summary>The decrypted bytes read from this stream so far.</summary>
     public long Delivered { get; private set; }
@@ -337,6 +349,7 @@ internal sealed class SevenZipAesStream : ReadOnlyStream
             _decryptor.Dispose();
             _aes.Dispose();
         }
+        _disposed = true;
         base.Dispose(disposing);
     }
 }
