@@ -67,7 +67,7 @@ internal sealed class ArchivesPage : UserControl, IPage
             foreach (var e in r.Entries)
             {
                 string spec = e.Segments.Count > 0 ? r.Blocks[e.Segments[0].Frame].Descriptor.Spec.ToString() : "";
-                _list.Items.Add(new ListViewItem([e.Path + (e.IsDirectory ? "/" : ""), e.IsDirectory ? "" : Ui.Bytes(e.Size), e.ModifiedUtc?.ToLocalTime().ToString("g") ?? "", spec]) { Tag = e.Path });
+                _list.Items.Add(new ListViewItem([e.Path + (e.IsDirectory ? "/" : ""), e.IsDirectory ? "" : Ui.Bytes(e.Size), Osmium.Core.Text.DateText.Local(e.ModifiedUtc, "g"), spec]) { Tag = e.Path });
             }
             _list.EndUpdate();
         }
