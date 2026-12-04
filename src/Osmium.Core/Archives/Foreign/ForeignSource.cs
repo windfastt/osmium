@@ -18,11 +18,15 @@ internal sealed class Operation(LimitGuard guard, Func<ForeignEntry, string?> se
     /// <summary>Extracting with Skip: the file entries (by index) already in the destination before the start, which
     /// the extraction leaves alone; a format need not decode them unless they lie before a file it does write.</summary>
     public IReadOnlySet<int> SkippedAtStart { get; init; } = new HashSet<int>();
+    /// <summary>Selected entries (by index) the sink refuses whatever their data (an unsafe name, a device, a method
+    /// Osmium cannot read): a format hands them on without content, and need not decode them.</summary>
+    public IReadOnlySet<int> RefusedAtStart { get; init; } = new HashSet<int>();
     /// <summary>Whether the run hands the entry to the sink to be written or tested (and so decodes what it needs):
-    /// selected, and not a file left alone as already there.</summary>
-    public bool Wanted(ForeignEntry e) => IsWanted(Selected(e), e.Index, SkippedAtStart);
+    /// selected, not refused, and not a file left alone as already there.</summary>
+    public bool Wanted(ForeignEntry e) => IsWanted(Selected(e), e.Index, SkippedAtStart, RefusedAtStart);
     /// <summary>The one rule for <see cref="Wanted"/>, also used before the operation exists.</summary>
-    public static bool IsWanted(string? selected, int index, IReadOnlySet<int> skippedAtStart) => selected is not null && !skippedAtStart.Contains(index);
+    public static bool IsWanted(string? selected, int index, IReadOnlySet<int> skippedAtStart, IReadOnlySet<int> refusedAtStart) =>
+        selected is not null && !skippedAtStart.Contains(index) && !refusedAtStart.Contains(index);
 }
 
 /// <summary>
@@ -118,9 +122,9 @@ internal abstract class ForeignSource : IArchiveSource
     /// to <see cref="Operation.Sink"/>; entries not selected are skipped, and their decoded bytes still counted.</summary>
     protected abstract void Run(Operation op);
 
-    /// <summary>Extracting with Skip: whether <paramref name="skipped"/>, a file already there, is decoded all the same
-    /// to reach a file that is written (<paramref name="written"/>, by index). True unless the format can pass it by
-    /// without decoding it.</summary>
+    /// <summary>Whether <paramref name="skipped"/>, an entry the run does not hand on (a file already there in Skip
+    /// mode, or one refused), is decoded all the same to reach one it does (<paramref name="written"/>, by index).
+    /// True unless the format can pass it by without decoding it.</summary>
     protected virtual bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written) => true;
 
     /// <summary>What the operation decodes beyond the sizes of the selected files it writes or tests, as the listing
@@ -194,10 +198,10 @@ internal abstract class ForeignSource : IArchiveSource
         }
 
         // What the listing tells before anything is decoded: the declared output, and which file needs the password.
-        // Entries whose names will be refused are left out of it. When extracting with Skip, so are files already there
-        // that the format need not decode (each ZIP entry stands alone, a 7z block whose files are all there is not
-        // read); a skipped file decoded all the same to reach later ones (a TAR stream, a solid 7z block) still counts
-        // for the expansion rule and the password, though not for the space needed.
+        // Entries the run does not hand on (refused ones, and when extracting with Skip, files already there) are left
+        // out of it when the format need not decode them (each ZIP entry stands alone, a 7z block that holds no entry
+        // handed on is not read); one decoded all the same to reach later ones (a TAR stream, a solid 7z block) still
+        // counts for the expansion rule and the password, though not for the space needed.
         List<ForeignEntry>? chosen = ItemsComplete ? Entries.Where(e => Selected(e) is not null).ToList() : null;
         var reserved = chosen?.Where(e => e.Type is EntryType.File or EntryType.Directory or EntryType.HardLink).Select(e => Selected(e)!).ToList();
         var skipped = chosen is not null && destination is not null && request is not null
@@ -207,28 +211,31 @@ internal abstract class ForeignSource : IArchiveSource
         int files = 0, folders = 0;
         bool sizesKnown = chosen is not null;
         var toWrite = new List<long>();
-        var refused = new HashSet<ForeignEntry>();
-        var undecoded = new HashSet<ForeignEntry>(); // skipped, and never decoded
+        // Refused whatever their data, as the sink refuses them: an unsafe name, a device, a method Osmium cannot read;
+        // when extracting, also a name the extraction's rules refuse (a test writes nothing and checks those).
+        var refused = (chosen ?? []).Where(e => e.Unsafe is not null || e.Unsupported is not null || e.Type == EntryType.Special
+            || destination is not null && !Target(e)).Select(e => e.Index).ToHashSet();
+        var undecoded = new HashSet<ForeignEntry>(); // not handed on, and never decoded
         var counted = new HashSet<int>();
-        // Every entry the run hands on, whatever its type (a 7z link's target is data in its block), as Run decides it.
-        var written = (chosen ?? []).Where(e => Operation.IsWanted(Selected(e), e.Index, skipped)).Select(e => e.Index).ToHashSet();
+        // Every entry the run hands on, as Run decides it, whatever its type (a 7z link's target is data in its block).
+        var written = (chosen ?? []).Where(e => Operation.IsWanted(Selected(e), e.Index, skipped, refused)).Select(e => e.Index).ToHashSet();
         foreach (var e in chosen ?? [])
         {
-            if (e.Unsafe is not null || e.Unsupported is not null || !Target(e)) { refused.Add(e); continue; }
-            if (e.Type == EntryType.Directory) folders++;
+            bool wanted = written.Contains(e.Index);
+            // Not handed on: out of every check, unless the format decodes it all the same to reach one that is.
+            if (!wanted && !ReadThrough(e, written)) { undecoded.Add(e); continue; }
+            if (wanted && e.Type == EntryType.Directory) folders++;
             if (!e.HasData) continue;
-            bool skip = skipped.Contains(e.Index);
-            if (skip && !ReadThrough(e, written)) { undecoded.Add(e); continue; }
-            if (!skip) files++;
+            if (wanted) files++;
             if (e.Size is { } s)
             {
                 declared = LimitGuard.Add(declared, s);
                 counted.Add(e.Index);
-                if (skip) continue;
+                if (!wanted) continue;
                 output = LimitGuard.Add(output, s);
                 toWrite.Add(s);
             }
-            else sizesKnown = false;
+            else if (wanted) sizesKnown = false;
         }
 
         // Whether the extraction's name rules take the entry (they refuse it otherwise).
@@ -239,14 +246,14 @@ internal abstract class ForeignSource : IArchiveSource
             return PathSafety.Validate(mapped) is null;
         }
         guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond([.. chosen.Where(e => !undecoded.Contains(e))], counted,
-            skipped.Concat(refused.Select(e => e.Index)).ToHashSet(), writes: destination is not null)));
+            skipped.Concat(refused).ToHashSet(), writes: destination is not null)));
         Operation? op = null;
         var reporter = new ProgressReporter(progress, sizesKnown ? output : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0, sizesKnown);
-        op = new Operation(guard, Selected, reporter, ct) { SkippedAtStart = skipped };
+        op = new Operation(guard, Selected, reporter, ct) { SkippedAtStart = skipped, RefusedAtStart = refused };
 
         // Rule 1: the password is asked lazily and checked before anything is created.
         // Every entry whose encrypted data is decoded, links included (a 7z link's target is in its block).
-        var encrypted = chosen?.Where(e => e.Encrypted && !refused.Contains(e) && !undecoded.Contains(e)).ToList() ?? [];
+        var encrypted = chosen?.Where(e => e.Encrypted && !undecoded.Contains(e)).ToList() ?? [];
         if (encrypted.Count > 0)
         {
             string password = ObtainPassword();

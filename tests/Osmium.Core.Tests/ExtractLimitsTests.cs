@@ -406,6 +406,24 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void AnEncryptedSevenZipBlockHoldingOnlyARefusedEntryIsNotRead()
+    {
+        // A plain block with a file, and an encrypted block whose only entry is a FIFO, which is never extracted: no
+        // password is needed, and none is asked in the middle of the run.
+        using var t = new TempDir();
+        byte[] props = SevenZipCraft.AesProps(10, [], [.. Enumerable.Repeat((byte)7, 16)]);
+        uint plain = 0x8000 | (0x81A4u << 16), fifo = 0x8000 | (0x11A4u << 16);
+        byte[] attributes = [0x15, 10, 1, 0, .. BitConverter.GetBytes(plain), .. BitConverter.GetBytes(fifo)];
+        string path = ForeignData.Write(t, "a.7z", SevenZipCraft.Build(
+            [SevenZipCraft.Plain(Data("plain")), SevenZipCraft.Encrypted("pw", props, Data("not a file"))], fileProperties: attributes));
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        var res = s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal((1, 1, 0), (res.FilesOk, res.SkippedUnsupported, res.FilesFailed));
+        var test = s.Test(null, null, Ct);
+        Assert.Equal((1, 0), (test.FilesOk, test.FilesFailed));
+    }
+
+    [Fact]
     public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
     {
         // With Skip, a file already there is left out of the checks, but never the archive being read: an entry of its

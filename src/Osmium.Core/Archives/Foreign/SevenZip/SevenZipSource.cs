@@ -349,9 +349,11 @@ internal sealed class SevenZipSource : ForeignSource
         {
             op.Guard.Checkpoint();
             if (!byFolder.TryGetValue(folder, out var files)) continue;
-            // Files already there in Skip mode are left alone, and a block that holds no other wanted file is not read.
+            // Files already there in Skip mode are left alone and refused entries refused, without their data; a block
+            // that holds no other wanted entry is not read.
             foreach (int i in files)
-                if (op.SkippedAtStart.Contains(i) && op.Selected(Entries[i]) is { } skippedRel) op.Sink.Accept(Entries[i], skippedRel, null);
+                if ((op.SkippedAtStart.Contains(i) || op.RefusedAtStart.Contains(i)) && op.Selected(Entries[i]) is { } notWantedRel)
+                    op.Sink.Accept(Entries[i], notWantedRel, null);
             var wanted = files.Where(i => op.Wanted(Entries[i])).ToList();
             if (wanted.Count == 0) continue;
             var f = _db.Folders[folder];
@@ -379,7 +381,7 @@ internal sealed class SevenZipSource : ForeignSource
                 {
                     var file = _db.Files[i];
                     var e = Entries[i];
-                    bool skippedHere = op.SkippedAtStart.Contains(i);
+                    bool skippedHere = op.SkippedAtStart.Contains(i) || op.RefusedAtStart.Contains(i);
                     string? rel = skippedHere ? null : op.Selected(e);
                     using (var part = new ExactStream(new NonClosing(folderStream), file.Size, "a file"))
                     {
