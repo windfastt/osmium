@@ -15,8 +15,8 @@ internal sealed class Operation(LimitGuard guard, Func<ForeignEntry, string?> se
     public void Read(long bytes) => ArchiveBytesRead += bytes;
     /// <summary>The entry's path below the destination when it is selected (inside the prefix); null otherwise.</summary>
     public string? Selected(ForeignEntry e) => selected(e);
-    /// <summary>Extracting with Skip: the file entries (by index) already in the destination before the start, which
-    /// the extraction leaves alone; a format need not decode them unless they lie before a file it does write.</summary>
+    /// <summary>Extracting with Skip: the file and hard-link entries (by index) whose names are already in the
+    /// destination before the start, which the extraction leaves alone; a format need not decode them unless they lie before a file it does write.</summary>
     public IReadOnlySet<int> SkippedAtStart { get; init; } = new HashSet<int>();
     /// <summary>Selected entries (by index) the sink refuses whatever their data (an unsafe name, a device, a method
     /// Osmium cannot read): a format hands them on without content, and need not decode them.</summary>

@@ -406,6 +406,24 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void SkippingALinkAlreadyThereCountsNothingForIt()
+    {
+        // big.bin and its link are both there already: with Skip the extraction only reads the archive through.
+        using var t = new TempDir();
+        const int Size = 4 << 20;
+        string path = TarWithLinks(t, Size, ("l1", "big.bin"));
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(P(t, "out", "big.bin"), "mine");
+        File.WriteAllText(P(t, "out", "l1"), "mine too");
+        var limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 1.5 / new FileInfo(path).Length };
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip, Limits = limits }, null, Ct);
+        Assert.Equal((0, 2, 0), (res.FilesOk, res.SkippedExisting, res.FilesFailed));
+        Assert.Equal("mine too", File.ReadAllText(P(t, "out", "l1")));
+    }
+
+    [Fact]
     public void AnEncryptedZipLinkNeedsNoPassword()
     {
         // A link is never created, so its encrypted bytes are never read: no password is asked or checked.

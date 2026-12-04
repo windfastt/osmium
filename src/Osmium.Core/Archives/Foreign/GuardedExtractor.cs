@@ -114,8 +114,8 @@ internal sealed class GuardedExtractor : IEntrySink
     }
 
     /// <summary>
-    /// Before the start, in Skip mode: the file entries (by index) an extraction leaves alone because they are already
-    /// in the destination, planned in archive order exactly as <see cref="Accept"/> plans them (the same names, the
+    /// Before the start, in Skip mode: the file and hard-link entries (by index) an extraction leaves alone because their
+    /// names are already in the destination (a link by its own name, whatever file it names), planned in archive order exactly as <see cref="Accept"/> plans them (the same names, the
     /// same case-insensitive comparison, the archive being read and files of an earlier pass taken). The extraction then
     /// skips exactly these, so the checks before the start may leave them out.
     /// </summary>
@@ -133,7 +133,7 @@ internal sealed class GuardedExtractor : IEntrySink
             if (Mapped(rel, limits) is not { } mapped) continue;
             string full = PathSafety.Resolve(root, mapped);
             var target = plan.Plan(full, e.Type == EntryType.Directory, request.Overwrite, TargetNames.SpelledOtherwise(root, mapped, full));
-            if (target.Outcome == TargetNames.Outcome.Skipped && e.HasData) skipped.Add(e.Index);
+            if (target.Outcome == TargetNames.Outcome.Skipped && (e.HasData || e.Type == EntryType.HardLink)) skipped.Add(e.Index);
         }
         return skipped;
     }
