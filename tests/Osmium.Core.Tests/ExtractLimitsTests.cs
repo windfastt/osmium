@@ -406,6 +406,24 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void AnEncryptedZipLinkNeedsNoPassword()
+    {
+        // A link is never created, so its encrypted bytes are never read: no password is asked or checked.
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("plain.txt", Data("plain"));
+        var link = z.AddZipCrypto("link", Data("plain.txt"), Data("pw"));
+        link.MadeBy = (3 << 8) | 20;
+        link.External = 0xA1FFu << 16;
+        string path = ForeignData.Write(t, "a.zip", z.Build());
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        var res = s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal((1, 1, 0), (res.FilesOk, res.SkippedLinks, res.FilesFailed));
+        var test = s.Test(null, null, Ct);
+        Assert.Equal((1, 0), (test.FilesOk, test.FilesFailed));
+    }
+
+    [Fact]
     public void AnEncryptedSevenZipBlockHoldingOnlyARefusedEntryIsNotRead()
     {
         // A plain block with a file, and an encrypted block whose only entry is a FIFO, which is never extracted: no

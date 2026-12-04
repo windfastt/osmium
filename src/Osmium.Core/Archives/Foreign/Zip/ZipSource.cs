@@ -128,6 +128,9 @@ internal sealed class ZipSource : ForeignSource
     /// <summary>Each entry is read on its own: one that is skipped is never decoded.</summary>
     protected override bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written) => false;
 
+    /// <summary>Only a file entry's data is opened: a link or a folder is handed on without it.</summary>
+    protected override bool DecodesData(ForeignEntry e) => e.HasData;
+
     protected override void Run(Operation op)
     {
         foreach (var e in Entries)

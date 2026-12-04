@@ -127,6 +127,10 @@ internal abstract class ForeignSource : IArchiveSource
     /// True unless the format can pass it by without decoding it.</summary>
     protected virtual bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written) => true;
 
+    /// <summary>Whether the run decodes the data of <paramref name="e"/>, an entry it hands on or reads through, so
+    /// that its password is needed. True unless the format hands such an entry on without reading its data.</summary>
+    protected virtual bool DecodesData(ForeignEntry e) => true;
+
     /// <summary>What the operation decodes beyond the sizes of the selected files it writes or tests, as the listing
     /// tells it: the files of a solid block before the last selected one, the stored targets of links. Counted in the
     /// expansion check before anything is decoded.</summary>
@@ -253,7 +257,7 @@ internal abstract class ForeignSource : IArchiveSource
 
         // Rule 1: the password is asked lazily and checked before anything is created.
         // Every entry whose encrypted data is decoded, links included (a 7z link's target is in its block).
-        var encrypted = chosen?.Where(e => e.Encrypted && !undecoded.Contains(e)).ToList() ?? [];
+        var encrypted = chosen?.Where(e => e.Encrypted && !undecoded.Contains(e) && DecodesData(e)).ToList() ?? [];
         if (encrypted.Count > 0)
         {
             string password = ObtainPassword();
