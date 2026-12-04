@@ -315,6 +315,28 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void ASkippedSevenZipFileDecodedToReachALinkHasItsPasswordCheckedBeforeTheStart()
+    {
+        // One encrypted solid block: a file and a symbolic link whose target is stored after it. The file is already
+        // there; the block is still read for the link, so the password is checked before anything is written.
+        using var t = new TempDir();
+        byte[] file = new byte[4096], target = "f0.bin"u8.ToArray();
+        byte[] props = SevenZipCraft.AesProps(10, [], [.. Enumerable.Repeat((byte)7, 16)]);
+        uint link = 0x8000 | (0xA1FFu << 16), plain = 0x8000 | (0x81A4u << 16);
+        byte[] attributes = [0x15, 10, 1, 0, .. BitConverter.GetBytes(plain), .. BitConverter.GetBytes(link)];
+        string path = ForeignData.Write(t, "a.7z", SevenZipCraft.Build([SevenZipCraft.Encrypted("pw", props, file, target)], fileProperties: attributes));
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "f0.bin"), "already there");
+        int asked = 0;
+        using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Password = () => { asked++; return "not it"; } }, Ct);
+        Assert.True(s.Items[1].IsLink);
+        Assert.Throws<WrongPasswordException>(() => s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct));
+        Assert.Equal(1, asked);
+        Assert.Equal(["f0.bin"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
     {
         // With Skip, a file already there is left out of the checks, but never the archive being read: an entry of its

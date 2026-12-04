@@ -187,7 +187,8 @@ internal sealed class SevenZipSource : ForeignSource
             Size = type == EntryType.File ? f.Size : null,
             PackedSize = null,
             ModifiedUtc = f.ModifiedUtc,
-            Encrypted = type == EntryType.File && folder is { IsEncrypted: true },
+            // A link's target is stored in its block too: reading it needs the password as a file does.
+            Encrypted = folder is { IsEncrypted: true },
             Method = type == EntryType.File && folder is not null ? SevenZipDecoder.Methods(folder) : null,
             ReadOnly = type == EntryType.File && ((attr & 1) != 0 || (mode != 0 && (mode & 0x80) == 0)),
             Hidden = (attr & 2) != 0,
@@ -351,7 +352,7 @@ internal sealed class SevenZipSource : ForeignSource
             // Files already there in Skip mode are left alone, and a block that holds no other wanted file is not read.
             foreach (int i in files)
                 if (op.SkippedAtStart.Contains(i) && op.Selected(Entries[i]) is { } skippedRel) op.Sink.Accept(Entries[i], skippedRel, null);
-            var wanted = files.Where(i => !op.SkippedAtStart.Contains(i) && op.Selected(Entries[i]) is not null).ToList();
+            var wanted = files.Where(i => op.Wanted(Entries[i])).ToList();
             if (wanted.Count == 0) continue;
             var f = _db.Folders[folder];
             bool unprovable = f.IsEncrypted && !Checkable(folder, byFolder);

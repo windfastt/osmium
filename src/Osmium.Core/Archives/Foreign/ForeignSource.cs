@@ -18,6 +18,11 @@ internal sealed class Operation(LimitGuard guard, Func<ForeignEntry, string?> se
     /// <summary>Extracting with Skip: the file entries (by index) already in the destination before the start, which
     /// the extraction leaves alone; a format need not decode them unless they lie before a file it does write.</summary>
     public IReadOnlySet<int> SkippedAtStart { get; init; } = new HashSet<int>();
+    /// <summary>Whether the run hands the entry to the sink to be written or tested (and so decodes what it needs):
+    /// selected, and not a file left alone as already there.</summary>
+    public bool Wanted(ForeignEntry e) => IsWanted(Selected(e), e.Index, SkippedAtStart);
+    /// <summary>The one rule for <see cref="Wanted"/>, also used before the operation exists.</summary>
+    public static bool IsWanted(string? selected, int index, IReadOnlySet<int> skippedAtStart) => selected is not null && !skippedAtStart.Contains(index);
 }
 
 /// <summary>
@@ -203,7 +208,8 @@ internal abstract class ForeignSource : IArchiveSource
         var refused = new HashSet<ForeignEntry>();
         var undecoded = new HashSet<ForeignEntry>(); // skipped, and never decoded
         var counted = new HashSet<int>();
-        var written = (chosen ?? []).Where(e => e.HasData && !skipped.Contains(e.Index)).Select(e => e.Index).ToHashSet();
+        // Every entry the run hands on, whatever its type (a 7z link's target is data in its block), as Run decides it.
+        var written = (chosen ?? []).Where(e => Operation.IsWanted(Selected(e), e.Index, skipped)).Select(e => e.Index).ToHashSet();
         foreach (var e in chosen ?? [])
         {
             if (e.Unsafe is not null || e.Unsupported is not null || !Target(e)) { refused.Add(e); continue; }
@@ -236,7 +242,8 @@ internal abstract class ForeignSource : IArchiveSource
         op = new Operation(guard, Selected, reporter, ct) { SkippedAtStart = skipped };
 
         // Rule 1: the password is asked lazily and checked before anything is created.
-        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && !refused.Contains(e) && !undecoded.Contains(e)).ToList() ?? [];
+        // Every entry whose encrypted data is decoded, links included (a 7z link's target is in its block).
+        var encrypted = chosen?.Where(e => e.Encrypted && !refused.Contains(e) && !undecoded.Contains(e)).ToList() ?? [];
         if (encrypted.Count > 0)
         {
             string password = ObtainPassword();
