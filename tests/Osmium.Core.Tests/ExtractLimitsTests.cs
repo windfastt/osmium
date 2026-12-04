@@ -183,6 +183,65 @@ public class ExtractLimitsTests
         }
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEntryOfAnotherFormatThatWillNotBeWrittenIsLeftOutOfTheExpansionCheck(bool skipped)
+    {
+        // 2 MiB of zeros deflate to a few KiB: far past ten times the archive, which the rule would refuse.
+        using var t = new TempDir();
+        string zip = P(t, "a.zip");
+        string big = skipped ? "big.bin" : "../big.bin";
+        File.WriteAllBytes(zip, ForeignData.Zip([("ok.txt", Data("ok")), (big, new byte[2 << 20])]));
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        if (skipped) File.WriteAllText(Path.Combine(dest, "big.bin"), "already there");
+        var limits = NoReserve with { ExpansionFloorBytes = 1 << 20, MaxExpansionRatio = 10 };
+        using var s = ArchiveSources.Open(zip, new ArchiveOpenOptions { Limits = limits }, Ct);
+        // Where it would be written, it counts.
+        if (skipped) Assert.Throws<ExpansionLimitException>(() => s.Extract(P(t, "all"), new ArchiveExtractRequest(), null, Ct));
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct);
+        Assert.Equal((1, skipped ? 1 : 0, skipped ? 0 : 1), (res.FilesOk, res.SkippedExisting, res.SkippedUnsafe));
+        if (skipped) Assert.Equal("already there", File.ReadAllText(Path.Combine(dest, "big.bin")));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnEncryptedEntryOfAnotherFormatThatWillNotBeWrittenNeedsNoPassword(bool skipped)
+    {
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("ok.txt", Data("ok"));
+        z.AddAes(skipped ? "secret.txt" : "../secret.txt", ForeignData.Text(4000), "pw");
+        string zip = ForeignData.Write(t, "a.zip", z.Build());
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        if (skipped) File.WriteAllText(Path.Combine(dest, "secret.txt"), "already there");
+        int asked = 0;
+        using var s = ArchiveSources.Open(zip, new ArchiveOpenOptions { Password = () => { asked++; return null; } }, Ct);
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct);
+        Assert.Equal(0, asked);
+        Assert.Equal((1, skipped ? 1 : 0, skipped ? 0 : 1), (res.FilesOk, res.SkippedExisting, res.SkippedUnsafe));
+        // Written where it is not already there: then the password is needed.
+        if (skipped) Assert.Throws<PasswordRequiredException>(() => s.Extract(P(t, "elsewhere"), new ArchiveExtractRequest(), null, Ct));
+    }
+
+    [Fact]
+    public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
+    {
+        // With Skip, a file already there is left out of the checks, but never the archive being read: an entry of its
+        // name is written under a free name, so its password is asked and checked first.
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.AddAes("a.zip", ForeignData.Text(4000), "pw");
+        string zip = ForeignData.Write(t, "a.zip", z.Build());
+        int asked = 0;
+        using var s = ArchiveSources.Open(zip, new ArchiveOpenOptions { Password = () => { asked++; return "not it"; } }, Ct);
+        Assert.Throws<WrongPasswordException>(() => s.Extract(t.Path, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct));
+        Assert.Equal(1, asked);
+    }
+
     [Fact]
     public void OsaExtractionKeepsTheReserveWhileWriting()
     {

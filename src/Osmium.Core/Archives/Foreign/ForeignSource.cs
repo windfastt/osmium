@@ -147,16 +147,16 @@ internal abstract class ForeignSource : IArchiveSource
     public ArchiveExtractResult Extract(string destination, ArchiveExtractRequest request, IProgress<ExtractProgress>? progress, CancellationToken ct)
     {
         var limits = request.Limits ?? Options.Limits;
-        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite, request.Gate,
-            (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, ct));
+        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite, request.WrittenEarlier,
+            request.Gate, (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, ct));
     }
 
     public ArchiveExtractResult Test(Func<ArchiveItem, bool>? select, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
-        Execute(Options.Limits, null, select, null, progress, ct, null, OverwriteMode.Rename, null, (op, _) => new EntryTester(op.Progress));
+        Execute(Options.Limits, null, select, null, progress, ct, null, OverwriteMode.Rename, null, null, (op, _) => new EntryTester(op.Progress));
 
     private ArchiveExtractResult Execute(ImportLimits limits, IReadOnlySet<int>? indices, Func<ArchiveItem, bool>? select,
         string? stripPrefix, IProgress<ExtractProgress>? progress, CancellationToken ct, string? destination, OverwriteMode overwrite,
-        Osmium.Core.Pipeline.PauseGate? gate, Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
+        IReadOnlyCollection<string>? writtenEarlier, Osmium.Core.Pipeline.PauseGate? gate, Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
     {
         ct.ThrowIfCancellationRequested();
         var guard = new LimitGuard(limits, FileLength, ct, gate);
@@ -175,27 +175,43 @@ internal abstract class ForeignSource : IArchiveSource
         }
 
         // What the listing tells before anything is decoded: the declared output, and which file needs the password.
-        // Entries whose names will be refused are left out of it, and when extracting with Skip, files already there.
+        // Entries whose names will be refused are left out of it, and when extracting with Skip, files already there:
+        // out of the declared output, the password check and the space needed.
         List<ForeignEntry>? chosen = ItemsComplete ? Entries.Where(e => Selected(e) is not null).ToList() : null;
         long declared = 0;
         int files = 0, folders = 0;
         bool sizesKnown = chosen is not null;
         var toWrite = new List<long>();
-        var refused = new HashSet<ForeignEntry>();
+        var notWritten = new HashSet<ForeignEntry>(); // refused, or skipped as already there
         var counted = new HashSet<int>();
+        HashSet<string>? earlier = null;
+        string? archiveIdentity = null;
         foreach (var e in chosen ?? [])
         {
-            if (e.Unsafe is not null || e.Unsupported is not null || Target(e) is not { } target) { refused.Add(e); continue; }
+            if (e.Unsafe is not null || e.Unsupported is not null || Target(e) is not { } target) { notWritten.Add(e); continue; }
             if (e.Type == EntryType.Directory) folders++;
             if (!e.HasData) continue;
+            if (Skipped(target)) { notWritten.Add(e); continue; }
             files++;
             if (e.Size is { } s)
             {
                 declared = LimitGuard.Add(declared, s);
                 counted.Add(e.Index);
-                if (destination is null || overwrite != OverwriteMode.Skip || !File.Exists(target)) toWrite.Add(s);
+                toWrite.Add(s);
             }
             else sizesKnown = false;
+        }
+
+        // With Skip, a file already there is skipped, unless it is the archive being read or a file of an earlier pass:
+        // an entry of that name is written under a free name.
+        bool Skipped(string target)
+        {
+            if (destination is null || overwrite != OverwriteMode.Skip || !File.Exists(target)) return false;
+            earlier ??= new HashSet<string>((writtenEarlier ?? []).Select(System.IO.Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
+            if (earlier.Contains(target)) return false;
+            if (string.Equals(target, System.IO.Path.GetFullPath(Path), StringComparison.OrdinalIgnoreCase)) return false;
+            archiveIdentity ??= TargetNames.FileIdentity(Path) ?? "";
+            return archiveIdentity.Length == 0 || TargetNames.FileIdentity(target) != archiveIdentity;
         }
 
         // Where the entry goes below the destination by the extraction's name rules; null when they refuse it.
@@ -212,7 +228,7 @@ internal abstract class ForeignSource : IArchiveSource
         op = new Operation(guard, Selected, reporter, ct);
 
         // Rule 1: the password is asked lazily and checked before anything is created.
-        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && !refused.Contains(e)).ToList() ?? [];
+        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && !notWritten.Contains(e)).ToList() ?? [];
         if (encrypted.Count > 0)
         {
             string password = ObtainPassword();
