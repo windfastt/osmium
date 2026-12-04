@@ -1,7 +1,8 @@
-using Osmium.Tray.Host.Tray;
 using Osmium.Desktop.Ipc;
 using Osmium.Desktop.Jobs;
 using Osmium.Desktop.Link;
+using Osmium.Desktop.Settings;
+using Osmium.Tray.Host.Tray;
 using Osmium.Tray.Host.Window;
 using Osmium.Tray.Platform;
 
@@ -105,16 +106,25 @@ public class TrayUpkeepTests
         using var rig = new TrayRig(s =>
         {
             s.Watch.Enabled = true;
-            s.Watch.Folders.Add(new Osmium.Desktop.Settings.WatchFolderConfig { Path = dir, SettleSeconds = 10 });
+            s.Watch.Folders.Add(new WatchFolderConfig { Path = dir, SettleSeconds = 10 });
         }, window: new RecordingWindow());
         File.WriteAllText(Path.Combine(dir, "a.txt"), "x");
         rig.Until(() => rig.Host.WatchPending == 1, "the file's event");
-        rig.Loop.Advance(TimeSpan.FromSeconds(9));
+        // The waiting files are looked at on another thread: each step lets that look end before the clock moves on.
+        void Step(double seconds)
+        {
+            for (double t = 0; t < seconds; t += 0.5)
+            {
+                rig.Loop.Advance(TimeSpan.FromSeconds(0.5));
+                rig.Until(() => !rig.Host.WatchTicking, "the look at the waiting files");
+            }
+        }
+        Step(9);
         Assert.Null(TrayMessages.Dispatch(rig.Events, TrayMessages.WM_POWERBROADCAST, TrayMessages.PBT_APMRESUMEAUTOMATIC, 0, 0));
-        rig.Loop.Advance(TimeSpan.FromSeconds(2));
+        Step(2);
         Assert.Equal(1, rig.Host.WatchPending); // without the wake it would be compressed by now
         Assert.Empty(rig.Host.Jobs.Snapshot());
-        rig.Loop.Advance(TimeSpan.FromSeconds(9));
+        Step(9);
         rig.Until(() => rig.Host.Jobs.Snapshot().Count == 1, "the file's job");
     }
 

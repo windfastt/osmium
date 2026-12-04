@@ -1097,6 +1097,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <summary>How many watch-folder files wait to settle (tests).</summary>
     internal int WatchPending => _watch.PendingCount;
 
+    /// <summary>Whether a look at the waiting watch-folder files runs (tests).</summary>
+    internal bool WatchTicking => _watchers.Ticking;
+
     void ITrayEvents.OnIconOpen() => ShowMain();
     void ITrayEvents.OnIconMenu(int x, int y) => Guard("menu", () => _platform.ShowMenu(TrayMenu.Items, x, y));
     void ITrayEvents.OnBalloonShown() => _balloons.Shown();
