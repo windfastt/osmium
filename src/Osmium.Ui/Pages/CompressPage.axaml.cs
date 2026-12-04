@@ -482,18 +482,20 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         return rules;
     }
 
-    /// <summary>Analyzes the listed files (at most eight at a time, like the planner); Clear, Remove, leaving the page or
-    /// a new analysis stop it, and results for files no longer listed are dropped. Completes once the result is shown.</summary>
+    /// <summary>Analyzes the listed files, as many at a time as the job's planner (<see cref="CompressPreview.AnalysisDegree"/>);
+    /// Clear, Remove, leaving the page or a new analysis stop it, and results for files no longer listed are dropped.
+    /// Completes once the result is shown.</summary>
     public async Task AnalyzeAsync()
     {
         _analyzeCts?.Cancel();
         var cts = _analyzeCts = new CancellationTokenSource();
         var ct = cts.Token;
         var files = _rows.Where(r => !r.IsFolder).Select(r => r.Path).ToList();
+        int degree = CompressPreview.AnalysisDegree(Host.Settings.Current);
         var results = new System.Collections.Concurrent.ConcurrentDictionary<string, FileAnalysis>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            await Parallel.ForEachAsync(files, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount), CancellationToken = ct },
+            await Parallel.ForEachAsync(files, new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct },
                 (f, c) =>
                 {
                     try { results[f] = Sniffer.Analyze(f, 16); }

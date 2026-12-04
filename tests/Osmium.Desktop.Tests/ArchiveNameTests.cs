@@ -134,6 +134,20 @@ public sealed class ArchiveNameTests : IDisposable
         Assert.Equal(chosen.Order(), previews.Order());
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(64, 8)]
+    [InlineData(0, -1)] // all logical processors, at most eight
+    public void ThePreviewAnalysesAsManyFilesAtOnceAsTheJobsPlanner(int threads, int expected)
+    {
+        var s = new OsmiumSettings();
+        s.Performance.Threads = threads;
+        if (expected < 0) expected = Math.Clamp(Environment.ProcessorCount, 1, 8);
+        Assert.Equal(expected, CompressPreview.AnalysisDegree(s));
+        Assert.Equal(expected, Planner.AnalysisDegree(JobManager.BuildPlanOptions(s, new JobRequest(), new RuleSet(), null).Threads));
+    }
+
     [Fact]
     public void ARuleOrAPatchShowsInThePlan()
     {

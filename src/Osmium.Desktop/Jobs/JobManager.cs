@@ -504,6 +504,9 @@ public sealed class JobManager : IDisposable
         await op;
     }
 
+    /// <summary>The planner's thread count for these settings: Performance → Threads, or every logical processor.</summary>
+    public static int PlanThreads(OsmiumSettings s) => s.Performance.Threads > 0 ? s.Performance.Threads : Environment.ProcessorCount;
+
     /// <summary>Translates settings + request into planner options (shared with the CLI semantics).</summary>
     public static PlanOptions BuildPlanOptions(OsmiumSettings s, JobRequest r, RuleSet globalRules, Action<string>? log)
     {
@@ -549,7 +552,7 @@ public sealed class JobManager : IDisposable
         {
             Profile = profile,
             Rules = rules,
-            Threads = s.Performance.Threads > 0 ? s.Performance.Threads : Environment.ProcessorCount,
+            Threads = PlanThreads(s),
             MemoryBudget = MemoryBudget(s),
             Dedup = s.Compression.Dedup switch { DedupSetting.Off => DedupMode.Off, DedupSetting.Files => DedupMode.Files, DedupSetting.Chunks => DedupMode.Chunks, _ => null },
             BlockCap = s.Compression.BlockSizeMiB > 0 ? (long)s.Compression.BlockSizeMiB << 20 : null,

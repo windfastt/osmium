@@ -54,6 +54,10 @@ public static class CompressPreview
         };
     }
 
+    /// <summary>How many files the page analyses at once: as many as the job's planner analyses with these settings
+    /// (Performance → Threads, at most eight).</summary>
+    public static int AnalysisDegree(OsmiumSettings s) => Planner.AnalysisDegree(JobManager.PlanThreads(s));
+
     /// <summary>
     /// The Plan column for one file: "Patched: …" for the page's own patch, "Left out by a rule", "Stored (rule)",
     /// "Pipeline …" for a rule that forces one, "auto" before the file is analysed, then the planner's own default for
