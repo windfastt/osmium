@@ -9,16 +9,56 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Writing .osa:** an archive whose name is close to 255 characters can be written; a file time before 1601 is
   stored as 1601-01-01 with a warning naming the file, instead of failing the archive at the end; Pause and Cancel
   work while the file list is compressed; the file list is compressed once, and the spare-copy rule counts one frame
-  as FORMAT §4.1 says. Opening refuses a file list whose paths are not in order, and block offsets or segment ends
-  that would wrap around.
-- **Test and salvage:** Test holds the pieces of a file that arrive early within a memory bound. Salvage measures
+  as FORMAT §4.1 says; two names that would be stored as the same are refused before the archive is made; a
+  temporary name cut short keeps the archive's extension, so the default exclude still leaves a half-written .osa
+  out. Opening refuses a file list whose paths are not in order, and block offsets or segment ends that would wrap
+  around.
+- **Test and salvage:** Test holds the pieces of a file that arrive early within a memory bound. A file whose pieces
+  change block often is checked with the blocks it uses kept within the memory limit (each block decodes once when
+  they fit, and a block too large to keep is counted while its pieces are hashed); one that cannot be checked within
+  the limit is reported as not verified, with a warning, instead of damaged, and `osmium t` checks an .osa within
+  `--mem`, as `osmium x` does. A Test job then says that the memory limit stopped the check and that nothing was found
+  damaged, also beside files that need a newer Osmium, instead of saying every other file verified. Salvage measures
   what it writes against the size of the archive with a file list too; decodes each different file list once, and at
-  most 16 of them; charges every decryption attempt to its budget and lists a bounded number of stray frames; marks a
-  frame intact only once it parses and keeps this archive's own frames when another file list claims them; reports a
-  missing or wrong footer as damage and a newer writer's header copy as part of the archive; calls a file lost, not
-  waiting for a newer version, when another of its blocks fails to decode; uses a password a damaged header's check
-  value refuses only when several frames authenticate, and says so; writes its report through a part file, never
-  through a link, with a time that reads the same in every language.
+  most 16 of them; charges every decryption attempt to its budget and lists at most 4,096 frames that are damaged or
+  set aside (or one per 4 KiB of the file, when that is more), however they are mixed; marks a frame intact only once
+  it parses and keeps this archive's own frames when another file list claims them; sets aside copies of another
+  archive's file list in time that grows with the file; refuses a block of an encrypted archive made plaintext even
+  when stray frames are not listed; reports a missing or wrong footer as damage and a newer writer's header copy as
+  part of the archive; calls a file lost, not waiting for a newer version, when another of its blocks fails to decode;
+  uses a password a damaged header's check value refuses only when several frames authenticate, and says so; writes
+  its report through a part file, never through a link, with a time that reads the same in every language.
+- **Pause and Cancel when extracting:** a paused extraction stops writing until it is resumed; Pause and Cancel reach
+  LZMA decoding and the long filter loops, and Cancel reaches the check of a WinZip AES entry's authentication. Running
+  out of memory while decoding BZip2 or PPMd is no longer reported as damaged data.
+- **Password check progress:** while the password of a ZIP or 7z archive is checked, `osmium x` and `t` show its
+  percentage.
+- **Other archive types:** a file whose head is another format is no longer opened as .osa because of an .osa footer
+  at its end; a folder entry named `.`, `./` or `/` is the destination itself and is skipped (a file of such a name is
+  still refused).
+- **TAR:** an archive ending after an extended header, a link or device entry that declares data and a number with
+  junk after it are reported as damage, and data after the end is reported; the PAX time always wins, dates before
+  1970 and fractional seconds are kept, and a GNU archive with a file dated before 1970 opens; star headers get their
+  longer prefix, and backslashes in names become folder separators. A hard link whose file is not selected or was
+  skipped is written from the archive: all such links are served by one more pass, counted in the expansion check
+  before anything is decoded, and links to the same file copy the first one.
+- **ZIP:** an archive of more than 65,535 entries whose writer kept only the low 16 bits of the count lists all its
+  entries instead of only the first (count mod 65,536); a folder entry that really holds data is reported (an empty
+  deflate stream, as Java writes, is not). A second large-size extra field, a local name that differs from the central
+  one and more central records than the count are damage; a streamed entry's sizes are read in the form they match;
+  Unix modes are read only from Unix hosts; folders and links of an encrypted archive list as encrypted; the extended
+  time is read past 2038 and from the local header; PPMd with a frozen model is unsupported rather than damaged.
+- **7z:** memory, expansion and damage checks match what decoding really does: each LZMA coder is charged for its
+  literal tables, the expansion check counts the files of a solid block before the last selected one, every file name
+  counts against the file-list budget, and an LZMA properties byte out of range is damage. A file name with a lone
+  surrogate now gets a warning (U+FFFD stands in its place). Damage in a selected file that is skipped, and in the
+  stored target of a link, is reported by Extract and Test; times or attributes kept outside the header are reported
+  as unsupported. Deletion markers are not listed as files, and Test warns about them as Extract does.
+- **Compressed files:** a .zst or .tar.zst that starts with up to 64 skippable frames, as pzstd writes, is
+  recognised and opens, and a skippable frame of wrapping size is refused instead of hanging the open; every xz block
+  header is checked when the data is opened, so an entry with a block Osmium cannot read counts as unsupported and the
+  rest of a ZIP still extracts; a single .gz file takes the time in its gzip header when one is set; progress of xz and
+  Zstandard files no longer counts the layout scan as bytes read.
 - **Extraction:** names up to 255 characters extract and are salvaged; Overwrite replaces a read-only file at once
   instead of retrying; the System attribute is never restored on a file; an archive's `desktop.ini` never replaces the
   one of a customised folder; replacing a link replaces the link itself and says so; a file already there with a
@@ -33,10 +73,14 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   and `/name` anchors at that folder; rule paths match however they are written; a rule's own pipeline keeps its
   values and the parameter search leaves values that rules set alone; identical files under different rules are each
   stored by their own rules; a forced pipeline is held to the rules and the memory budget; a broken rule is reported
-  once and left out instead of failing every job.
+  once and left out instead of failing every job; a rule's regular expression no longer fails with a timeout on a
+  busy machine.
+- **Sizes and numbers:** option prefixes, sizes and rule patterns read the same under every regional setting; a value
+  out of range, a size without digits and a parameter given twice are refused with a message that says so, and a size
+  option far below zero, such as `--mem`, is called out of range instead of too large.
 - **OneDrive and unusual files:** downloaded OneDrive files and folders are archived (online-only ones are still left
-  out and never downloaded); very deep folders cannot crash the scan; names that are not valid Unicode are left out
-  with a warning; hard links changed through another name no longer fail the job.
+  out and never downloaded); very deep folders cannot crash the scan; names that are not valid Unicode, an input's own
+  name included, are left out with a warning; hard links changed through another name no longer fail the job.
 - **Planning and building:** planning holds only a few groups' samples at a time; coloured logs and text-only PDFs
   are detected as text, object files get no branch filters, and weak signatures no longer force Store; a filter that
   would make a block too large falls back instead of failing the job, and a file that cannot be chunked is left out
@@ -51,6 +95,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Installer:** the optional firewall rule also opens UDP 46511, which LAN discovery of cluster workers needs.
 - **CLI password prompt:** arrow keys, Tab, Esc and other non-character keys no longer add hidden characters to the
   password; Ctrl+C cancels the prompt.
+- **Settings file:** the start-up log says whether a settings file that could not be used was damaged or only
+  unreadable (and left as it is) and whether a copy was kept, instead of always saying it was reset and backed up.
+- **Library loading:** the engine and the app logic look for Windows system libraries in System32 only.
 - **Settings page:** *Apply* saved a copy of the settings taken when the page was first shown, silently reverting
   anything changed elsewhere since (a cluster key saved on the Cluster page, the tray toggles for the default profile,
   watch folders and lending this PC). It now saves only the settings you edited. The *Verify every block* warning
@@ -71,7 +118,10 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   navigate.
 - **Display:** ports and counts no longer show thousands separators ("46,510"). The Tune dialog shows each codec
   parameter with a fitting editor (checkbox, list of choices, sizes such as `64M`) instead of raw numbers. The Rules
-  page no longer discards unsaved edits when shown again, and the settings search waits until you stop typing.
+  page no longer discards unsaved edits when shown again, and the settings search waits until you stop typing. Sizes
+  and durations are rounded before their unit is picked ("1.0 MiB", not "1024.0 KiB"; "1m 00s", not "60s") and read
+  the same under every regional setting. A date outside the calendar of the regional setting shows in the Gregorian
+  calendar in `osmium l` instead of stopping the listing, and log file names and default archive names always use it.
 - **Planner:** each of a sample's 16 slices read its whole block, so a 4 MiB sample of a 112 MiB block read about
   1.8 GB; slices now read only their own bytes (the samples are identical). The parameter search checked memory
   against the sample instead of the block, so it could choose a pipeline that exceeds the memory budget.
@@ -120,8 +170,11 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   preset; and ZIP and 7z archives wipe the ZipCrypto password and the 7z keys they keep once they are closed.
 - **Names shown in the app and the CLI:** invisible, bidirectional, joining and look-alike characters in names are
   shown as `<U+202E>`-style markers in every view, while emoji sequences and joined scripts stay readable; a backslash
-  in a name is no longer shown twice escaped in error lines. Long archive comments, creators and profiles are capped
-  where they are shown, and tray names are never cut inside a character or a marker.
+  in a name is no longer shown twice escaped in error lines; a second variation selector after a symbol is shown as a
+  marker, so a name with one selector and a name with several no longer look the same. Long archive comments, creators
+  and profiles are capped where they are shown, and tray names and the command line's progress line are never cut
+  inside a character or a marker. An archive's planner log (the Archives page and `osmium explain`) is shown line by
+  line, each line capped and at most 5,000 lines.
 
 ### Added
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
@@ -278,8 +331,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   "name (decompressed)", so it never replaces itself.
 - **Stricter command line:** an unknown option is refused (and shown only by its first characters, so a mistyped
   password is never printed), `--` ends the options, and each command accepts only the options it uses. `osmium t`
-  exits with 3 when every file verified but there were warnings, and with 2 after an error. More than 1,000 files of
-  the same name in an archive of another format are refused.
+  exits with 3 when every file verified but there were warnings, with 4 when none was found damaged but some could not
+  be checked within the memory limit (`--mem`), and with 2 after an error. More than 1,000 files of the same name in an
+  archive of another format are refused.
 - **Extraction, also of .osa archives:** the archive being read is never replaced, even when the destination reaches
   it through another path. A file already in the destination where the archive has a folder gives the folder a free
   name; a folder there is never replaced by a file. A long name that needs a free name is shortened to stay within
