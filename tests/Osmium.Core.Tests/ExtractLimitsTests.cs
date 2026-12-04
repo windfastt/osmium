@@ -276,6 +276,42 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void AFolderNotMadeYetIsAskedOfTheNearestFolderThatExists()
+    {
+        using var t = new TempDir();
+        var here = FreeSpace.Probe(t.Path);
+        var below = FreeSpace.Probe(P(t, "not", "made", "yet"));
+        Assert.NotNull(here);
+        Assert.NotNull(below);
+        Assert.Equal(here.Value.Total, below.Value.Total);
+        Assert.True(below.Value.Free > 0 && below.Value.Free <= below.Value.Total);
+        if (OperatingSystem.IsWindows())
+        {
+            // The drive's own numbers, unless the temporary folder is on a volume mounted in a folder of it.
+            var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(t.Path))!);
+            Assert.SkipWhen(drive.TotalSize != here.Value.Total, "The temporary folder is on a volume mounted in a folder.");
+            Assert.Equal(drive.TotalSize, below.Value.Total);
+        }
+    }
+
+    [Fact]
+    public void AShareIsAskedOfTheVolumeItIsOn()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "UNC paths are Windows paths.");
+        using var t = new TempDir();
+        string full = Path.GetFullPath(t.Path);
+        string root = Path.GetPathRoot(full)!;
+        Assert.SkipUnless(root.Length == 3 && root[1] == ':', "The temporary folder is not on a drive letter.");
+        // The administrative share of the drive the temporary folder is on, through this computer's own name.
+        string unc = Path.Combine(@"\\localhost\" + root[0] + "$", full[3..]);
+        Assert.SkipUnless(Directory.Exists(unc), "The administrative share of the drive cannot be reached here.");
+        var local = FreeSpace.Probe(t.Path);
+        var share = FreeSpace.Probe(Path.Combine(unc, "not", "made", "yet"));
+        Assert.NotNull(share);
+        Assert.Equal(local?.Total, share.Value.Total);
+    }
+
+    [Fact]
     public void AFileIsListedWithEveryPipelineItsPiecesUse()
     {
         using var t = new TempDir();
