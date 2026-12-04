@@ -115,11 +115,14 @@ public sealed class WatchSequenceTests
                 else if (pick < 30) Delete(_files[_rng.Next(_files.Length)]);
                 else if (pick < 50) Advance(TimeSpan.FromMilliseconds(_rng.Next(200, 40_000)));
                 else if (pick < 63) { Steps.Add("tick"); _w.Tick(Take); }
-                else if (pick < 85) RunOneInBackground();
+                else if (pick < 85) RunOneInBackground(drain: _rng.Next(3) != 0);
                 else if (pick < 89) FailAWatcher();
                 else if (pick < 98) ChangeFolders();
                 else ExitAndRestart();
-                Drain();
+                // The host's thread runs what was posted to it, or other things happen first (a look at the waiting
+                // files has ended, but its result is not taken yet).
+                if (_rng.Next(3) != 0) Drain();
+                else if (_posted.Count > 0) Steps.Add($"{_posted.Count} posted wait");
             }
             if (Violations.Count == 0) ExitAndRestart(heal: true);
         }
@@ -154,7 +157,7 @@ public sealed class WatchSequenceTests
             while (_posted.TryDequeue(out var a)) a();
         }
 
-        private void RunOneInBackground(bool drain = true)
+        private void RunOneInBackground(bool drain)
         {
             if (_background.Count == 0) return;
             int i = _rng.Next(_background.Count);
@@ -255,12 +258,14 @@ public sealed class WatchSequenceTests
         private void Take(WatchFolderConfig cfg, string path)
         {
             if (_faults && _rng.Next(5) == 0) throw new IOException("No job could be made");
-            var version = _fs[path];
-            Steps.Add($"take {Name(path)} {version.Size} by {Name(cfg.Path)}");
-            if (!_taken.Add((path, version.Size))) Violations.Add($"{Name(path)} version {version.Size} was taken twice");
+            // The version the engine took (the file may have changed or gone since).
+            var version = _engine.HeldVersion(path);
+            if (version is null) { Violations.Add($"{Name(path)} was taken without being held"); return; }
+            Steps.Add($"take {Name(path)} {version.Value.Size} by {Name(cfg.Path)}");
+            if (!_taken.Add((path, version.Value.Size))) Violations.Add($"{Name(path)} version {version.Value.Size} was taken twice");
             var owner = WatchFolderEngine.MostSpecific(_settings.Watch.Folders, path);
-            if (owner is null || !string.Equals(WatchFolderEngine.FolderKey(owner.Path), WatchFolderEngine.FolderKey(cfg.Path), StringComparison.OrdinalIgnoreCase))
-                Violations.Add($"{Name(path)} was taken by {Name(cfg.Path)}, not by the folder that holds it");
+            if (!Owned(path) || !string.Equals(WatchFolderEngine.FolderKey(owner!.Path), WatchFolderEngine.FolderKey(cfg.Path), StringComparison.OrdinalIgnoreCase))
+                Violations.Add($"{Name(path)} was taken by {Name(cfg.Path)}, not by a folder that is on, holds it and takes it");
             _owed.Remove(path);
         }
 

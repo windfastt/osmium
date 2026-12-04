@@ -661,6 +661,36 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AFileReadyToTakeGoesToTheFolderThatHoldsItWhenTheJobIsMade()
+    {
+        var o = Folder("o");
+        var sub = Nested(o, "sub");
+        var other = Folder("other");
+        var (engine, watchers) = Start(o, other);
+        var x = Add(sub, "x.txt", _old);
+        var y = Add(other, "y.txt", _old);
+        Live(o).Change(x);
+        Live(other).Change(y);
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        var taken = new List<(string Folder, string Path)>();
+        _posted = [];
+        watchers.Tick((cfg, p) => taken.Add((cfg.Path, p))); // ready: both are held for their jobs
+        // Before the jobs are made, a nested folder is added and the other folder is turned off.
+        _settings.Watch.Folders.Add(sub);
+        _settings.Watch.Folders[1].Enabled = false;
+        var posted = _posted;
+        _posted = null;
+        watchers.Apply();
+        foreach (var a in posted) a();
+        Assert.Empty(taken);
+        Assert.Equal(2, engine.PendingCount); // both wait again
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        watchers.Tick((cfg, p) => taken.Add((cfg.Path, p)));
+        Assert.Equal([(sub.Path, x)], taken); // taken by the nested folder; the other folder's file is not taken
+        Assert.Equal(0, engine.PendingCount);
+    }
+
+    [Fact]
     public void AFileHandledByTheOuterFolderIsNotTakenAgainByANestedFolderAddedRightAfter()
     {
         var o = Folder("o");

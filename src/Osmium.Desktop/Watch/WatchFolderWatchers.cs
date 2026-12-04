@@ -457,8 +457,19 @@ public sealed class WatchFolderWatchers : IDisposable
     {
         _ticking = false;
         if (_disposed) return; // the files stay held: the records list them as waiting
-        foreach (var (cfg, path) in taken)
+        var s = _settings();
+        bool released = false;
+        foreach (var (held, path) in taken)
         {
+            // The settings may have changed since the file was held: it is taken only by the folder that holds it now,
+            // with that folder's options now.
+            var cfg = OwnerKey(s, path) is { } owner && _folders.TryGetValue(owner, out var f) && _engine.Accepts(f.Config, path) ? f.Config : null;
+            if (cfg is null || !string.Equals(WatchFolderEngine.FolderKey(cfg.Path), WatchFolderEngine.FolderKey(held.Path), StringComparison.OrdinalIgnoreCase))
+            {
+                _engine.Release(path);
+                released = true;
+                continue;
+            }
             try { take(cfg, path); }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
@@ -470,6 +481,7 @@ public sealed class WatchFolderWatchers : IDisposable
             }
             if (_engine.Took(path) is { } version) Handled(cfg, path, version);
         }
+        if (released) _host.Wake();
     }
 
     /// <summary>A job was made for that version of a file: it is recorded as handled, so that the next start does not

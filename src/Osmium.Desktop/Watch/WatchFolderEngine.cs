@@ -302,6 +302,12 @@ public sealed class WatchFolderEngine
         lock (_lock) return _pending.ContainsKey(path) || _taking.ContainsKey(path);
     }
 
+    /// <summary>Tests: the version of <paramref name="path"/> a tick holds, or null.</summary>
+    internal (long Size, DateTime Mtime)? HeldVersion(string path)
+    {
+        lock (_lock) return _taking.TryGetValue(path, out var p) ? (p.Size, p.Mtime) : null;
+    }
+
     /// <summary>A file a tick held became a job: it is no longer held; returns the version taken (null: not held).</summary>
     public (long Size, DateTime Mtime)? Took(string path)
     {
@@ -319,6 +325,19 @@ public sealed class WatchFolderEngine
             _done.Remove(path);
             _pending[path] = p = p with { LastChange = _now(), Settled = false, Failures = p.Failures + 1 };
             return p.Failures;
+        }
+    }
+
+    /// <summary>A file a tick held may not be taken by the folder it was held for (the settings changed meanwhile): it
+    /// waits again, and the next tick hands it to the folder that holds it now, or drops it when none does.</summary>
+    public void Release(string path)
+    {
+        lock (_lock)
+        {
+            if (!_taking.Remove(path, out var p)) return;
+            _done.Remove(path);
+            // A newer version that arrived meanwhile decides.
+            if (!_pending.ContainsKey(path)) _pending[path] = p with { LastChange = _now(), Settled = false };
         }
     }
 
