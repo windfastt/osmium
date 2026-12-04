@@ -99,12 +99,17 @@ internal static partial class SelfTest
         else
             ctx.Step("Save picker with no main window, cancelled", () =>
             {
+                Debug.Assert(OperatingSystem.IsWindows());
                 main.CloseDiscarding(); // the pages' edits from earlier steps are not kept
                 ctx.Pump();
                 var before = Ui.Unattended;
                 Ui.Unattended = null;
                 bool found = false;
-                var canceller = new Thread(() => found = Capture.CancelFileDialog(TimeSpan.FromSeconds(20))) { IsBackground = true };
+                var canceller = new Thread(() =>
+                {
+                    Debug.Assert(OperatingSystem.IsWindows());
+                    found = Capture.CancelFileDialog(TimeSpan.FromSeconds(20));
+                }) { IsBackground = true };
                 try
                 {
                     canceller.Start();
@@ -164,6 +169,7 @@ internal static partial class SelfTest
         else
             ctx.Step("Handle counts stay flat over five open-and-close cycles", () =>
             {
+                Debug.Assert(OperatingSystem.IsWindows());
                 Cycle(ctx);
                 var start = Capture.Handles();
                 for (int i = 0; i < 5; i++) Cycle(ctx);
@@ -202,6 +208,7 @@ internal static partial class SelfTest
         if (!OperatingSystem.IsWindows()) { ctx.Skip(name, "Windows only"); return; }
         ctx.Step(name, () =>
         {
+            Debug.Assert(OperatingSystem.IsWindows());
             foreach (var f in ModuleCheck.CheckThisProcess(trayProcess: false))
                 if (f.Error) ctx.Problem(f.ToString());
                 else ctx.Note(f.ToString());

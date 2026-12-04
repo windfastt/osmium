@@ -98,6 +98,7 @@ public class ExtractNamesAndMetadataTests
     }
 
     [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
     public void AReplaceThatThePermissionsDenyFailsAtOnce()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows permissions (access control lists) are needed to deny a replace.");

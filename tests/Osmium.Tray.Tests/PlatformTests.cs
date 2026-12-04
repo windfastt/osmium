@@ -80,10 +80,10 @@ public class PlatformTests
     [Fact]
     public void KeepAwakeIsAskedOnlyWhileBusyAndClearedOtherwise()
     {
-        Assert.Equal(Native.EsContinuous | Native.EsSystemRequired, WindowsPlatform.ExecutionState(busy: true, keepAwake: true));
-        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: true, keepAwake: false)); // turned off mid-job
-        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: false, keepAwake: false)); // the queue emptied
-        Assert.Equal(Native.EsContinuous, WindowsPlatform.ExecutionState(busy: false, keepAwake: true));
+        Assert.Equal(Native.EsContinuous | Native.EsSystemRequired, KeepAwake.ExecutionState(busy: true, keepAwake: true));
+        Assert.Equal(Native.EsContinuous, KeepAwake.ExecutionState(busy: true, keepAwake: false)); // turned off mid-job
+        Assert.Equal(Native.EsContinuous, KeepAwake.ExecutionState(busy: false, keepAwake: false)); // the queue emptied
+        Assert.Equal(Native.EsContinuous, KeepAwake.ExecutionState(busy: false, keepAwake: true));
     }
 
     [Fact]
