@@ -288,7 +288,25 @@ public partial class InstallerSyncTests
         Assert.Contains("$env:OSMIUM_CHECK_TRACE -eq '1'", open, StringComparison.Ordinal);
         Assert.Contains("Write-Output \"in use: $file\"", open, StringComparison.Ordinal);
         string rm = RepoFile("installer", "files-in-use.ps1");
-        Assert.Contains("public static List<string> FilesInUse(string[] files, int max)", rm, StringComparison.Ordinal);
-        Assert.Contains("foreach ($file in [OsmiumFilesInUse]::FilesInUse([string[]] $files, 20)) { Write-Output \"in use: $file\" }", rm, StringComparison.Ordinal);
+        Assert.Contains("function FilesInUse([string[]] $all, [int] $max)", rm, StringComparison.Ordinal);
+        Assert.Contains("foreach ($file in FilesInUse $files 20) { Write-Output \"in use: $file\" }", rm, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("close-running.ps1", new[] { "CimCmdlets", "ScheduledTasks" })]
+    [InlineData("files-in-use.ps1", new string[0])]
+    public void TheElevatedChecksLoadNothingFromAUsersFolders(string name, string[] modules)
+    {
+        // Setup and the uninstaller run these scripts elevated. Windows PowerShell looks for a command's module in the
+        // user's Documents folder first, so before any command the module path is cut to PowerShell's own folder, which
+        // only administrators change, and the modules used are loaded from there by full path. Nothing is compiled
+        // either: a compiler writes its output to the user's temporary folder before loading it.
+        string script = RepoFile("installer", name);
+        var rest = Regex.Replace(script, @"^<#.*?#>\s*", "", RegexOptions.Singleline);
+        rest = Regex.Replace(rest, @"^param\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*", "", RegexOptions.Singleline);
+        Assert.StartsWith("$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')\n", rest, StringComparison.Ordinal);
+        foreach (var module in modules)
+            Assert.Contains($"Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', '{module}'))", rest, StringComparison.Ordinal);
+        Assert.DoesNotContain("Add-Type", script, StringComparison.OrdinalIgnoreCase);
     }
 }

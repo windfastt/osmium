@@ -165,6 +165,36 @@ function SystemRun([string] $label, [string] $exe, [string] $arguments, [string]
     }
 }
 
+# 5b. An elevated all-users upgrade loads no PowerShell module the user could have placed. Modules named like the ones
+# the checks use, defining the commands they call, are put in the user's own module folder, which Windows PowerShell
+# searches first; none of them may load.
+$userModules = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'WindowsPowerShell\Modules'
+$marker = Join-Path $work 'planted-module-loaded.txt'
+$plants = @{
+    CimCmdlets     = 'Get-CimInstance', 'Invoke-CimMethod'
+    ScheduledTasks = 'New-ScheduledTaskAction', 'New-ScheduledTaskPrincipal', 'New-ScheduledTaskSettingsSet', 'Register-ScheduledTask',
+                     'Start-ScheduledTask', 'Get-ScheduledTask', 'Unregister-ScheduledTask'
+}
+$created = @()
+foreach ($module in $plants.Keys) {
+    $folder = Join-Path $userModules $module
+    if (Test-Path $folder) { throw "$folder already exists" }
+    New-Item -ItemType Directory -Force $folder | Out-Null
+    $created += $folder
+    $body = @("Add-Content -LiteralPath '$marker' '$module was loaded'") + @($plants[$module] | ForEach-Object { "function $_ { Add-Content -LiteralPath '$marker' '$_ was called' }" })
+    Set-Content -LiteralPath (Join-Path $folder "$module.psm1") ($body -join "`r`n")
+}
+$tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
+Start-Sleep -Seconds 5
+try {
+    $code = Install 'All-users upgrade, elevated, with modules planted in the user''s module folder' @('/ALLUSERS', '/TASKS=contextmenu,assoc')
+} finally {
+    $created | ForEach-Object { Remove-Item -Recurse -Force $_ -ErrorAction SilentlyContinue }
+}
+Check ($code -eq 0) 'the elevated upgrade succeeds'
+Check ($tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check (-not (Test-Path $marker)) "no planted module was loaded$(if (Test-Path $marker) { ': ' + ((Get-Content $marker) -join '; ') })"
+
 # 6. Silently as SYSTEM while the user's Osmium runs: setup asks it to quit as the user, then upgrades.
 $tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
 Start-Sleep -Seconds 5

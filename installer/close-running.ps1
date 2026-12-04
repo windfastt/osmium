@@ -24,8 +24,14 @@ param(
     [int] $WaitSeconds = 60,
     [string] $Skip = ''
 )
+$env:PSModulePath = [IO.Path]::Combine($PSHOME, 'Modules')
+# Setup and the uninstaller run this script elevated. Windows PowerShell would look for a command's module in the user's
+# own Documents folder first, so before any command the module path is PowerShell's own folder, which only
+# administrators change, and the modules this script uses are loaded from there by full path.
 $ErrorActionPreference = 'Stop'
 try {
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'CimCmdlets'))
+    Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'ScheduledTasks'))
     $dir = [IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
     $trayPath = $dir + $Tray
 
