@@ -130,4 +130,57 @@ public partial class InstallerSyncTests
         // A version that cannot be read never passes for the pinned one.
         Assert.DoesNotContain("FileMajorPart).$(", publish, StringComparison.Ordinal);
     }
+
+    // Pascal Script's reserved words (its tokenizer's keyword table), and type names a declaration would hide.
+    private static readonly HashSet<string> ReservedInCode = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "and", "array", "as", "begin", "case", "chr", "class", "const", "constructor", "destructor", "div", "do",
+        "downto", "else", "end", "except", "exit", "export", "external", "finalization", "finally", "for", "forward",
+        "function", "goto", "if", "implementation", "in", "inherited", "initialization", "interface", "is", "label",
+        "mod", "nil", "not", "of", "or", "ord", "out", "override", "default", "private", "procedure", "program",
+        "property", "protected", "public", "published", "record", "repeat", "set", "shl", "shr", "then", "to", "try",
+        "type", "unit", "until", "uses", "var", "virtual", "while", "with", "xor",
+        "string", "integer", "boolean", "cardinal", "char", "result",
+    };
+
+    /// <summary>Every name the [Code] section declares: routines, their parameters, and constants and variables.</summary>
+    private static List<string> DeclaredInCode(string iss)
+    {
+        string code = iss[iss.IndexOf("\n[Code]\n", StringComparison.Ordinal)..];
+        var names = new List<string>();
+        foreach (Match m in Regex.Matches(code, @"\n(?:function|procedure) (\w+)(?:\(([^)]*)\))?"))
+        {
+            names.Add(m.Groups[1].Value);
+            foreach (var group in m.Groups[2].Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
+            {
+                string list = group.Split(':')[0].Trim();
+                list = Regex.Replace(list, @"^(?:var|const|out)\s+", "", RegexOptions.IgnoreCase);
+                names.AddRange(list.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+            }
+        }
+        // Lines of var and const blocks: "  A, B: Type;" and "  Name = value;".
+        foreach (Match block in Regex.Matches(code, @"(?<=\n)(?:var|const)\n((?:  .*\n)+)"))
+            foreach (Match line in Regex.Matches(block.Groups[1].Value, @"^  ([\w, ]+?)\s*[:=]", RegexOptions.Multiline))
+                names.AddRange(line.Groups[1].Value.Split(',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries));
+        return names;
+    }
+
+    [Fact]
+    public void TheCodeDeclaresNoReservedWord()
+    {
+        var names = DeclaredInCode(Script());
+        Assert.Contains("RunKey", names);
+        Assert.Contains("CurUninstallStep", names);
+        Assert.Contains("ElevatedOriginalUser", names);
+        Assert.DoesNotContain(names, ReservedInCode.Contains);
+    }
+
+    [Fact]
+    public void ReservedWordsAreFoundInEveryKindOfDeclaration()
+    {
+        var names = DeclaredInCode("x\n[Code]\nconst\n  Unit = 1;\nvar\n  A, Type: Integer;\n\n" +
+            "function Program(Uses, Begin: String; var Interface: Integer): Boolean;\nvar\n  Record: String;\nbegin\nend;\n");
+        Assert.Equal(["Program", "Uses", "Begin", "Interface", "Unit", "A", "Type", "Record"], names);
+        Assert.Equal(["A"], names.Where(n => !ReservedInCode.Contains(n)));
+    }
 }

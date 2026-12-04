@@ -363,10 +363,10 @@ begin
   Result := Netsh('advfirewall firewall show rule name="' + Name + '"') <> 0;
 end;
 
-function AddRule(Name, Protocol, Port, Program: String): Boolean;
+function AddRule(Name, Protocol, Port, ExePath: String): Boolean;
 begin
   Result := Netsh('advfirewall firewall add rule name="' + Name + '" dir=in action=allow protocol=' + Protocol +
-    ' localport=' + Port + ' profile=private program="' + Program + '"') = 0;
+    ' localport=' + Port + ' profile=private program="' + ExePath + '"') = 0;
 end;
 
 { Workers listen on TCP 46510 and answer LAN discovery on UDP 46511, in the tray (Lend this PC) or in 'osmium worker'.
