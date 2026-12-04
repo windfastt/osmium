@@ -51,10 +51,10 @@ internal static class SevenZipCraft
     /// <summary>The archive: the packed streams after the start header, then the header; files are named f0.bin, f1.bin…
     /// in folder order. With <paramref name="packHeader"/>, the header is stored packed: the folder it returns for the
     /// header's bytes (its packed streams follow the files' ones) and an encoded header that names it.
-    /// <paramref name="emptyFiles"/> empty files without data follow the others; <paramref name="name"/> names file
-    /// <c>i</c> (f0.bin… by default).</summary>
+    /// <paramref name="emptyFiles"/> empty files without data follow the others (folders with
+    /// <paramref name="emptyFolders"/>); <paramref name="name"/> names file <c>i</c> (f0.bin… by default).</summary>
     public static byte[] Build(IReadOnlyList<Folder> folders, Func<byte[], Folder>? packHeader = null, int emptyFiles = 0, Func<int, string>? name = null,
-        byte[]? names = null, byte[]? fileProperties = null)
+        byte[]? names = null, byte[]? fileProperties = null, bool emptyFolders = false)
     {
         var packs = folders.SelectMany(f => f.Packed).ToList();
         long dataLength = packs.Sum(p => (long)p.Length);
@@ -81,7 +81,7 @@ internal static class SevenZipCraft
             h.Add(0x0E);
             Num(h, empty.Length);
             h.AddRange(empty);
-            var emptyFile = Bits(emptyFiles, _ => true); // files, not folders
+            var emptyFile = Bits(emptyFiles, _ => !emptyFolders); // files, unless they are folders
             h.Add(0x0F);
             Num(h, emptyFile.Length);
             h.AddRange(emptyFile);

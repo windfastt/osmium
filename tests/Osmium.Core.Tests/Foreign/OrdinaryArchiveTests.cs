@@ -40,6 +40,26 @@ public class OrdinaryArchiveTests
         Assert.Equal(Hello, File.ReadAllBytes(Path.Combine(dest, "hello.txt")));
     }
 
+    [Theory]
+    [InlineData(".")]
+    [InlineData("./")]
+    public void A7zWithADotRootFolderExtractsItsFile(string root)
+    {
+        byte[] archive = SevenZipCraft.Build([SevenZipCraft.Plain(Hello)], emptyFiles: 1, emptyFolders: true,
+            name: i => i == 0 ? "./hello.txt" : root);
+        using var t = new TempDir();
+        string path = ForeignData.Write(t, "dot.7z", archive);
+        using var s = ArchiveSources.Open(path, null, Ct);
+        Assert.Contains(s.Items, i => i.Path == root.TrimEnd('/') && i.IsDirectory);
+        string dest = t.Sub("out");
+        var r = s.Extract(dest, new ArchiveExtractRequest(), null, Ct);
+        Assert.Empty(r.Errors);
+        Assert.Equal(0, r.LeftOut);
+        Assert.Equal(0, r.SkippedUnsafe);
+        Assert.Equal(1, r.FilesOk);
+        Assert.Equal(Hello, File.ReadAllBytes(Path.Combine(dest, "hello.txt")));
+    }
+
     [Fact]
     public void AFileEntryNamedDotIsStillRefused()
     {
