@@ -600,6 +600,38 @@ public class ZipCreatorTests
     }
 
     [Fact]
+    public async Task AFileThatGrowsWhileItIsReadIsNotReadPastItsScannedSize()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        string victim = Path.Combine(input, "random.bin"); // 1,500,000 bytes: more than one chunk
+        long most = 0;
+        bool grown = false;
+        var hooks = new ZipTestHooks
+        {
+            AfterChunk = (p, read) =>
+            {
+                if (p != victim) return;
+                most = Math.Max(most, read);
+                if (grown) return;
+                grown = true;
+                using var f = new FileStream(p, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                f.Write(new byte[3 << 20]);
+            },
+        };
+        string output = P(t, "out.zip");
+        var r = await Zip(input, output, hooks: hooks);
+
+        Assert.True(grown);
+        Assert.Equal(1_500_000, most);
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal($"{victim}: it changed while it was being read, so it was left out", Assert.Single(r.Warnings));
+        Assert.DoesNotContain("in/random.bin", ReadWithBcl(output).Keys);
+        Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
     public async Task FilesThatKeepChangingFailTheZipAfterTwoRestarts()
     {
         using var t = new TempDir();

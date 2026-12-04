@@ -15,6 +15,8 @@ internal sealed record ZipTestHooks
     public Func<string, Stream, Stream>? VerifyStreamFilter { get; init; }
     /// <summary>Called with a source file's full path once its bytes are copied, before it is checked for changes.</summary>
     public Action<string>? AfterRead { get; init; }
+    /// <summary>Called with a source file's full path and the bytes read from it so far, after each chunk is read.</summary>
+    public Action<string, long>? AfterChunk { get; init; }
     /// <summary>Called with the written ZIP, open for reading and writing, before it is checked (to change a byte).</summary>
     public Action<FileStream>? BeforeVerify { get; init; }
     /// <summary>Report every progress step instead of at most every 100 ms.</summary>
@@ -322,18 +324,18 @@ internal static class ZipWriter
                     string? readError = null;
                     using (var es = entry.Open())
                     {
-                        while (true)
+                        // Never past the scanned length: a file that grows meanwhile is caught by its length after.
+                        while (read < lengthBefore)
                         {
                             int n;
-                            try { n = input.Read(buffer, 0, ChunkSize); }
+                            try { n = input.Read(buffer, 0, (int)Math.Min(ChunkSize, lengthBefore - read)); }
                             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { readError = e.Message; break; }
                             if (n == 0) break;
                             crc.Append(buffer.AsSpan(0, n));
                             es.Write(buffer, 0, n);
                             read += n;
                             bytesDone += n;
-                            // Longer than it was when scanned and opened: it changed, and is not read past that length.
-                            if (read > lengthBefore) break;
+                            hooks?.AfterChunk?.Invoke(src.FullPath, read);
                             o.Gate?.WaitIfPaused(ct);
                             ct.ThrowIfCancellationRequested();
                             progress.Report(bytesDone, bytesTotal, written.Count, filesTotal, item.Name, force: false);
