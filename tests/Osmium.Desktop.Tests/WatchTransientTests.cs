@@ -172,6 +172,23 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void AGapInTheTicksLikeSleepRestartsTheWaitOfFilesTouchedBeforeIt()
+    {
+        var c = Folder("w");
+        var e = Engine();
+        e.Touch(c, In(c, "before.txt"), 10, _mtime);
+        _now = _now.AddSeconds(5);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddHours(2); // the PC slept with the clock running on
+        e.Touch(c, In(c, "after.txt"), 10, _mtime);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(9);
+        Assert.Empty(e.Tick(_ => (10, _mtime)));
+        _now = _now.AddSeconds(2);
+        Assert.Equal(2, e.Tick(_ => (10, _mtime)).Count);
+    }
+
+    [Fact]
     public void AnEventGoesToTheMostSpecificFolderAndADisabledChildStopsItsParent()
     {
         var parent = Folder("p");

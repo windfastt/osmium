@@ -1,3 +1,4 @@
+using Osmium.Tray.Host.Tray;
 using Osmium.Desktop.Ipc;
 using Osmium.Desktop.Jobs;
 using Osmium.Desktop.Link;
@@ -95,6 +96,26 @@ public class TrayUpkeepTests
         Assert.Equal(2, pauses.Count);
         pauses.Step(true, false, [a with { State = JobState.Canceled }, b with { State = JobState.Completed }]);
         Assert.Equal(0, pauses.Count);
+    }
+
+    [Fact]
+    public void AfterAWakeFromSleepAWatchedFileWaitsAWholeSettleTimeAgain()
+    {
+        string dir = Work.NewFolder();
+        using var rig = new TrayRig(s =>
+        {
+            s.Watch.Enabled = true;
+            s.Watch.Folders.Add(new Osmium.Desktop.Settings.WatchFolderConfig { Path = dir, SettleSeconds = 10 });
+        }, window: new RecordingWindow());
+        File.WriteAllText(Path.Combine(dir, "a.txt"), "x");
+        rig.Until(() => rig.Host.WatchPending == 1, "the file's event");
+        rig.Loop.Advance(TimeSpan.FromSeconds(9));
+        Assert.Null(TrayMessages.Dispatch(rig.Events, TrayMessages.WM_POWERBROADCAST, TrayMessages.PBT_APMRESUMEAUTOMATIC, 0, 0));
+        rig.Loop.Advance(TimeSpan.FromSeconds(2));
+        Assert.Equal(1, rig.Host.WatchPending); // without the wake it would be compressed by now
+        Assert.Empty(rig.Host.Jobs.Snapshot());
+        rig.Loop.Advance(TimeSpan.FromSeconds(9));
+        rig.Until(() => rig.Host.Jobs.Snapshot().Count == 1, "the file's job");
     }
 
     [Fact]

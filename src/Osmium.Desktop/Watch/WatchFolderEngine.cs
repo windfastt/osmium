@@ -25,6 +25,10 @@ public sealed class WatchFolderEngine
     /// <summary>After a failed probe of a file whose size and time had settled, how long until it is tried again.</summary>
     public static readonly TimeSpan ProbeRetry = TimeSpan.FromSeconds(2);
 
+    /// <summary>Ticks this far apart mean the PC slept (or Osmium was stopped meanwhile): files touched before the gap
+    /// wait a whole settle time again, even when the wake was not reported.</summary>
+    public static readonly TimeSpan SleepGap = TimeSpan.FromSeconds(60);
+
     /// <summary>At most this many compressed versions are remembered (the oldest are forgotten first).</summary>
     public const int DoneCapacity = 50_000;
 
@@ -41,6 +45,7 @@ public sealed class WatchFolderEngine
     private readonly HashSet<string> _announced = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _errors = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
+    private DateTime? _lastTick;
 
     /// <param name="clock">UTC now (a fake in tests).</param>
     /// <param name="canOpenExclusively">Whether no other program writes to the file now.</param>
@@ -249,6 +254,8 @@ public sealed class WatchFolderEngine
         lock (_lock)
         {
             var now = _now();
+            var gapFrom = _lastTick is { } last && now - last > SleepGap ? last : (DateTime?)null;
+            _lastTick = now;
             foreach (var (key, entry) in _pending.ToList())
             {
                 var p = entry;
@@ -259,8 +266,9 @@ public sealed class WatchFolderEngine
                     if (current is null || !Accepts(current, p.Path)) { _pending.Remove(key); continue; }
                     if (!ReferenceEquals(current, p.Config)) _pending[key] = p = p with { Config = current };
                 }
-                // A clock that stepped back counts as a fresh change, so the file still waits a whole settle time.
-                if (now < p.LastChange) { _pending[key] = p with { LastChange = now }; continue; }
+                // A clock that stepped back counts as a fresh change, so the file still waits a whole settle time; so
+                // does a gap in the ticks (a sleep), for the files touched before it.
+                if (now < p.LastChange || p.LastChange <= gapFrom) { _pending[key] = p with { LastChange = now, Settled = false }; continue; }
                 var wait = p.Settled ? ProbeRetry : TimeSpan.FromSeconds(SettleSecondsOf(p.Config));
                 if (now - p.LastChange < wait) continue;
                 due.Add(p);

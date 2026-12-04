@@ -89,7 +89,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         Jobs.ConfirmSlowKeyDerivation = (_, q) => Window!.AskFromWorker(q, "Check anyway", "Cancel", "Slow password check", yesIsDefault: false);
         Jobs.ConfirmOpenAnyway = (_, q) => Window!.AskFromWorker(q, "Open anyway", "Cancel", "Osmium", yesIsDefault: false);
         if (Jobs.HistoryProblem is { } problem) AppLog.Warn(problem);
-        _watch = new WatchFolderEngine { Settings = () => Settings, IsBusy = Jobs.IsBeingWritten };
+        _watch = new WatchFolderEngine(() => _loop.Now) { Settings = () => Settings, IsBusy = Jobs.IsBeingWritten };
         _watch.Paused += (folder, text) => _loop.Post(() => Guard("watch", () => OnWatchPaused(folder, text)));
         _watchers = new WatchFolderWatchers(_watch, () => Settings, new WatchHostParts
         {
@@ -1081,6 +1081,17 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (Window is WindowLauncher launcher && !launcher.WaitForExit(TimeSpan.FromSeconds(4))) launcher.CloseHung();
         _loop.Quit();
     }
+
+    /// <summary>The PC woke: the watch folders' files wait a whole settle time again, since the clock jumped forward
+    /// while their programs could not write (a wake is often followed by both events, which is harmless).</summary>
+    void ITrayEvents.OnResumed()
+    {
+        AppLog.Info("The PC woke from sleep");
+        _watch.ResetSettle();
+    }
+
+    /// <summary>How many watch-folder files wait to settle (tests).</summary>
+    internal int WatchPending => _watch.PendingCount;
 
     void ITrayEvents.OnIconOpen() => ShowMain();
     void ITrayEvents.OnIconMenu(int x, int y) => Guard("menu", () => _platform.ShowMenu(TrayMenu.Items, x, y));
