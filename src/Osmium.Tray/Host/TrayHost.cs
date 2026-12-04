@@ -964,16 +964,19 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _watchers.Tick(TakeWatched);
     }
 
-    /// <summary>A settled watch-folder file becomes a job (throws when it cannot: the file then waits again).</summary>
-    private void TakeWatched(WatchFolderConfig cfg, string path)
+    /// <summary>A settled watch-folder file becomes a job. Throws when no job is made (the output folder cannot be
+    /// created, or Osmium is exiting and its queue is closed): the file then stays waiting.</summary>
+    internal void TakeWatched(WatchFolderConfig cfg, string path)
     {
+        if (_exiting) throw new InvalidOperationException("Osmium is exiting; the file waits for the next start.");
         var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
         Directory.CreateDirectory(outDir);
-        Enqueue(new JobRequest
+        var id = Enqueue(new JobRequest
         {
             Kind = JobKind.Compress, Inputs = [path], Profile = cfg.Profile.ToString().ToLowerInvariant(), Origin = "watch",
             Output = InvocationCoalescer.Unique(Path.Combine(outDir, Path.GetFileName(path) + ".osa")),
         });
+        if (id == Guid.Empty) throw new InvalidOperationException("The job queue is closed; the file waits for the next start.");
     }
 
     // ------------------------------------------------------------------ exit

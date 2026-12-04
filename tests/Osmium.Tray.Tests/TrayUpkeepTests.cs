@@ -129,6 +129,20 @@ public class TrayUpkeepTests
     }
 
     [Fact]
+    public void AWatchedFileIsNotTakenOnceOsmiumIsExiting()
+    {
+        string dir = Work.NewFolder();
+        string file = Path.Combine(dir, "a.txt");
+        File.WriteAllText(file, "x");
+        using var rig = new TrayRig(window: new RecordingWindow());
+        rig.Loop.Run(() => rig.Host.ExitAppAsync(confirm: false));
+        // A look that ended just before the exit hands its file over now: no job can be made, so it must say so (the
+        // file then stays waiting for the next start).
+        Assert.Throws<InvalidOperationException>(() => rig.Host.TakeWatched(new WatchFolderConfig { Path = dir }, file));
+        Assert.Empty(rig.Host.Jobs.Snapshot());
+    }
+
+    [Fact]
     public void AWatchFolderListedTwiceIsRefusedWhenTheListIsSaved()
     {
         string dir = Work.NewFolder();
