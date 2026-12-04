@@ -51,7 +51,7 @@ public static class DisplayText
         ArgumentOutOfRangeException.ThrowIfLessThan(max, 1);
         StringBuilder? sb = null;
         int written = 0, cutWritten = 0, cutRead = 0;
-        int lastBase = -1; // the last visible character a mark or a variation selector can sit on; -1 for none
+        var last = Base.None; // the last visible character a mark or a variation selector can sit on
         int i = 0;
         while (i < s.Length)
         {
@@ -66,7 +66,7 @@ public static class DisplayText
                 cp = s[i];
                 n = 1;
             }
-            string? replacement = Replacement(s, i + n, cp, spelled, ref lastBase);
+            string? replacement = Replacement(s, i + n, cp, spelled, ref last);
             if (replacement is null) sb?.Append(s, i, n);
             else (sb ??= new StringBuilder(Math.Min(s.Length, max) + 16).Append(s, 0, i)).Append(replacement);
             written += replacement?.Length ?? n;
@@ -84,53 +84,63 @@ public static class DisplayText
 
     /// <summary>What <paramref name="cp"/> is shown as, or null to show it as it is.</summary>
     /// <param name="next">Where the text after <paramref name="cp"/> starts in <paramref name="s"/>.</param>
-    private static string? Replacement(string s, int next, int cp, bool spelled, ref int lastBase)
+    private static string? Replacement(string s, int next, int cp, bool spelled, ref Base last)
     {
+        int lastBase = last.Cp;
         if (cp < 0x20 || cp is >= 0x7F and <= 0x9F)
         {
-            lastBase = -1;
+            last = Base.None;
             return "\\u" + cp.ToString("x4", CultureInfo.InvariantCulture);
         }
         if (spelled && cp == '\\' && next < s.Length && s[next] == 'u')
         {
-            lastBase = cp;
+            last = new Base(cp);
             return "\\u005c";
         }
         if (spelled && cp == '<' && s.AsSpan(next).StartsWith("U+", StringComparison.Ordinal))
         {
-            lastBase = cp;
+            last = new Base(cp);
             return "<U+003C>";
         }
-        if (cp is >= 0xD800 and <= 0xDFFF) return Marker(cp, ref lastBase);
+        if (cp is >= 0xD800 and <= 0xDFFF) return Marker(cp, ref last);
         if (IsVariationSelector(cp))
         {
             bool keycap = lastBase is >= '0' and <= '9' or '#' or '*' && RuneAt(s, next) == 0x20E3;
-            // Only the first selector after a symbol is kept: a kept one leaves lastBase as it is (a joiner or a
-            // keycap mark may follow), so a selector straight after another one is shown.
-            bool first = !IsVariationSelector(RuneBefore(s, next - (cp > 0xFFFF ? 2 : 1)));
-            return first && (IsSymbol(lastBase) || keycap) ? null : Marker(cp, ref lastBase);
+            // Only one selector per symbol is kept, the first: a kept one leaves the base as it is (a joiner or a
+            // keycap mark may follow) and marks it as taken, so every later one is shown, with or without marks
+            // between them.
+            if (last.SelectorKept || !(IsSymbol(lastBase) || keycap)) return Marker(cp, ref last);
+            last = last with { SelectorKept = true };
+            return null;
         }
         if (cp is 0x200C or 0x200D)
         {
             int after = RuneAt(s, next);
             bool kept = (IsJoining(lastBase) && IsJoining(after)) || (cp == 0x200D && IsEmoji(lastBase) && IsEmoji(after));
-            if (!kept) return Marker(cp, ref lastBase);
-            lastBase = -1;
+            if (!kept) return Marker(cp, ref last);
+            last = Base.None;
             return null;
         }
         var category = CharUnicodeInfo.GetUnicodeCategory(cp);
         if (category is UnicodeCategory.Format or UnicodeCategory.LineSeparator or UnicodeCategory.ParagraphSeparator
             || IsDefaultIgnorable(cp))
-            return Marker(cp, ref lastBase);
+            return Marker(cp, ref last);
         if (category is UnicodeCategory.NonSpacingMark or UnicodeCategory.SpacingCombiningMark or UnicodeCategory.EnclosingMark)
-            return lastBase < 0 ? Marker(cp, ref lastBase) : null;
-        lastBase = category is UnicodeCategory.SpaceSeparator ? -1 : cp;
+            return lastBase < 0 ? Marker(cp, ref last) : null;
+        last = category is UnicodeCategory.SpaceSeparator ? Base.None : new Base(cp);
         return null;
     }
 
-    private static string Marker(int cp, ref int lastBase)
+    /// <summary>The character marks and a variation selector sit on (<see cref="Cp"/>, -1 for none), and whether a
+    /// selector after it was already kept.</summary>
+    private readonly record struct Base(int Cp, bool SelectorKept = false)
     {
-        lastBase = -1;
+        public static readonly Base None = new(-1);
+    }
+
+    private static string Marker(int cp, ref Base last)
+    {
+        last = Base.None;
         return "<U+" + cp.ToString("X4", CultureInfo.InvariantCulture) + ">";
     }
 
@@ -138,11 +148,6 @@ public static class DisplayText
         i >= s.Length ? -1
         : char.IsHighSurrogate(s[i]) && i + 1 < s.Length && char.IsLowSurrogate(s[i + 1]) ? char.ConvertToUtf32(s[i], s[i + 1])
         : s[i];
-
-    private static int RuneBefore(string s, int i) =>
-        i <= 0 ? -1
-        : char.IsLowSurrogate(s[i - 1]) && i >= 2 && char.IsHighSurrogate(s[i - 2]) ? char.ConvertToUtf32(s[i - 2], s[i - 1])
-        : s[i - 1];
 
     private static bool IsVariationSelector(int cp) => cp is (>= 0xFE00 and <= 0xFE0F) or (>= 0xE0100 and <= 0xE01EF);
 

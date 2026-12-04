@@ -81,10 +81,17 @@ public class DisplayTextTests
     [InlineData("\u263A\uFE0E\uFE0F", "\u263A\uFE0E<U+FE0F>")]                  // text then emoji presentation
     [InlineData("1\uFE0F\uFE0F\u20E3", "1<U+FE0F><U+FE0F><U+20E3>")]            // a keycap with a doubled selector
     [InlineData("1\uFE0F\u20E3\uFE0F", "1\uFE0F\u20E3<U+FE0F>")]                 // a selector after a keycap
+    [InlineData("\u263A\uFE0F\u0301\uFE0F", "\u263A\uFE0F\u0301<U+FE0F>")]        // a combining mark between two selectors
+    [InlineData("\u263A\uFE0F\u0301\uFE0F\u0302\uFE0F", "\u263A\uFE0F\u0301<U+FE0F><U+0302><U+FE0F>")] // a mark after a shown selector is shown too
+    [InlineData("\u263A\uFE0E\u0301\uFE0F", "\u263A\uFE0E\u0301<U+FE0F>")]        // text presentation, a mark, then emoji
+    [InlineData("\u263A\u0301\uFE0F", "\u263A\u0301\uFE0F")]                      // a mark before the only selector
+    [InlineData("#\uFE0F\u20E3\u0301\uFE0F", "#\uFE0F\u20E3\u0301<U+FE0F>")]       // a keycap, a mark, then a selector
+    [InlineData("\u263A\uFE0F\u0301\u263A\uFE0F", "\u263A\uFE0F\u0301\u263A\uFE0F")] // a new symbol keeps its own selector
     public void OnlyTheFirstVariationSelectorAfterASymbolIsKept(string input, string expected)
     {
         Assert.Equal(expected, DisplayText.Escape(input));
         Assert.NotEqual(DisplayText.Escape("\u263A\uFE0F"), DisplayText.Escape("\u263A\uFE0F\uFE0F"));
+        Assert.NotEqual(DisplayText.Escape("\u263A\uFE0F\u0301"), DisplayText.Escape("\u263A\uFE0F\u0301\uFE0F"));
     }
 
     [Theory]
