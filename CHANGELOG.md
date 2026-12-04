@@ -1,7 +1,7 @@
 # Changelog
 
-All notable changes to Osmium. Versions follow [Semantic Versioning](https://semver.org); the `.osa` format version
-(1.0) is independent of the app version and has not changed.
+All notable changes to Osmium. Versions follow [Semantic Versioning](https://semver.org). The `.osa` container has a
+version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 from 0.2.0 on.
 
 ## [0.2.0] — unreleased
 
@@ -98,8 +98,8 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   bundled .NET runtime's own license and notices (`dotnet-LICENSE.txt`, `dotnet-THIRD-PARTY-NOTICES.txt`). Before,
   the portable ZIP and the command-line executable shipped no license at all.
 - **Installer:** the optional firewall rule also opens UDP 46511, which LAN discovery of cluster workers needs.
-- **CLI password prompt:** arrow keys, Tab, Esc and other non-character keys no longer add hidden characters to the
-  password; Ctrl+C cancels the prompt.
+- **`osmium` password prompt:** arrow keys, Esc and other keys that type no character no longer add hidden characters
+  to the password (Tab is still a character of it); Ctrl+C cancels the prompt.
 - **Settings file:** the start-up log says whether a settings file that could not be used was damaged or only
   unreadable (and left as it is) and whether a copy was kept, instead of always saying it was reset and backed up.
 - **Library loading:** the engine and the app logic look for Windows system libraries in System32 only.
@@ -113,14 +113,16 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   it does, *Generate* shows the new key, the key boxes fit a whole key, and *Copy* copies the canonical form. An
   invalid saved key, or a worker that stopped, is shown on the Cluster page, in the tray tooltip and once as a
   notification; *No workers answered* explains what discovery needs.
-- **`osmium worker`** without `--key` generated a new random key on every start that matched no other PC; it now
-  asks for the cluster key.
+- **`osmium worker`** without `--key` generated a new random key on every start that matched no other PC. Without a
+  key it now refuses to start and says how to get one (`osmium keygen`, or the Cluster page of the app) and how to give
+  it (`--key` or the `OSMIUM_CLUSTER_KEY` environment variable).
 - **Explorer verbs:** the window or password prompt opened from Explorer stayed behind Explorer, so a password typed
   right away went to Explorer. The password prompt now stays open on a mismatch instead of closing and reopening.
 - **Keyboard:** Enter in a single-line box beeped and did nothing; it now runs the box's action. The Tune dialog
   takes Enter and Esc; focus moves into the page after navigating; `&` in names no longer shows as an underline;
-  lists support Ctrl+A, Ctrl+C and Enter; Ctrl+V on the Compress page adds files copied in Explorer; Ctrl+NumPad1–8
-  navigate.
+  every list selects all rows with Ctrl+A and copies the selected rows with Ctrl+C (as tab-separated text); on the
+  Compress page, Enter opens the Tune dialog for the selected file, as a double-click does, and Ctrl+V adds files
+  copied in Explorer; Ctrl+1–8 navigate with the numeric keypad's digits too.
 - **Display:** ports and counts no longer show thousands separators ("46,510"). The Tune dialog shows each codec
   parameter with a fitting editor (checkbox, list of choices, sizes such as `64M`) instead of raw numbers. The Rules
   page no longer discards unsaved edits when shown again, and the settings search waits until you stop typing. Sizes
@@ -132,8 +134,8 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   against the sample instead of the block, so it could choose a pipeline that exceeds the memory budget.
 - **Archives made by a newer Osmium:** a block using a newer method or parameter made the whole archive fail to open
   with a message that read like corruption. Now the archive opens and lists, every block this version understands
-  extracts, and the rest are reported as needing a newer version of Osmium. Values read from an archive are checked
-  and never clamped.
+  extracts, and each of the rest is reported as needing a newer version ("This archive needs a newer version of
+  Osmium: block 3 uses method id 63."). Values read from an archive are checked and never clamped.
 - **Mark of the Web:** a file extracted from an archive downloaded from the internet lost Windows' "downloaded from
   the internet" mark when the archive marked it read-only (the mark was written after the attribute, and the failure
   was ignored). The mark is now written before any attribute, and a failure to write it is reported.
@@ -173,14 +175,13 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Password protection:** checking the password of an archive protected with PBKDF2 (Compatible) no longer waits
   for another job's Argon2id key derivation; an archive is never made with more key-derivation work than the Maximum
   preset; and ZIP and 7z archives wipe the ZipCrypto password and the 7z keys they keep once they are closed.
-- **Names shown in the app and the CLI:** invisible, bidirectional, joining and look-alike characters in names are
-  shown as `<U+202E>`-style markers in every view, while emoji sequences and joined scripts stay readable; a backslash
-  in a name is no longer shown twice escaped in error lines; a second variation selector after a symbol is shown as a
-  marker, so a name with one selector and a name with several no longer look the same. Long archive comments, creators
-  and profiles are capped where they are shown, and tray names and the command line's progress line are never cut
-  inside a character or a marker. An archive's planner log (the Archives page and `osmium explain`) is shown line by
-  line, each line capped and at most 5,000 lines. A second variation selector after a symbol is shown as a marker even
-  when a combining mark sits between them.
+- **Names shown in the app and the CLI:** invisible, bidirectional, joining and look-alike characters in names are shown
+  as `<U+202E>`-style markers in every view, while emoji sequences and joined scripts stay readable; a backslash in a
+  name is no longer shown twice escaped in error lines; a second variation selector after a symbol is shown as a marker,
+  also with a combining mark between them, so a name with one selector and a name with several no longer look the same.
+  Long archive comments, creators and profiles are capped where they are shown, and tray names and the command line's
+  progress line are never cut inside a character or a marker. An archive's planner log (the Archives page and
+  `osmium explain`) is shown line by line, each line capped and at most 5,000 lines.
 
 ### Added
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
@@ -189,13 +190,17 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **Spare copy of the file list and header.** Archives of 1 MiB and more whose file list is small next to their data
   (at most 2 % of it) keep a second copy of their file list and header at the end, which costs the size of the file
   list plus 4 KiB. If the main copy is damaged or unreadable, as with a bad sector, Osmium opens the archive from the
-  spare and tells you so; *Test* also checks the spare. The .osa container is now version 1.1: Osmium 0.1.x opens,
-  tests and extracts 1.1 archives made with the methods it knows. Archives that contain blocks compressed with the
-  methods new in 0.2.0 need 0.2.0; 0.1.x does not open them and says they were made by a newer version.
+  spare and tells you so; *Test* also checks the spare. `osmium a --spare-copies auto|always|never` chooses when they
+  are written, and `osmium info` shows an archive's own .osa version and whether it has a spare copy. The .osa
+  container is now version 1.1. Archives of version 1.0, made by Osmium 0.1.x, keep opening, testing and extracting
+  as before, and Osmium 0.1.x opens, tests and extracts 1.1 archives whose blocks use only the methods it knows, spare
+  copies included (archives with the new methods: see Osmium CM2 below).
 - **Argon2id password protection.** Encrypted archives get their key from Argon2id with 1 GiB of memory by default
   (Settings → Security → Password protection: Standard, Strong, Maximum, or Compatible for archives Osmium 0.1 must
-  open; on the command line `--protection standard|strong|maximum|compatible`). Archives compressed in the app use
-  the protection chosen in Settings. Archives made with earlier versions keep opening. Encryption stays AES-256-GCM.
+  open; on the command line `--protection standard|strong|maximum|compatible`). Osmium 0.1.x refuses an archive
+  protected with Argon2id before it asks for the password ("Unsupported key-derivation function."). Archives compressed
+  in the app use the protection chosen in Settings. Archives made with earlier versions keep opening. Encryption stays
+  AES-256-GCM.
 - **Hide exact sizes** (Settings → Security, or `--hide-sizes`) pads encrypted blocks so their exact sizes are hidden,
   at a cost of up to 12 % in size; Osmium 0.1 cannot open such archives.
 - **Opening encrypted archives safely:** an archive whose key derivation would need more memory or time than allowed
@@ -214,9 +219,10 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   downloaded archives keep the mark that they came from the internet. A password counts as right only when data it
   decrypted passes a checksum; a wrong password writes nothing, and it is reported after a few small checks rather than
   after decrypting the whole archive.
-- **Writing ZIP files:** `osmium a name.zip` writes a ZIP file other tools open. The finished ZIP is read back and
-  checked before it appears, and a file that changes while it is read is left out, never stored torn. ZIP files are
-  not encrypted; for a password, use an encrypted .osa archive.
+- **Writing ZIP files:** `osmium a name.zip` writes a ZIP file other tools open (before, it wrote `name.zip.osa`); names
+  of types Osmium cannot write are refused with a reason. The finished ZIP is read back and checked before it appears,
+  and a file that changes while it is read is left out, never stored torn. ZIP files are not encrypted; for a password,
+  use an encrypted .osa archive.
 - **Verifiable downloads:** every release file carries a build provenance attestation, so
   `gh attestation verify <file> --repo windfastt/osmium` shows that it was built by the repository's own workflow from
   the published source; a modified copy fails the check. CI builds drop machine-specific paths, so a commit builds to
@@ -228,8 +234,9 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   and 25.60 % for ZPAQ -m5 (sizes measured on one Linux machine; timings were not comparable because the machine
   was loaded). On the 16 MiB mixed test folder Ultra's archive is 8.3 % smaller. CM2 needs about 1.1 times the time
   of Osmium CM and the same memory. x86v2 also helps the faster profiles on x64 code (about 7 % smaller with LZMA).
-  Archives that use CM2 or x86v2 need Osmium 0.2.0 or later; older versions open them, extract every other block and
-  report that those blocks need a newer version. Osmium CM stays unchanged, so existing archives decode as before.
+  Archives with a CM2 or x86v2 block need Osmium 0.2.0 or later. Osmium 0.1.x refuses such an archive whole while it
+  reads the file list, extracts nothing and says "Method 8 is not supported by this version of Osmium (archive made
+  by a newer version?)." (71 for x86v2). Osmium CM stays unchanged, so existing archives decode as before.
 - `osmium license` prints the license and third-party notices; `osmium version` and the help text state the MIT
   license and that Osmium comes without warranty.
 - **`osmium salvage <archive> <destination>`** recovers what can be trusted from a damaged archive. It scans for
@@ -269,14 +276,17 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   `t` honours `--include` for .osa; an `--include` that matches nothing fails; SIGTERM and SIGHUP cancel cleanly; if
   workers cannot be searched for, compression warns and runs locally. Text from .osa archives is shown escaped in
   every command, `--include docs` selects the folder, and `x` refuses a derived destination that is a link. Invalid
-  JSON in a rules file names the line and position.
-- **Cluster:** every block a worker returns is checked against the request before it is decoded, and the result is
-  cut off at the size the block can need; a worker that returns a wrong block is quarantined and the block is
-  compressed locally. Trial spot checks are drawn at random, and an honest worker whose trial fails (for example for
-  lack of memory) is no longer quarantined.
-- **Cluster:** a slow, stuck or unreachable worker no longer hangs a job or leaves connections open; offline workers
-  no longer add 10 s each to the start of a job, and a bad worker address no longer fails it. Workers check every size
-  and count before allocating and accept at most 4 connections per PC and 16 in total.
+  JSON in a rules file names the line and position. An unknown option is refused (and shown only by its first
+  characters, so a mistyped password is never printed), `--` ends the options, and each command accepts only the
+  options it uses. `osmium t` exits with 3 when every file verified but there were warnings, with 4 when none was
+  found damaged but some could not be checked within the memory limit (`--mem`), and with 2 after an error. More than
+  1,000 files of the same name in an archive of another format are refused.
+- **Cluster:** every block a worker returns is checked against the request before it is decoded, and the result is cut
+  off at the size the block can need; a worker that returns a wrong block is quarantined and the block is compressed
+  locally. Trial spot checks are drawn at random, and an honest worker whose trial fails (for example for lack of
+  memory) is no longer quarantined. A slow, stuck or unreachable worker no longer hangs a job or leaves connections
+  open; offline workers no longer add 10 s each to the start of a job, and a bad worker address no longer fails it.
+  Workers check every size and count before allocating and accept at most 4 connections per PC and 16 in total.
 - **Cluster protocol version 2:** an authenticated handshake; PC names, cores and memory are exchanged only after it.
   **Update all PCs in a cluster together**: older versions are refused with a message. Discovery lists each worker
   once (at most 32, never the PC itself), an unanswered probe no longer fails a job on Windows, and
@@ -308,13 +318,11 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   on Windows could pass unnoticed when another suite ran after it, now every suite's result counts; the UI self-test
   does real work on a generated sample folder (analysis, a compression job, the Lab, the Tune dialog) and renders
   every page and dialog at a fixed size in light and dark; the product page and the settings reference are checked
-  against their generators.
+  against their generators. A compatibility check builds Osmium 0.1.1 from its tag and has it test and extract
+  archives made by this version, and refuse, writing nothing, those it cannot read.
 - **Rules files** keep `&`, `<`, `+` and non-ASCII characters readable instead of writing `&`-style escapes.
-- **Archives page:** an archive's details show its own .osa version and whether it has a spare copy of its file list.
 - **Compressing:** the check of a new archive now also fails when the archive opens with any warning or its spare
   copies do not check out; such an archive is never kept.
-- **CI:** a compatibility check builds Osmium 0.1.1 from its tag and has it test and extract archives made by this
-  version.
 - **Releases:** a release tag must be a SemVer `v` tag whose version matches the build's; every executable carries
   that version and CI checks it, along with the .NET runtime versions the third-party notices name. A published
   release is never changed: files are uploaded to a draft, files left over from an earlier run are removed, and the
@@ -331,15 +339,8 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
 - **File lists are checked as they are read:** a list that declares more entries or blocks than it holds, more entries
   or deeper paths than the import limits allow, or names that would add up to gigabytes of text is refused before
   memory is spent on it.
-- **`osmium a`** writes a ZIP file when the name ends in .zip (before, it wrote `name.zip.osa`). Names of types Osmium
-  cannot write are refused with a reason.
 - **Single compressed files** extract next to the archive. One without a compression extension extracts as
   "name (decompressed)", so it never replaces itself.
-- **Stricter command line:** an unknown option is refused (and shown only by its first characters, so a mistyped
-  password is never printed), `--` ends the options, and each command accepts only the options it uses. `osmium t`
-  exits with 3 when every file verified but there were warnings, with 4 when none was found damaged but some could not
-  be checked within the memory limit (`--mem`), and with 2 after an error. More than 1,000 files of the same name in an
-  archive of another format are refused.
 - **Extraction, also of .osa archives:** the archive being read is never replaced, even when the destination reaches
   it through another path. A file already in the destination where the archive has a folder gives the folder a free
   name; a folder there is never replaced by a file. A long name that needs a free name is shortened to stay within
