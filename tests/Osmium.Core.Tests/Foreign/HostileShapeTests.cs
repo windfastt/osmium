@@ -121,11 +121,11 @@ public class HostileShapeTests
     }
 
     [Fact]
-    public void A7zDamagedLastSelectedFileIsReportedWhenSkippedAsExisting()
+    public void A7zDamagedFileSkippedAsExistingIsReportedWhenItIsReadToReachALaterOne()
     {
         using var t = new TempDir();
-        byte[] a = "first"u8.ToArray(), b = "second"u8.ToArray();
-        var folder = SevenZipCraft.Plain(a, b) with { Files = [SevenZipCraft.Checked(a), (b.Length, 12345u)] };
+        byte[] a = "first"u8.ToArray(), b = "second"u8.ToArray(), c = "third"u8.ToArray();
+        var folder = SevenZipCraft.Plain(a, b, c) with { Files = [SevenZipCraft.Checked(a), (b.Length, 12345u), SevenZipCraft.Checked(c)] };
         string path = ForeignData.Write(t, "skip.7z", SevenZipCraft.Build([folder]));
         string dest = t.Sub("out");
         Directory.CreateDirectory(dest);
@@ -134,6 +134,10 @@ public class HostileShapeTests
         var r = s.Extract(dest, new ArchiveExtractRequest { Overwrite = Osmium.Core.Container.OverwriteMode.Skip }, null, Ct);
         Assert.Equal(1, r.SkippedExisting);
         Assert.Contains(r.Errors, e => e.Contains("f1.bin", StringComparison.Ordinal) && e.Contains("CRC", StringComparison.Ordinal));
+        // Skipped as the last of its block, it is not read at all: nothing reports on it.
+        File.WriteAllBytes(Path.Combine(dest, "f2.bin"), c);
+        r = s.Extract(dest, new ArchiveExtractRequest { Overwrite = Osmium.Core.Container.OverwriteMode.Skip }, null, Ct);
+        Assert.Equal((3, 0), (r.SkippedExisting, r.Errors.Count));
     }
 
     [Fact]

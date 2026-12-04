@@ -228,6 +228,93 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void AFileThereUnderAnotherCaseIsSkippedWithoutAPassword()
+    {
+        // Names of other formats are compared without case on every system: the check before the start plans as the
+        // extraction does, so it knows the file is skipped and asks no password for it.
+        using var t = new TempDir();
+        var z = new ZipCraft();
+        z.Add("ok.txt", Data("ok"));
+        z.AddAes("secret.txt", ForeignData.Text(4000), "pw");
+        string zip = ForeignData.Write(t, "a.zip", z.Build());
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "SECRET.txt"), "already there");
+        int asked = 0;
+        using var s = ArchiveSources.Open(zip, new ArchiveOpenOptions { Password = () => { asked++; return null; } }, Ct);
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct);
+        Assert.Equal(0, asked);
+        Assert.Equal((1, 1), (res.FilesOk, res.SkippedExisting));
+        Assert.Equal("already there", File.ReadAllText(Path.Combine(dest, "SECRET.txt")));
+    }
+
+    [Fact]
+    public void EncryptedSevenZipFilesThatAreAllThereAreNeitherDecodedNorAskedFor()
+    {
+        using var t = new TempDir();
+        string archive = ForeignData.Fixture("7z", "aes-nonsolid.7z");
+        string dest = P(t, "out");
+        using (var first = ArchiveSources.Open(archive, new ArchiveOpenOptions { Password = () => "Pässwörd ü" }, Ct))
+            Assert.Equal(0, first.Extract(dest, new ArchiveExtractRequest(), null, Ct).LeftOut);
+        int files = Directory.GetFiles(dest, "*", SearchOption.AllDirectories).Length;
+        int asked = 0;
+        using var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Password = () => { asked++; return null; } }, Ct);
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct);
+        Assert.Equal(0, asked);
+        Assert.Equal((0, 0, files), (res.FilesOk, res.FilesFailed, res.SkippedExisting));
+    }
+
+    private static ImportLimits Strict => NoReserve with { ExpansionFloorBytes = 1 << 20, MaxExpansionRatio = 10 };
+
+    [Fact]
+    public void ASkippedSevenZipFileInABlockOfItsOwnIsNeitherDecodedNorCounted()
+    {
+        using var t = new TempDir();
+        var zeros = new byte[2 << 20];
+        string path = ForeignData.Write(t, "a.7z", SevenZipCraft.Build(
+            [SevenZipCraft.Lzma(zeros) with { Files = [SevenZipCraft.Checked(zeros)] }, SevenZipCraft.Plain(Data("small"))]));
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "f0.bin"), "already there");
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(P(t, "all"), new ArchiveExtractRequest { Limits = Strict }, null, Ct));
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip, Limits = Strict }, null, Ct);
+        Assert.Equal((1, 1), (res.FilesOk, res.SkippedExisting));
+        Assert.Equal("already there", File.ReadAllText(Path.Combine(dest, "f0.bin")));
+    }
+
+    [Fact]
+    public void ASkippedSevenZipFileDecodedToReachALaterOneIsCountedBeforeTheStart()
+    {
+        using var t = new TempDir();
+        var zeros = new byte[2 << 20];
+        var small = Data("small");
+        string path = ForeignData.Write(t, "a.7z", SevenZipCraft.Build(
+            [SevenZipCraft.Lzma([.. zeros, .. small]) with { Files = [SevenZipCraft.Checked(zeros), SevenZipCraft.Checked(small)], UnpackCrc = null }]));
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "f0.bin"), "already there");
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip, Limits = Strict }, null, Ct));
+        Assert.Equal(["f0.bin"], Directory.GetFiles(dest).Select(Path.GetFileName));
+    }
+
+    [Fact]
+    public void ASkippedTarFileIsStillCountedBeforeTheStartAsItIsDecodedToReachTheRest()
+    {
+        using var t = new TempDir();
+        string path = P(t, "a.tar.gz");
+        File.WriteAllBytes(path, ForeignData.GZip(ForeignData.Tar([("ok.txt", Data("ok")), ("big.bin", new byte[2 << 20])])));
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "big.bin"), "already there");
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        // Refused before anything is written, as when the file was not there.
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip, Limits = Strict }, null, Ct));
+        Assert.Equal(["big.bin"], Directory.GetFiles(dest).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
     {
         // With Skip, a file already there is left out of the checks, but never the archive being read: an entry of its

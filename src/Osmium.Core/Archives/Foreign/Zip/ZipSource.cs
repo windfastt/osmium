@@ -125,6 +125,9 @@ internal sealed class ZipSource : ForeignSource
         };
     }
 
+    /// <summary>Each entry is read on its own: one that is skipped is never decoded.</summary>
+    protected override bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written) => false;
+
     protected override void Run(Operation op)
     {
         foreach (var e in Entries)

@@ -314,6 +314,16 @@ internal sealed class SevenZipSource : ForeignSource
         return extra;
     }
 
+    /// <summary>A block is decoded from its start to the last file written from it: a skipped file is decoded only
+    /// when one after it in its block is written.</summary>
+    protected override bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written)
+    {
+        int folder = _db.Files[skipped.Index].Folder;
+        if (folder < 0) return false;
+        var files = FilesByFolder()[folder];
+        return files.FindLastIndex(written.Contains) > files.IndexOf(skipped.Index);
+    }
+
     protected override void Run(Operation op)
     {
         _ct = op.Token;
@@ -338,7 +348,10 @@ internal sealed class SevenZipSource : ForeignSource
         {
             op.Guard.Checkpoint();
             if (!byFolder.TryGetValue(folder, out var files)) continue;
-            var wanted = files.Where(i => op.Selected(Entries[i]) is not null).ToList();
+            // Files already there in Skip mode are left alone, and a block that holds no other wanted file is not read.
+            foreach (int i in files)
+                if (op.SkippedAtStart.Contains(i) && op.Selected(Entries[i]) is { } skippedRel) op.Sink.Accept(Entries[i], skippedRel, null);
+            var wanted = files.Where(i => !op.SkippedAtStart.Contains(i) && op.Selected(Entries[i]) is not null).ToList();
             if (wanted.Count == 0) continue;
             var f = _db.Folders[folder];
             bool unprovable = f.IsEncrypted && !Checkable(folder, byFolder);
@@ -365,12 +378,13 @@ internal sealed class SevenZipSource : ForeignSource
                 {
                     var file = _db.Files[i];
                     var e = Entries[i];
-                    string? rel = op.Selected(e);
+                    bool skippedHere = op.SkippedAtStart.Contains(i);
+                    string? rel = skippedHere ? null : op.Selected(e);
                     using (var part = new ExactStream(new NonClosing(folderStream), file.Size, "a file"))
                     {
                         // A selected entry is checked against its CRC whoever reads it: the sink, or the read-through
                         // below when the sink skips it (a file already there, a link, which is never created).
-                        Stream data = rel is null ? part : new VerifyingStream(new NonClosing(part), file.Size, file.Crc, "the file");
+                        Stream data = rel is null && !skippedHere ? part : new VerifyingStream(new NonClosing(part), file.Size, file.Crc, "the file");
                         if (rel is not null && f.IsEncrypted && !PasswordProven && file.Crc is null && file.Size > 0)
                         {
                             // Nothing proved the password, and nothing checks this file: it is not written under it.
@@ -385,7 +399,7 @@ internal sealed class SevenZipSource : ForeignSource
                             op.Sink.Accept(e, rel, () => new EntryContent(new NonClosing(data), verified));
                         }
                         // Whatever the sink did not read (an entry refused or skipped, or not selected) is read through.
-                        readingThrough = rel is null ? -1 : i;
+                        readingThrough = rel is null && !skippedHere ? -1 : i;
                         while (data.Read(scratch, 0, scratch.Length) > 0) { }
                         readingThrough = -1;
                     }

@@ -83,6 +83,9 @@ internal sealed class SingleStreamSource : ForeignSource
     public override string FormatName => StreamCodecs.Name(_compression);
     public override bool IsEncrypted => false;
 
+    /// <summary>The one entry is decoded only when it is written.</summary>
+    protected override bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written) => false;
+
     protected override void Run(Operation op)
     {
         var e = Entries[0];

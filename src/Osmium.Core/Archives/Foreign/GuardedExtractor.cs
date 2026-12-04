@@ -37,6 +37,7 @@ internal sealed class GuardedExtractor : IEntrySink
 
     // Where each entry goes: names compared case-insensitively on every system (foreign archives come from anywhere).
     private readonly TargetNames _plan;
+    private readonly IReadOnlySet<int> _skippedAtStart;
     private readonly List<string> _createdDirs = [];
     // Keyed as the file system compares names: a folder entry spelled in another case is the folder made for it.
     private readonly HashSet<string> _createdDirSet = new(TargetNames.DefaultComparer);
@@ -57,10 +58,14 @@ internal sealed class GuardedExtractor : IEntrySink
 
     /// <param name="reservedTargets">Relative paths (as the archive names them, after the prefix) of every selected
     /// file and folder, when the listing is complete: their own names, which a free name never takes.</param>
+    /// <param name="skippedAtStart">Entries (by index) that <see cref="SkippedAtStart"/> found already there in Skip
+    /// mode before the start: left alone, whatever is at their name by now, as the checks before the start left them out.</param>
     public GuardedExtractor(string destination, ArchiveExtractRequest request, ImportLimits limits, LimitGuard guard,
-        ProgressReporter progress, string archivePath, ZoneMark zone, IEnumerable<string>? reservedTargets, CancellationToken ct)
+        ProgressReporter progress, string archivePath, ZoneMark zone, IEnumerable<string>? reservedTargets, IReadOnlySet<int>? skippedAtStart,
+        CancellationToken ct)
     {
-        _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar;
+        _root = Root(destination);
+        _skippedAtStart = skippedAtStart ?? new HashSet<int>();
         _request = request;
         _limits = limits;
         _guard = guard;
@@ -70,24 +75,67 @@ internal sealed class GuardedExtractor : IEntrySink
         _zone = ZoneOverride ?? zone.Text;
         if (ZoneOverride is null && zone.Warning is { } zoneWarning) _warnings.Add(zoneWarning);
         _writeZone = ZoneWriterOverride ?? Extractor.WriteZoneIdentifier;
-        var own = new List<string>();
-        foreach (var rel in reservedTargets ?? [])
-            if (EntryNames.Normalize(rel, int.MaxValue, out var n) is null && n is not null)
-            {
-                EntryNames.MapForWindows(n, out var mapped);
-                if (PathSafety.Validate(mapped) is null) own.Add(Full(mapped));
-            }
-        // The archive being read is taken like a file of an earlier pass: an entry of its name gets a free name in every
-        // mode, so extracting next to the archive never replaces it; by its file identity also when the destination
-        // reaches it by another path (a link to its folder, a junction, a mapped drive).
-        _plan = new TargetNames(_root, StringComparer.OrdinalIgnoreCase, own, [.. request.WrittenEarlier ?? [], Path.GetFullPath(archivePath)],
-            TargetNames.FileIdentity(archivePath));
+        _plan = NewPlan(_root, request, archivePath, reservedTargets);
         try { CreateRoot(); }
         catch
         {
             Abort(); // the levels made before one failed
             throw;
         }
+    }
+
+    /// <summary>The destination's full path, ending in a separator.</summary>
+    private static string Root(string destination) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar;
+
+    /// <summary>The plan of one extraction's targets: names compared case-insensitively, every selected entry's own name
+    /// reserved. The archive being read is taken like a file of an earlier pass: an entry of its name gets a free name in
+    /// every mode, so extracting next to the archive never replaces it; by its file identity also when the destination
+    /// reaches it by another path (a link to its folder, a junction, a mapped drive).</summary>
+    private static TargetNames NewPlan(string root, ArchiveExtractRequest request, string archivePath, IEnumerable<string>? reservedTargets)
+    {
+        var own = new List<string>();
+        foreach (var rel in reservedTargets ?? [])
+            if (EntryNames.Normalize(rel, int.MaxValue, out var n) is null && n is not null)
+            {
+                EntryNames.MapForWindows(n, out var mapped);
+                if (PathSafety.Validate(mapped) is null) own.Add(PathSafety.Resolve(root, mapped));
+            }
+        return new TargetNames(root, StringComparer.OrdinalIgnoreCase, own, [.. request.WrittenEarlier ?? [], Path.GetFullPath(archivePath)],
+            TargetNames.FileIdentity(archivePath));
+    }
+
+    /// <summary>The entry's path below the destination as the extraction writes it (normalised, with the characters
+    /// Windows does not allow mapped), or null when its name is refused.</summary>
+    private static string? Mapped(string relativePath, ImportLimits limits)
+    {
+        if (EntryNames.Normalize(relativePath, limits.MaxPathDepth, out var normalized) is not null) return null;
+        EntryNames.MapForWindows(normalized!, out var mapped);
+        return PathSafety.Validate(mapped) is null ? mapped : null;
+    }
+
+    /// <summary>
+    /// Before the start, in Skip mode: the file entries (by index) an extraction leaves alone because they are already
+    /// in the destination, planned in archive order exactly as <see cref="Accept"/> plans them (the same names, the
+    /// same case-insensitive comparison, the archive being read and files of an earlier pass taken). The extraction then
+    /// skips exactly these, so the checks before the start may leave them out.
+    /// </summary>
+    internal static HashSet<int> SkippedAtStart(string destination, ArchiveExtractRequest request, ImportLimits limits, string archivePath,
+        IEnumerable<string>? reservedTargets, IEnumerable<(ForeignEntry Entry, string Relative)> entries)
+    {
+        var skipped = new HashSet<int>();
+        if (request.Overwrite != OverwriteMode.Skip) return skipped;
+        string root = Root(destination);
+        var plan = NewPlan(root, request, archivePath, reservedTargets);
+        foreach (var (e, rel) in entries)
+        {
+            if (e.Type is not (EntryType.File or EntryType.Directory or EntryType.HardLink) || e.Unsafe is not null || e.Unsupported is not null) continue;
+            if (e.Type == EntryType.Directory && EntryNames.IsRoot(rel)) continue;
+            if (Mapped(rel, limits) is not { } mapped) continue;
+            string full = PathSafety.Resolve(root, mapped);
+            var target = plan.Plan(full, e.Type == EntryType.Directory, request.Overwrite, TargetNames.SpelledOtherwise(root, mapped, full));
+            if (target.Outcome == TargetNames.Outcome.Skipped && e.HasData) skipped.Add(e.Index);
+        }
+        return skipped;
     }
 
     private static readonly AsyncLocal<string?> ZoneSeam = new();
@@ -169,6 +217,11 @@ internal sealed class GuardedExtractor : IEntrySink
             return;
         }
         if (e.Unsafe is { } overlap) { Refuse(ref _unsafe, e, overlap); return; }
+        if (_skippedAtStart.Contains(e.Index))
+        {
+            _existing++;
+            return;
+        }
         // A folder named ".", "./" or "/" is the destination itself, which exists already.
         if (e.Type == EntryType.Directory && EntryNames.IsRoot(relativePath)) return;
         if (EntryNames.Normalize(relativePath, _limits.MaxPathDepth, out var normalized) is { } why) { Refuse(ref _unsafe, e, why); return; }

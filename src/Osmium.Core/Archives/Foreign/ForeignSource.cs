@@ -15,6 +15,9 @@ internal sealed class Operation(LimitGuard guard, Func<ForeignEntry, string?> se
     public void Read(long bytes) => ArchiveBytesRead += bytes;
     /// <summary>The entry's path below the destination when it is selected (inside the prefix); null otherwise.</summary>
     public string? Selected(ForeignEntry e) => selected(e);
+    /// <summary>Extracting with Skip: the file entries (by index) already in the destination before the start, which
+    /// the extraction leaves alone; a format need not decode them unless they lie before a file it does write.</summary>
+    public IReadOnlySet<int> SkippedAtStart { get; init; } = new HashSet<int>();
 }
 
 /// <summary>
@@ -110,6 +113,11 @@ internal abstract class ForeignSource : IArchiveSource
     /// to <see cref="Operation.Sink"/>; entries not selected are skipped, and their decoded bytes still counted.</summary>
     protected abstract void Run(Operation op);
 
+    /// <summary>Extracting with Skip: whether <paramref name="skipped"/>, a file already there, is decoded all the same
+    /// to reach a file that is written (<paramref name="written"/>, by index). True unless the format can pass it by
+    /// without decoding it.</summary>
+    protected virtual bool ReadThrough(ForeignEntry skipped, IReadOnlySet<int> written) => true;
+
     /// <summary>What the operation decodes beyond the sizes of the selected files it writes or tests, as the listing
     /// tells it: the files of a solid block before the last selected one, the stored targets of links. Counted in the
     /// expansion check before anything is decoded.</summary>
@@ -151,16 +159,16 @@ internal abstract class ForeignSource : IArchiveSource
     public ArchiveExtractResult Extract(string destination, ArchiveExtractRequest request, IProgress<ExtractProgress>? progress, CancellationToken ct)
     {
         var limits = request.Limits ?? Options.Limits;
-        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request.Overwrite, request.WrittenEarlier,
-            request.Gate, (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, ct));
+        return Execute(limits, request.Indices, request.Select, request.StripPrefix, progress, ct, destination, request, request.Gate,
+            (op, reserved) => new GuardedExtractor(destination, request, limits, op.Guard, op.Progress, Path, Zone, reserved, op.SkippedAtStart, ct));
     }
 
     public ArchiveExtractResult Test(Func<ArchiveItem, bool>? select, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
-        Execute(Options.Limits, null, select, null, progress, ct, null, OverwriteMode.Rename, null, null, (op, _) => new EntryTester(op.Progress));
+        Execute(Options.Limits, null, select, null, progress, ct, null, null, null, (op, _) => new EntryTester(op.Progress));
 
     private ArchiveExtractResult Execute(ImportLimits limits, IReadOnlySet<int>? indices, Func<ArchiveItem, bool>? select,
-        string? stripPrefix, IProgress<ExtractProgress>? progress, CancellationToken ct, string? destination, OverwriteMode overwrite,
-        IReadOnlyCollection<string>? writtenEarlier, Osmium.Core.Pipeline.PauseGate? gate, Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
+        string? stripPrefix, IProgress<ExtractProgress>? progress, CancellationToken ct, string? destination, ArchiveExtractRequest? request,
+        Osmium.Core.Pipeline.PauseGate? gate, Func<Operation, IEnumerable<string>?, IEntrySink> makeSink)
     {
         ct.ThrowIfCancellationRequested();
         var guard = new LimitGuard(limits, FileLength, ct, gate);
@@ -179,60 +187,56 @@ internal abstract class ForeignSource : IArchiveSource
         }
 
         // What the listing tells before anything is decoded: the declared output, and which file needs the password.
-        // Entries whose names will be refused are left out of it, and when extracting with Skip, files already there:
-        // out of the declared output, the password check and the space needed.
+        // Entries whose names will be refused are left out of it. When extracting with Skip, so are files already there
+        // that the format need not decode (each ZIP entry stands alone, a 7z block whose files are all there is not
+        // read); a skipped file decoded all the same to reach later ones (a TAR stream, a solid 7z block) still counts
+        // for the expansion rule and the password, though not for the space needed.
         List<ForeignEntry>? chosen = ItemsComplete ? Entries.Where(e => Selected(e) is not null).ToList() : null;
-        long declared = 0;
+        var reserved = chosen?.Where(e => e.Type is EntryType.File or EntryType.Directory or EntryType.HardLink).Select(e => Selected(e)!).ToList();
+        var skipped = chosen is not null && destination is not null && request is not null
+            ? GuardedExtractor.SkippedAtStart(destination, request, limits, Path, reserved, chosen.Select(e => (e, Selected(e)!)))
+            : [];
+        long declared = 0, output = 0;
         int files = 0, folders = 0;
         bool sizesKnown = chosen is not null;
         var toWrite = new List<long>();
-        var notWritten = new HashSet<ForeignEntry>(); // refused, or skipped as already there
+        var refused = new HashSet<ForeignEntry>();
+        var undecoded = new HashSet<ForeignEntry>(); // skipped, and never decoded
         var counted = new HashSet<int>();
-        HashSet<string>? earlier = null;
-        string? archiveIdentity = null;
+        var written = (chosen ?? []).Where(e => e.HasData && !skipped.Contains(e.Index)).Select(e => e.Index).ToHashSet();
         foreach (var e in chosen ?? [])
         {
-            if (e.Unsafe is not null || e.Unsupported is not null || Target(e) is not { } target) { notWritten.Add(e); continue; }
+            if (e.Unsafe is not null || e.Unsupported is not null || !Target(e)) { refused.Add(e); continue; }
             if (e.Type == EntryType.Directory) folders++;
             if (!e.HasData) continue;
-            if (Skipped(target)) { notWritten.Add(e); continue; }
-            files++;
+            bool skip = skipped.Contains(e.Index);
+            if (skip && !ReadThrough(e, written)) { undecoded.Add(e); continue; }
+            if (!skip) files++;
             if (e.Size is { } s)
             {
                 declared = LimitGuard.Add(declared, s);
                 counted.Add(e.Index);
+                if (skip) continue;
+                output = LimitGuard.Add(output, s);
                 toWrite.Add(s);
             }
             else sizesKnown = false;
         }
 
-        // With Skip, a file already there is skipped, unless it is the archive being read or a file of an earlier pass:
-        // an entry of that name is written under a free name.
-        bool Skipped(string target)
+        // Whether the extraction's name rules take the entry (they refuse it otherwise).
+        bool Target(ForeignEntry e)
         {
-            if (destination is null || overwrite != OverwriteMode.Skip || !File.Exists(target)) return false;
-            earlier ??= new HashSet<string>((writtenEarlier ?? []).Select(System.IO.Path.GetFullPath), StringComparer.OrdinalIgnoreCase);
-            if (earlier.Contains(target)) return false;
-            if (string.Equals(target, System.IO.Path.GetFullPath(Path), StringComparison.OrdinalIgnoreCase)) return false;
-            archiveIdentity ??= TargetNames.FileIdentity(Path) ?? "";
-            return archiveIdentity.Length == 0 || TargetNames.FileIdentity(target) != archiveIdentity;
-        }
-
-        // Where the entry goes below the destination by the extraction's name rules; null when they refuse it.
-        string? Target(ForeignEntry e)
-        {
-            if (EntryNames.Normalize(Selected(e)!, limits.MaxPathDepth, out var n) is not null) return null;
+            if (EntryNames.Normalize(Selected(e)!, limits.MaxPathDepth, out var n) is not null) return false;
             EntryNames.MapForWindows(n!, out var mapped);
-            if (PathSafety.Validate(mapped) is not null) return null;
-            return destination is null ? mapped : System.IO.Path.Combine(System.IO.Path.GetFullPath(destination), mapped.Replace('/', System.IO.Path.DirectorySeparatorChar));
+            return PathSafety.Validate(mapped) is null;
         }
-        guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond(chosen, counted)));
+        guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond([.. chosen.Where(e => !undecoded.Contains(e))], counted)));
         Operation? op = null;
-        var reporter = new ProgressReporter(progress, sizesKnown ? declared : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0, sizesKnown);
-        op = new Operation(guard, Selected, reporter, ct);
+        var reporter = new ProgressReporter(progress, sizesKnown ? output : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0, sizesKnown);
+        op = new Operation(guard, Selected, reporter, ct) { SkippedAtStart = skipped };
 
         // Rule 1: the password is asked lazily and checked before anything is created.
-        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && !notWritten.Contains(e)).ToList() ?? [];
+        var encrypted = chosen?.Where(e => e.Encrypted && e.HasData && !refused.Contains(e) && !undecoded.Contains(e)).ToList() ?? [];
         if (encrypted.Count > 0)
         {
             string password = ObtainPassword();
@@ -246,7 +250,6 @@ internal abstract class ForeignSource : IArchiveSource
         }
         if (destination is not null) FreeSpace.CheckBefore(destination, FreeSpace.Allocation(toWrite, folders), limits);
 
-        var reserved = chosen?.Where(e => e.Type is EntryType.File or EntryType.Directory or EntryType.HardLink).Select(e => Selected(e)!);
         var sink = makeSink(op, reserved);
         op.Sink = sink;
         try
