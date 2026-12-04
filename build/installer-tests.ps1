@@ -1,0 +1,166 @@
+<#
+.SYNOPSIS
+  Installs, upgrades and uninstalls Osmium with its setup program on this Windows machine and checks what each step
+  leaves behind: per user, for all users (refused outside Program Files, replacing a per-user copy, with and without
+  the firewall task) and silently as SYSTEM while Osmium runs. Meant for a disposable machine such as a CI runner: it
+  changes HKCU, HKLM, PATH and the firewall, and removes Osmium at the end.
+.EXAMPLE
+  pwsh build/installer-tests.ps1 -Setup artifacts/installer/Osmium-1.2.3-win-x64-setup.exe
+#>
+param([Parameter(Mandatory)] [string] $Setup)
+$ErrorActionPreference = 'Stop'
+
+$work = 'C:\osmium-installer-tests'
+Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Force $work | Out-Null
+# A copy at a path without spaces, so the SYSTEM task's command line needs no quoting.
+$setupExe = Join-Path $work 'setup.exe'
+Copy-Item $Setup $setupExe
+
+$appId = '{4D1B6E1C-7A0F-4E7B-9C1E-2B6F0A9E5D31}_is1'
+$uninstallKey = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$appId"
+$runKey = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$perUserDir = Join-Path $env:LOCALAPPDATA 'Programs\Osmium'
+$allUsersDir = Join-Path $env:ProgramFiles 'Osmium'
+$uacOff = (Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System' -Name EnableLUA -ErrorAction SilentlyContinue).EnableLUA -eq 0
+Write-Host "User Account Control is $(if ($uacOff) { 'off' } else { 'on' }); this shell runs as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+
+$failures = [Collections.Generic.List[string]]::new()
+function Check([bool] $ok, [string] $what) {
+    if ($ok) { Write-Host "  ok: $what" } else { Write-Host "::error::$what"; $failures.Add($what) }
+}
+$step = 0
+function Install([string] $what, [string[]] $arguments) {
+    $script:step++
+    $log = Join-Path $work "setup-$script:step.log"
+    Write-Host "== $what"
+    $p = Start-Process -FilePath $setupExe -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$log") + $arguments) -Wait -PassThru
+    Write-Host "  setup exited with $($p.ExitCode)"
+    if ($p.ExitCode -ne 0 -and (Test-Path $log)) { Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" } }
+    $p.ExitCode
+}
+function Uninstall([string] $dir) {
+    Write-Host "== Uninstall $dir"
+    $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+    for ($i = 0; $i -lt 30 -and (Test-Path (Join-Path $dir 'Osmium.App.exe')); $i++) { Start-Sleep -Seconds 1 }
+    $p.ExitCode
+}
+function RegValue([string] $hive, [string] $key, [string] $name) {
+    (Get-ItemProperty "${hive}:\$key" -Name $name -ErrorAction SilentlyContinue).$name
+}
+function FirewallRules([string] $name) { @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) }
+function RuleProgram($rule) { ($rule | Get-NetFirewallApplicationFilter).Program }
+
+# 1. An all-users install outside Program Files is refused before anything is installed.
+$outside = Join-Path $work 'outside'
+$code = Install 'All users into a folder outside Program Files' @('/ALLUSERS', "/DIR=$outside")
+Check ($code -ne 0) 'setup refuses an all-users folder outside Program Files'
+Check (-not (Test-Path (Join-Path $outside 'Osmium.App.exe'))) 'nothing was installed outside Program Files'
+Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no all-users installation was registered'
+
+# 2. Per user, with start-up and PATH; then an upgrade with both turned off.
+$code = Install 'Per user, with start-up and PATH' @('/CURRENTUSER', '/TASKS=startup,contextmenu,assoc,addtopath')
+Check ($code -eq 0) 'the per-user install succeeds'
+Check (Test-Path (Join-Path $perUserDir 'Osmium.App.exe')) 'the per-user install has its files'
+Check (-not (Get-ChildItem $perUserDir -Recurse -Filter *.pdb)) 'no debug symbols are installed'
+Check ($null -ne (RegValue 'HKCU' $uninstallKey 'UninstallString')) 'the per-user install is registered under HKCU'
+Check ($null -eq (RegValue 'HKLM' $runKey 'Osmium')) 'no all-users Run value'
+Check ((RegValue 'HKCU' 'Environment' 'Path') -split ';' -contains $perUserDir) 'PATH holds the program folder'
+if ($uacOff) {
+    Check ((RegValue 'HKCU' $runKey 'Osmium') -like "*$perUserDir\Osmium.App.exe*") 'the start-up entry is the user''s own Run value'
+} else {
+    Write-Host '::notice::This shell is elevated with UAC on: setup does not run the per-user program as an elevated user, so its registration is not checked.'
+}
+$code = Install 'Per-user upgrade with start-up and PATH turned off' @('/CURRENTUSER', '/TASKS=contextmenu')
+Check ($code -eq 0) 'the per-user upgrade succeeds'
+Check (-not ((RegValue 'HKCU' 'Environment' 'Path') -split ';' -contains $perUserDir)) 'the upgrade took the program folder out of PATH'
+if ($uacOff) { Check ($null -eq (RegValue 'HKCU' $runKey 'Osmium')) 'the upgrade removed the Run value' }
+
+# 3. An all-users install stops when the per-user copy's uninstaller cannot run, and changes nothing.
+$realUninstaller = RegValue 'HKCU' $uninstallKey 'UninstallString'
+Set-ItemProperty "HKCU:\$uninstallKey" -Name UninstallString -Value "`"$work\missing\unins000.exe`""
+$code = Install 'All users, while the per-user uninstaller is missing' @('/ALLUSERS', '/TASKS=contextmenu')
+Check ($code -eq 7) 'setup stops in Preparing to Install'
+Check (-not (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe'))) 'no second copy was installed'
+Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no all-users installation was registered'
+Set-ItemProperty "HKCU:\$uninstallKey" -Name UninstallString -Value $realUninstaller
+
+# 4. All users with start-up and the firewall task: the per-user copy is removed first. An all-users Run value an
+#    earlier version wrote is removed.
+New-ItemProperty "HKLM:\$runKey" -Name Osmium -Value "`"$allUsersDir\Osmium.App.exe`" --tray" -Force | Out-Null
+$code = Install 'All users, replacing the per-user copy' @('/ALLUSERS', '/TASKS=startup,contextmenu,assoc,firewall')
+if ($uacOff) {
+    Check ($code -eq 0) 'the all-users install succeeds'
+    Check ($null -eq (RegValue 'HKCU' $uninstallKey 'UninstallString')) 'the per-user installation is gone'
+    Check (-not (Test-Path (Join-Path $perUserDir 'Osmium.App.exe'))) 'the per-user files are gone'
+    Check ($null -ne (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the all-users install is registered under HKLM'
+    Check ($null -eq (RegValue 'HKLM' $runKey 'Osmium')) 'the earlier all-users Run value is gone and none was written'
+    Check ((RegValue 'HKCU' $runKey 'Osmium') -like "*$allUsersDir\Osmium.App.exe*") 'the start-up entry is the installing user''s own Run value'
+    foreach ($name in 'Osmium cluster worker', 'Osmium cluster discovery') {
+        $rules = FirewallRules $name
+        $programs = @($rules | ForEach-Object { RuleProgram $_ }) | Sort-Object
+        Check ($rules.Count -eq 2) "'$name' has one rule for each program ($($rules.Count))"
+        Check (($programs -join '|') -eq ((@("$allUsersDir\osmium.exe", "$allUsersDir\Osmium.App.exe") | Sort-Object) -join '|')) "'$name' covers Osmium.App.exe and osmium.exe"
+    }
+    # Standard users may read and run the program, never change it.
+    $writeRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
+    $standard = 'S-1-1-0', 'S-1-5-4', 'S-1-5-11', 'S-1-5-32-545' # Everyone, INTERACTIVE, Authenticated Users, Users
+    $changeable = @(@(Get-Item $allUsersDir) + @(Get-ChildItem $allUsersDir -Recurse) | Where-Object {
+        $rules = (Get-Acl $_.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        @($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $standard -contains $_.IdentityReference.Value -and ($_.FileSystemRights -band $writeRights) }).Count -gt 0
+    })
+    Check ($changeable.Count -eq 0) "standard users cannot change any file or folder of the all-users install ($($changeable.Count) they can: $(($changeable | Select-Object -First 3 | ForEach-Object FullName) -join ', '))"
+} else {
+    # Setup runs elevated from an elevated shell: it does not start the per-user uninstaller (in a folder the user can
+    # change) as an elevated user, and stops.
+    Check ($code -eq 7) 'setup stops instead of starting the per-user uninstaller elevated'
+    Check (-not (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe'))) 'no second copy was installed'
+    Write-Host '::notice::UAC is on: the per-user copy cannot be replaced from this elevated shell; the rest of the all-users checks need UAC off or a split token.'
+    $code = Uninstall $perUserDir
+    $code = Install 'All users, after removing the per-user copy' @('/ALLUSERS', '/TASKS=contextmenu,assoc,firewall')
+    Check ($code -eq 0) 'the all-users install succeeds'
+}
+
+# 5. An all-users upgrade with the firewall task turned off leaves no rule.
+$code = Install 'All-users upgrade with the firewall task turned off' @('/ALLUSERS', '/TASKS=contextmenu,assoc')
+Check ($code -eq 0) 'the all-users upgrade succeeds'
+Check ((FirewallRules 'Osmium cluster worker').Count + (FirewallRules 'Osmium cluster discovery').Count -eq 0) 'no Osmium firewall rule is left'
+
+# 6. Silently as SYSTEM (as a deployment tool installs), while the user's Osmium runs.
+$tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
+Start-Sleep -Seconds 5
+$name = 'OsmiumInstallerTest-' + [guid]::NewGuid().ToString('N')
+$log = Join-Path $work 'setup-system.log'
+$action = New-ScheduledTaskAction -Execute $setupExe -Argument "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /TASKS=contextmenu,assoc /LOG=$log"
+$principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+try {
+    Write-Host '== All-users upgrade, silently as SYSTEM, while Osmium runs'
+    Start-ScheduledTask -TaskName $name
+    $deadline = (Get-Date).AddMinutes(10)
+    do {
+        Start-Sleep -Seconds 2
+        $info = Get-ScheduledTaskInfo -TaskName $name
+        $state = (Get-ScheduledTask -TaskName $name).State
+    } while (($state -eq 'Running' -or $info.LastTaskResult -eq 0x41303 -or $info.LastTaskResult -eq 0x41301) -and (Get-Date) -lt $deadline)
+    Write-Host "  setup as SYSTEM exited with $($info.LastTaskResult)"
+    if (Test-Path $log) { Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" } }
+    Check ($info.LastTaskResult -eq 0) 'the silent install as SYSTEM succeeds'
+    Check (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')) 'the program is in Program Files'
+    $system = @(Get-CimInstance Win32_Process -Filter "Name = 'Osmium.App.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq 'SYSTEM' })
+    Check ($system.Count -eq 0) 'setup started no Osmium as SYSTEM'
+    Write-Host "  the user's Osmium is $(if ($tray.HasExited) { 'closed' } else { 'still running' })"
+} finally {
+    Unregister-ScheduledTask -TaskName $name -Confirm:$false
+}
+
+# 7. Uninstall: the user's Osmium is asked to quit, and nothing is left.
+$code = Uninstall $allUsersDir
+Check ($code -eq 0) 'the uninstaller succeeds'
+Check (-not (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe'))) 'the program files are gone'
+Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the installation is no longer registered'
+Check (-not (Test-Path 'HKLM:\Software\Classes\Osmium.Archive')) 'the Explorer keys are gone'
+Get-Process -Name 'Osmium.App' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+if ($failures.Count -gt 0) { throw "$($failures.Count) installer check(s) failed:`n$($failures -join "`n")" }
+Write-Host 'All installer checks passed.'
