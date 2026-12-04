@@ -361,6 +361,33 @@ public class ExtractLimitsTests
         Assert.Equal(["big.bin"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
     }
 
+    /// <summary>A .tar.gz of <paramref name="size"/> zeros in big.bin followed by the given hard links (name, target).</summary>
+    private static string TarWithLinks(TempDir t, int size, params (string Name, string Target)[] links)
+    {
+        string path = P(t, "links.tar.gz");
+        var tar = new List<byte>(RawTar.Entry(RawTar.Header("big.bin", size: size), new byte[size]));
+        foreach (var (name, target) in links) tar.AddRange(RawTar.Entry(RawTar.Header(name, '1', link: target), []));
+        tar.AddRange(RawTar.End);
+        File.WriteAllBytes(path, ForeignData.GZip([.. tar]));
+        return path;
+    }
+
+    [Fact]
+    public void TestOfATarWithHardLinksCountsOnlyWhatItDecodes()
+    {
+        // Test reads big.bin once; Extract also copies it for each of the three links, four times in all.
+        using var t = new TempDir();
+        const int Size = 4 << 20;
+        string path = TarWithLinks(t, Size, ("l1", "big.bin"), ("l2", "big.bin"), ("l3", "big.bin"));
+        var limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 2.0 / new FileInfo(path).Length };
+        using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = limits }, Ct);
+        var test = s.Test(null, null, Ct);
+        Assert.Equal((1, 0), (test.FilesOk, test.FilesFailed));
+        string dest = P(t, "out");
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest(), null, Ct));
+        Assert.False(Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any());
+    }
+
     [Fact]
     public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
     {

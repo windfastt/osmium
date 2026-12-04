@@ -300,7 +300,7 @@ internal sealed class SevenZipSource : ForeignSource
 
     /// <summary>A solid folder is decoded from its start to its last selected file: every file before it (selected or
     /// not, links included, whose stored targets are data too) is decoded.</summary>
-    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten)
+    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten, bool writes)
     {
         var byFolder = FilesByFolder();
         var selected = chosen.Select(e => e.Index).ToHashSet();

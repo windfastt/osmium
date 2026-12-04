@@ -236,9 +236,10 @@ internal sealed class TarSource : ForeignSource
 
     /// <summary>Selected hard links whose file this run does not write (not selected, refused, or left alone as already
     /// there) are read by one more pass over the archive, up to the furthest such file; one whose file it writes is a
-    /// copy of that file, its size again.</summary>
-    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten)
+    /// copy of that file, its size again. A test makes neither: it hands links on without data.</summary>
+    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten, bool writes)
     {
+        if (!writes) return 0;
         var selected = chosen.Select(e => e.Index).ToHashSet();
         var files = new Dictionary<string, int>(StringComparer.Ordinal);
         int furthest = -1;

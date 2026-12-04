@@ -128,7 +128,8 @@ internal abstract class ForeignSource : IArchiveSource
     /// expansion check before anything is decoded.</summary>
     /// <param name="counted">The indices of the entries whose sizes are already counted.</param>
     /// <param name="notWritten">Selected entries (by index) the run does not write: refused, or left alone as already there.</param>
-    protected virtual long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten) => 0;
+    /// <param name="writes">The operation extracts (false: it tests, and writes no copies).</param>
+    protected virtual long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten, bool writes) => 0;
 
     /// <summary>Checks the password on the selected encrypted files (normally the first one), streaming into a
     /// discarding sink under the operation's limits; throws <see cref="WrongPasswordException"/> when it is wrong.
@@ -238,7 +239,7 @@ internal abstract class ForeignSource : IArchiveSource
             return PathSafety.Validate(mapped) is null;
         }
         guard.CheckDeclared(chosen is null ? declared : LimitGuard.Add(declared, DecodedBeyond([.. chosen.Where(e => !undecoded.Contains(e))], counted,
-            skipped.Concat(refused.Select(e => e.Index)).ToHashSet())));
+            skipped.Concat(refused.Select(e => e.Index)).ToHashSet(), writes: destination is not null)));
         Operation? op = null;
         var reporter = new ProgressReporter(progress, sizesKnown ? output : 0, sizesKnown ? files : 0, () => op?.ArchiveBytesRead ?? 0, sizesKnown);
         op = new Operation(guard, Selected, reporter, ct) { SkippedAtStart = skipped };
