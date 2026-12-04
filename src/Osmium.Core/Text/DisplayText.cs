@@ -176,15 +176,23 @@ public static class DisplayText
     {
         if (s.Length <= max) return s;
         if (max <= 0) return "";
-        int keep = max - 1;
-        if (keep > 0 && char.IsHighSurrogate(s[keep - 1])) keep--;
-        for (int start = Math.Max(0, keep - 9); start < keep; start++)
-            if (MarkerEnd(s, start) > keep)
-            {
-                keep = start;
-                break;
-            }
-        return s[..keep] + "…";
+        return s[..CutAt(s, max - 1)] + "…";
+    }
+
+    /// <summary>
+    /// The nearest place at or before <paramref name="i"/> (or after it, with <paramref name="after"/>) where
+    /// <paramref name="s"/> may be cut: never between the two halves of a surrogate pair, and never inside a marker
+    /// that <see cref="Escape(string)"/> writes. Every shortened display (<see cref="Truncate"/>, an ellipsis in the
+    /// middle of a path) cuts only there.
+    /// </summary>
+    public static int CutAt(string s, int i, bool after = false)
+    {
+        if (i <= 0) return 0;
+        if (i >= s.Length) return s.Length;
+        if (char.IsHighSurrogate(s[i - 1])) return after ? i + 1 : i - 1;
+        for (int start = Math.Max(0, i - 9); start < i; start++)
+            if (MarkerEnd(s, start) is var end && end > i) return after ? end : start;
+        return i;
     }
 
     /// <summary>Where the marker starting at <paramref name="i"/> ends, or -1 when none starts there.</summary>
