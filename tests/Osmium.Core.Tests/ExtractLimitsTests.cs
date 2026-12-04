@@ -275,6 +275,63 @@ public class ExtractLimitsTests
         Assert.Equal(shm.TotalSize, probe?.Total);
     }
 
+    [Theory]
+    [InlineData("zip")]
+    [InlineData("tar")]
+    [InlineData("gz")]
+    [InlineData("osa")]
+    public void TheArchiveIsMeasuredThroughItsOpenHandleNotItsPath(string kind)
+    {
+        // 2 MiB of zeros take a few KiB: past ten times the archive, which the rule refuses.
+        using var t = new TempDir();
+        string path = P(t, "archive." + kind);
+        var zeros = new byte[2 << 20];
+        switch (kind)
+        {
+            case "zip": File.WriteAllBytes(path, ForeignData.Zip([("big.bin", zeros)])); break;
+            case "tar": File.WriteAllBytes(path, ForeignData.GZip(ForeignData.Tar([("big.bin", zeros)]))); path = Rename(path, P(t, "archive.tar.gz")); break;
+            case "gz": File.WriteAllBytes(path, ForeignData.GZip(zeros)); break;
+            default: Write(path, [("small.txt", Data("small"))]); break;
+        }
+        long length = new FileInfo(path).Length;
+        // Another program moves the archive away as soon as it is open and puts a far larger file in its place.
+        void Swap(string opened)
+        {
+            if (File.Exists(P(t, "moved-away"))) return;
+            File.Move(opened, P(t, "moved-away"));
+            File.WriteAllBytes(opened, new byte[64 << 20]);
+        }
+        var limits = NoReserve with { ExpansionFloorBytes = 1 << 20, MaxExpansionRatio = 10 };
+        IArchiveSource s;
+        ArchiveSources.OpenedOverride = Swap;
+        try
+        {
+            // A TAR is read through when it is opened, so the rule refuses it then.
+            if (kind == "tar")
+            {
+                Assert.Throws<ExpansionLimitException>(() => ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = limits }, Ct));
+                Assert.Equal(64L << 20, new FileInfo(path).Length);
+                return;
+            }
+            s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = limits }, Ct);
+        }
+        finally { ArchiveSources.OpenedOverride = null; }
+        using (s)
+        {
+            Assert.Equal(64L << 20, new FileInfo(path).Length);
+            Assert.Equal(length, s.FileLength);
+            // Measured by the larger file, 2 MiB would pass the rule; by the archive that is open, it does not.
+            if (kind != "osa") Assert.Throws<ExpansionLimitException>(() => s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct));
+            else Assert.Equal(1, s.Extract(P(t, "out"), new ArchiveExtractRequest(), null, Ct).FilesOk);
+        }
+
+        static string Rename(string from, string to)
+        {
+            File.Move(from, to);
+            return to;
+        }
+    }
+
     [Fact]
     public void AFolderNotMadeYetIsAskedOfTheNearestFolderThatExists()
     {

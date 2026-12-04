@@ -44,7 +44,11 @@ internal abstract class ForeignSource : IArchiveSource
     protected Microsoft.Win32.SafeHandles.SafeFileHandle OpenArchive()
     {
         var handle = File.OpenHandle(Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        try { FileLength = RandomAccess.GetLength(handle); }
+        try
+        {
+            ArchiveSources.OpenedOverride?.Invoke(Path);
+            FileLength = RandomAccess.GetLength(handle);
+        }
         catch
         {
             handle.Dispose();

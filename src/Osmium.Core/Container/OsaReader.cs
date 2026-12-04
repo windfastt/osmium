@@ -136,6 +136,7 @@ public sealed class OsaReader : IDisposable
         ArchiveKey? key = null;
         try
         {
+            Osmium.Core.Archives.ArchiveSources.OpenedOverride?.Invoke(path);
             long length = RandomAccess.GetLength(handle.Handle);
             var warnings = new List<string>();
             var (header, ft, usedSpareHeader) = ReadEnds(handle, length);
