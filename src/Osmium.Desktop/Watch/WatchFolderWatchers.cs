@@ -56,7 +56,7 @@ public sealed class WatchHostParts
 /// <para>The files that were still waiting when Osmium stopped are each offered, once its watcher runs, to the folder
 /// that holds them now (the most specific one that is on), whichever folder held them before; one that is gone, or that
 /// no folder that is on holds, is dropped. A folder is recorded as seen past a moment only while none of the files below
-/// it waits.</para>
+/// it waits unlisted (more files wait than the records keep).</para>
 /// Call everything but the watchers' callbacks on the host's thread.
 /// </summary>
 public sealed class WatchFolderWatchers : IDisposable
@@ -512,16 +512,19 @@ public sealed class WatchFolderWatchers : IDisposable
     }
 
     /// <summary>Brings the records up to date: every file that waits is listed, whichever folder holds it; a folder
-    /// that is watched without a failure since its last look, and below which nothing waits, was seen in full up to now;
+    /// that is watched without a failure since its last look, and below which no waiting file was left out of the list,
+    /// was seen in full up to now;
     /// and handled versions no look at start-up can find again are forgotten.</summary>
     private void Checkpoint()
     {
         if (_records is null) return;
         var now = _host.Clock();
-        var waiting = _engine.AllPending().Concat(_carried).ToList();
+        var waiting = _engine.AllPending().Concat(_carried).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         _records.SetWaiting(waiting);
+        // The waiting files are offered again at the next start whatever their times; only those the records could not
+        // keep hold a folder's time back.
         var below = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in waiting)
+        foreach (var path in waiting.Skip(WatchRecords.MaxFiles))
             for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir) && below.Add(Path.TrimEndingDirectorySeparator(dir));)
                 dir = Path.GetDirectoryName(dir);
         var floor = now;

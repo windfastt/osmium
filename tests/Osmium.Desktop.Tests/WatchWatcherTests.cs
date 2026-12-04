@@ -746,6 +746,24 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void TooManyHandledFilesForgetTheOldestAFewAtATimeAndSaySoWhenOneIsStillNeeded()
+    {
+        var a = Folder("a");
+        var log = new List<string>();
+        var records = new WatchRecords(null, log.Add, () => _timers.Now, handledCap: 20);
+        records.Begin(WatchFolderEngine.FolderKey(a.Path), _timers.Now);
+        string File(int i) => Path.Combine(a.Path, $"{i}.txt");
+        for (int i = 0; i < 21; i++) records.Handled(new WatchHandled(File(i), i, _old, _timers.Now.AddSeconds(i)));
+        Assert.False(records.WasHandled(File(0), 0, _old)); // the two oldest go at once
+        Assert.False(records.WasHandled(File(1), 1, _old));
+        Assert.True(records.WasHandled(File(2), 2, _old));
+        Assert.True(records.WasHandled(File(20), 20, _old));
+        Assert.Single(log, l => l.Contains("2 compressed files were forgotten", StringComparison.Ordinal));
+        records.Handled(new WatchHandled(File(21), 21, _old, _timers.Now.AddSeconds(21)));
+        Assert.Single(log); // room was made for more than one
+    }
+
+    [Fact]
     public void AHostileRecordsFileIsCheckedBeforeUse()
     {
         File.WriteAllText(RecordsFile, "{ not json");

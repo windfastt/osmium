@@ -49,13 +49,18 @@ public sealed class WatchRecords
     private readonly Dictionary<string, WatchHandled> _handled = new(StringComparer.OrdinalIgnoreCase);
     private List<string> _waiting = [];
     private bool _dirty;
+    private readonly int _handledCap;
     private readonly object _writeLock = new();
 
     /// <param name="file">The records' file (<see cref="DefaultFile"/>); null keeps them in memory only.</param>
     /// <param name="log">Receives a line for each failure to read or write, and for each record set right.</param>
     /// <param name="clock">UTC now (a fake in tests).</param>
-    public WatchRecords(string? file, Action<string>? log = null, Func<DateTime>? clock = null)
+    public WatchRecords(string? file, Action<string>? log = null, Func<DateTime>? clock = null) : this(file, log, clock, MaxFiles) { }
+
+    /// <param name="handledCap">Tests: how many handled versions are kept.</param>
+    internal WatchRecords(string? file, Action<string>? log, Func<DateTime>? clock, int handledCap)
     {
+        _handledCap = handledCap;
         _file = file;
         _log = log;
         var now = (clock ?? (() => DateTime.UtcNow))();
@@ -155,10 +160,30 @@ public sealed class WatchRecords
         {
             _handled.Remove(version.Path);
             _handled[version.Path] = version;
-            if (_handled.Count > MaxFiles) _handled.Remove(_handled.Values.MinBy(h => h.Stamp)!.Path);
+            if (_handled.Count > _handledCap) Trim();
             _waiting.RemoveAll(w => string.Equals(w, version.Path, StringComparison.OrdinalIgnoreCase));
             _dirty = true;
         }
+    }
+
+    /// <summary>Too many handled versions: the oldest are forgotten, a twentieth of the kept number at a time, so this is
+    /// rare. One a look at start-up could still find is logged: it may be taken again after a restart.</summary>
+    private void Trim()
+    {
+        var oldest = _handled.Values.OrderBy(h => h.Stamp).Take(_handled.Count - _handledCap + Math.Max(1, _handledCap / 20)).ToList();
+        int needed = 0;
+        foreach (var h in oldest)
+        {
+            _handled.Remove(h.Path);
+            for (var dir = Path.GetDirectoryName(h.Path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+                if (_records.TryGetValue(Path.TrimEndingDirectorySeparator(dir), out var r) && h.Stamp > r.Through - WatchFolderWatchers.Margin)
+                {
+                    needed++;
+                    break;
+                }
+        }
+        if (needed > 0)
+            _log?.Invoke($"watch.json: {needed} compressed files were forgotten before their folders were seen past them; they may be compressed again after a restart.");
     }
 
     /// <summary>The files that wait to be taken now (at most <see cref="MaxFiles"/> are kept).</summary>

@@ -34,6 +34,33 @@ public sealed class WatchSequenceTests
         finally { TestFolder.Delete(root); }
     }
 
+    public static TheoryData<int> BusySeeds()
+    {
+        var seeds = new TheoryData<int>();
+        for (int i = 0; i < 20; i++) seeds.Add(i);
+        return seeds;
+    }
+
+    /// <summary>All folders are watched; files arrive many at a time while one file below the outer folder never
+    /// settles (another program keeps it open), and fewer handled versions are remembered than are taken.</summary>
+    [Theory]
+    [MemberData(nameof(BusySeeds))]
+    public void AFileThatNeverSettlesDoesNotMakeOthersBeTakenTwice(int seed)
+    {
+        var root = TestFolder.Create("osm-watch-busy-");
+        try
+        {
+            var sim = new Sim(seed, root, busy: true);
+            sim.Run(steps: 400);
+            Assert.True(sim.Violations.Count == 0,
+                $"seed {seed}:\n" + string.Join("\n", sim.Violations) + "\nlast steps:\n" + string.Join("\n", sim.Steps.TakeLast(80)));
+            Assert.True(sim.Taken > 3 * HandledCap, $"only {sim.Taken} files were taken");
+        }
+        finally { TestFolder.Delete(root); }
+    }
+
+    private const int HandledCap = 180;
+
     private sealed class FakeWatcher(WatchFolderConfig folder, Action<string> changed, Action<string> failed) : IDisposable
     {
         public WatchFolderConfig Folder { get; } = folder;
@@ -75,8 +102,14 @@ public sealed class WatchSequenceTests
         public List<string> Violations { get; } = [];
         public List<string> Steps { get; } = [];
 
-        public Sim(int seed, string root)
+        private readonly bool _busy;
+        private readonly string _locked;
+
+        public int Taken => _taken.Count;
+
+        public Sim(int seed, string root, bool busy = false)
         {
+            _busy = busy;
             _rng = new Random(seed);
             _recordsFile = Path.Combine(root, "watch.json");
             _folders =
@@ -84,8 +117,11 @@ public sealed class WatchSequenceTests
                 Path.Combine(root, "A"), Path.Combine(root, "A", "B"), Path.Combine(root, "A", "B", "C"), Path.Combine(root, "D"),
             ];
             foreach (var f in _folders) Directory.CreateDirectory(f);
-            _files = _folders.SelectMany(f => new[] { Path.Combine(f, "f0.txt"), Path.Combine(f, "f1.txt"), Path.Combine(f, "f2.txt") }).ToArray();
-            foreach (var f in _folders) if (_rng.Next(2) == 0) _config.Add(NewFolder(f));
+            _locked = Path.Combine(_folders[0], "locked.txt");
+            _files = _folders.SelectMany(f => Enumerable.Range(0, busy ? 60 : 3).Select(i => Path.Combine(f, $"f{i}.txt"))).ToArray();
+            foreach (var f in _folders)
+                if (busy) _config.Add(new WatchFolderConfig { Path = f, SettleSeconds = _rng.Next(2, 7) });
+                else if (_rng.Next(2) == 0) _config.Add(NewFolder(f));
             Settle();
         }
 
@@ -111,13 +147,14 @@ public sealed class WatchSequenceTests
             for (int i = 0; i < steps && Violations.Count == 0; i++)
             {
                 int pick = _rng.Next(100);
-                if (pick < 25) Write(_files[_rng.Next(_files.Length)]);
+                if (pick < 25 && _busy) WriteMany();
+                else if (pick < 25) Write(_files[_rng.Next(_files.Length)]);
                 else if (pick < 30) Delete(_files[_rng.Next(_files.Length)]);
                 else if (pick < 50) Advance(TimeSpan.FromMilliseconds(_rng.Next(200, 40_000)));
                 else if (pick < 63) { Steps.Add("tick"); _w.Tick(Take); }
                 else if (pick < 85) RunOneInBackground(drain: _rng.Next(3) != 0);
                 else if (pick < 89) FailAWatcher();
-                else if (pick < 98) ChangeFolders();
+                else if (pick < 98) { if (!_busy) ChangeFolders(); }
                 else ExitAndRestart();
                 // The host's thread runs what was posted to it, or other things happen first (a look at the waiting
                 // files has ended, but its result is not taken yet).
@@ -171,8 +208,8 @@ public sealed class WatchSequenceTests
         private void Start()
         {
             Steps.Add("start");
-            var records = new WatchRecords(_recordsFile, _ => { }, () => _now);
-            _engine = new WatchFolderEngine(() => _now, _ => true) { Settings = () => _settings };
+            var records = new WatchRecords(_recordsFile, l => Steps.Add("log: " + l), () => _now, _busy ? HandledCap : WatchRecords.MaxFiles);
+            _engine = new WatchFolderEngine(() => _now, p => p != _locked) { Settings = () => _settings };
             var host = new WatchHostParts
             {
                 Clock = () => _now, After = After, Post = _posted.Enqueue, Background = _background.Add,
@@ -227,6 +264,16 @@ public sealed class WatchSequenceTests
             foreach (var w in _watchers.Where(w => !w.Disposed && Covers(w.Folder, path)).ToList()) w.Change(path);
         }
 
+        /// <summary>Many files of one folder arrive at once; the file another program keeps open changes too.</summary>
+        private void WriteMany()
+        {
+            var folder = _folders[_rng.Next(_folders.Length)];
+            var mine = _files.Where(f => Path.GetDirectoryName(f) == folder).ToList();
+            int count = _rng.Next(1, 26);
+            foreach (var path in mine.Skip(_rng.Next(mine.Count - count + 1)).Take(count).ToList()) Write(path);
+            Write(_locked);
+        }
+
         private void Delete(string path)
         {
             if (!_fs.Remove(path)) return;
@@ -278,7 +325,7 @@ public sealed class WatchSequenceTests
             // Sometimes a look at the waiting files has ended, but its result never reaches the host's thread.
             if (_rng.Next(3) == 0) RunOneInBackground(drain: false);
             var waiting = _engine.AllPending().Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            _owed.UnionWith(waiting.Where(_fs.ContainsKey)); // one that is gone is dropped
+            _owed.UnionWith(waiting.Where(p => _fs.ContainsKey(p) && p != _locked)); // one that is gone is dropped
             _owed.RemoveWhere(p => !Owned(p));
             Steps.Add("exit, waiting: " + string.Join(", ", waiting.Select(Name)));
             _w.Dispose();
