@@ -11,7 +11,8 @@ public sealed record RegistryValue(string Key, string? Name, string Value);
 
 /// <summary>
 /// The Explorer integration as data (snapshot-testable on Linux). The Windows app applies it under HKCU (per-user
-/// install) or HKLM (all-users install) and the uninstaller removes exactly <see cref="OwnedKeys"/>.
+/// install) or HKLM (all-users install, without the Run value: <see cref="ForScope"/>) and the uninstaller removes
+/// exactly <see cref="OwnedKeys"/>.
 /// No COM shell extension: classic verbs (Windows 11 shows them under "Show more options").
 /// </summary>
 public static class ShellRegistrationPlan
@@ -25,6 +26,11 @@ public static class ShellRegistrationPlan
     /// uninstaller remove the keys of every extension in it.</summary>
     public static IReadOnlyList<string> ArchiveExtensionsEverRegistered { get; } =
         [".osa", ".zip", ".7z", ".tar", ".gz", ".tgz", ".tbz", ".tbz2", ".bz2", ".xz", ".txz", ".zst", ".tzst"];
+
+    /// <summary>The features <paramref name="scope"/> may register: Start with Windows is a per-user Run value, so an
+    /// all-users ("machine") registration never writes one under HKLM.</summary>
+    public static ShellFeatures ForScope(string? scope, ShellFeatures features) =>
+        scope == "machine" ? features & ~ShellFeatures.Startup : features;
 
     /// <summary>The key of an extension's Osmium menu (never the extension's own default value or open-with keys).</summary>
     public static string MenuKey(string extension) => $@"{Classes}\SystemFileAssociations\{extension}\shell\Osmium";

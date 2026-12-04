@@ -286,7 +286,7 @@ internal static class Registration
             string exe = Environment.ProcessPath ?? Application.ExecutablePath;
             string icon = Path.Combine(AppContext.BaseDirectory, "icons", "archive.ico");
             var root = Root(scope);
-            foreach (var v in ShellRegistrationPlan.Build(exe, icon, features, quickProfiles))
+            foreach (var v in ShellRegistrationPlan.Build(exe, icon, ShellRegistrationPlan.ForScope(scope, features), quickProfiles))
             {
                 using var k = root.CreateSubKey(v.Key, writable: true);
                 k.SetValue(v.Name ?? "", v.Value);

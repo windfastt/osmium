@@ -17,6 +17,20 @@ public class TrayHostTests
     private static void WaitForJobs(TrayRig rig) =>
         rig.Until(() => rig.Host.Jobs.Snapshot().All(j => !j.IsActive), "the jobs to end");
 
+    /// <summary>Whatever copy runs (installed, portable or unpacked anywhere), starting it writes no Run value and no
+    /// Explorer key: they are written by setup, or when the user changes them in Settings or repairs them.</summary>
+    [Fact]
+    public void StartingWritesNeitherTheRunValueNorExplorerKeys()
+    {
+        using var rig = new TrayRig(s =>
+        {
+            s.General.StartWithWindows = true;
+            s.Integration.ContextMenu = true;
+            s.Integration.FileAssociation = true;
+        });
+        Assert.DoesNotContain(rig.Platform.Calls, c => c == "integration" || c.StartsWith("startup", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void EachVerbReachesTheJobManagerAsToday()
     {
