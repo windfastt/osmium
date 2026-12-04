@@ -329,13 +329,16 @@ public partial class LogPage : UserControl, IPage
         if (TopLevel.GetTopLevel(this)?.Clipboard is { } clipboard) await clipboard.SetTextAsync(text);
     }
 
+    /// <summary>The file name Save as suggests: the date by the Gregorian calendar under every regional setting.</summary>
+    internal static string SuggestedName(DateTime now) => string.Create(CultureInfo.InvariantCulture, $"osmium-log-{now:yyyyMMdd-HHmmss}.txt");
+
     /// <summary>Saves the lines shown to a file the user picks. The text goes to a temporary file beside it first, so a
     /// failed save never leaves a part of the log looking like all of it.</summary>
     internal async Task SaveAsync(string? path = null)
     {
         string text = TextOf(selection: false);
         if (text.Length == 0) return;
-        path ??= await Ui.PickSaveFileAsync("Save the log as", $"osmium-log-{DateTime.Now:yyyyMMdd-HHmmss}.txt", [new FileType("Text file", ["*.txt"])]);
+        path ??= await Ui.PickSaveFileAsync("Save the log as", SuggestedName(DateTime.Now), [new FileType("Text file", ["*.txt"])]);
         if (path is null) return;
         string temp = path + "." + Guid.NewGuid().ToString("N")[..8] + ".tmp";
         try

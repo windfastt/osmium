@@ -17,6 +17,19 @@ public class LogPageTests
 {
     public static TheoryData<string> Themes => new() { "light", "dark" };
 
+    [Fact]
+    public void TheNameSuggestedForSavingUsesTheGregorianCalendarUnderEveryRegionalSetting()
+    {
+        var before = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            // Arabic (Saudi Arabia) dates by the Umm al-Qura calendar: 2026 is 1448 there.
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-SA");
+            Assert.Equal("osmium-log-20261203-094100.txt", LogPage.SuggestedName(Start));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = before; }
+    }
+
     private static readonly DateTime Start = new(2026, 12, 3, 9, 41, 0, DateTimeKind.Local);
 
     private static LogEntry E(int i, string level = "info", string? message = null) =>
