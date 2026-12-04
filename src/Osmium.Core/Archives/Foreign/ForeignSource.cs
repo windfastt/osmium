@@ -44,8 +44,8 @@ internal abstract class ForeignSource : IArchiveSource
     private IReadOnlyList<ArchiveDetail>? _details;
 
     private static readonly AsyncLocal<Action<long, long>?> CountedSeam = new();
-    /// <summary>For tests (this async flow only): called when an operation ends with what <see cref="DecodedBeyond"/>
-    /// counted before the start and every byte the limits counted while it ran.</summary>
+    /// <summary>For tests (this async flow only): called when an operation ends with what the check before the start
+    /// counted (the declared sizes and <see cref="DecodedBeyond"/>) and every byte the limits counted while it ran.</summary>
     internal static Action<long, long>? CountedOverride { get => CountedSeam.Value; set => CountedSeam.Value = value; }
 
     protected ForeignSource(string path, ArchiveOpenOptions options)
@@ -289,7 +289,7 @@ internal abstract class ForeignSource : IArchiveSource
             throw;
         }
         var result = sink.Result();
-        CountedOverride?.Invoke(beyond, guard.Output);
+        CountedOverride?.Invoke(LimitGuard.Add(declared, beyond), guard.Output);
         reporter.Final();
         return result;
     }

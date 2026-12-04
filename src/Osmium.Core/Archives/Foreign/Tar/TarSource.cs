@@ -19,6 +19,11 @@ internal sealed class TarSource : ForeignSource
     private StreamLayout? _layout;
     private int _links, _specials;
     private bool _trailing;
+    // Where the data of each listed entry starts in the decoded stream (after its header, the metadata records before
+    // it and any sparse map), and the length of the whole decoded stream: what a pass reads up to an entry's end, and
+    // what a full pass reads, exactly. Set with a complete listing.
+    private List<long>? _dataStarts;
+    private long _decodedLength;
 
     private TarSource(string path, StreamCompression compression, ArchiveOpenOptions options) : base(path, options)
     {
@@ -62,11 +67,13 @@ internal sealed class TarSource : ForeignSource
         var guard = new LimitGuard(Options.Limits, FileLength, ct);
         long lastReport = 0;
         var entries = new List<ForeignEntry>();
+        var starts = new List<long>();
         long nameChars = 0;
         long read = 0;
-        Pass(guard, n => read = n, (reader, header) =>
+        long length = Pass(guard, n => read = n, (reader, header) =>
         {
             entries.Add(Make(header, entries.Count, ref nameChars));
+            starts.Add(reader.Position);
             long now = Environment.TickCount64;
             if (Options.ListingProgress is { } p && now - lastReport >= 50)
             {
@@ -77,11 +84,19 @@ internal sealed class TarSource : ForeignSource
         }, onEnd: null);
         if (_trailing) OpenWarnings.Add("data after the end of the TAR archive was ignored");
         Options.ListingProgress?.Report(FileLength);
+        Listed(entries, starts, length);
+    }
+
+    private void Listed(List<ForeignEntry> entries, List<long> starts, long length)
+    {
+        _dataStarts = starts;
+        _decodedLength = length;
         SetEntries(entries, complete: true);
     }
 
-    /// <summary>Reads the archive once: <paramref name="visit"/> for each header (false stops), then the end checks.</summary>
-    private void Pass(LimitGuard guard, Action<long> onRead, Func<TarHeaderReader, TarHeader, bool> visit, Action<Exception>? onEnd)
+    /// <summary>Reads the archive once: <paramref name="visit"/> for each header (false stops), then the end checks.
+    /// Returns how many decoded bytes it read (-1 when stopped).</summary>
+    private long Pass(LimitGuard guard, Action<long> onRead, Func<TarHeaderReader, TarHeader, bool> visit, Action<Exception>? onEnd)
     {
         var slice = new FileSlice(_handle, 0, FileLength);
         slice.OnRead = n => onRead(slice.BytesRead);
@@ -93,13 +108,14 @@ internal sealed class TarSource : ForeignSource
             TarHeader? header = ForeignErrors.Guard(Name, reader.Next);
             if (header is null) break;
             LimitGuard.CheckEntryCount(++count, Options.Limits);
-            if (!visit(reader, header)) return;
+            if (!visit(reader, header)) return -1;
         }
         // The compression's own checks run when its end is read (gzip CRC and length, xz index, bzip2 stream CRC).
         try { reader.DrainToEnd(new byte[1 << 16]); }
         catch (Exception e) when (onEnd is not null && ForeignErrors.IsDecoderFailure(e)) { onEnd(e); }
         catch (Exception e) when (ForeignErrors.IsDecoderFailure(e)) { throw ForeignErrors.Damaged(Name, e); }
         _trailing |= reader.TrailingData;
+        return reader.Position;
     }
 
     private ForeignEntry Make(TarHeader h, int index, ref long nameChars)
@@ -144,6 +160,8 @@ internal sealed class TarSource : ForeignSource
     {
         bool complete = ItemsComplete;
         var listed = complete ? null : new List<ForeignEntry>();
+        var listedStarts = complete ? null : new List<long>();
+        long length = -1;
         var writer = op.Sink as GuardedExtractor;
         // The same decisions as the check before the start; when the listing was not complete, nothing was counted
         // before the start, and what the extraction wrote is asked of it.
@@ -156,12 +174,13 @@ internal sealed class TarSource : ForeignSource
         var pending = new List<(ForeignEntry Link, string Rel, bool Read)>();
         try
         {
-            Pass(op.Guard, read => op.Read(read - op.ArchiveBytesRead), (reader, header) =>
+            length = Pass(op.Guard, read => op.Read(read - op.ArchiveBytesRead), (reader, header) =>
             {
                 if (complete && index >= Entries.Count) throw new Osmium.Core.Pipeline.CorruptDataException("damaged data (the archive changed since it was opened)");
                 var e = complete ? Entries[index] : Make(header, index, ref nameChars);
                 index++;
                 listed?.Add(e);
+                listedStarts?.Add(reader.Position);
                 var decision = links.Next(e);
                 if (op.Selected(e) is not { } rel) return true;
                 if (e.HasData) unverified++;
@@ -203,7 +222,7 @@ internal sealed class TarSource : ForeignSource
         }
         // The files these links name come before them, so they are read even when the archive is damaged later on.
         if (pending.Count > 0) ServeLinks(op, pending);
-        if (listed is not null && !damaged) SetEntries(listed, complete: true);
+        if (listed is not null && !damaged) Listed(listed, listedStarts!, length);
         if (op.Sink is EntryTester && unverified > 0 && !damaged)
             op.Sink.Warn($"{Count(unverified)} file(s) have no stored checksum; the archive's structure was read completely"
                 + (_compression == StreamCompression.None ? "." : $" and its {StreamCodecs.Name(_compression)} checks passed."));
@@ -245,29 +264,31 @@ internal sealed class TarSource : ForeignSource
         }
     }
 
-    /// <summary>What an extraction decodes for hard links, decided as the run decides it (<see cref="TarLinks"/>): a
-    /// copy of a file it writes, its size again; and for links whose file it does not write, one more pass over the
-    /// archive up to the furthest such file, with at least one 512-byte header for each entry before it and the
-    /// padding of their data. A test makes neither: it hands links on without data.</summary>
+    /// <summary>What an operation decodes beyond the selected files' sizes, from where each entry lies in the decoded
+    /// stream (so headers, metadata records, sparse maps, padding and the data of entries of any type all count):
+    /// the main pass reads the whole stream. An extraction also copies files for hard links, as the run decides it
+    /// (<see cref="TarLinks"/>): a copy of a file it writes is that file's size again, and links to files it does not
+    /// write make one more pass, from the start to the end of the furthest such file's data. A test hands links on
+    /// without data.</summary>
     protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten, bool writes)
     {
-        if (!writes) return 0;
+        if (_dataStarts is not { } starts) return 0;
+        long sizes = 0;
+        foreach (int i in counted) sizes = LimitGuard.Add(sizes, SizeOf(i));
+        long work = Math.Max(0, _decodedLength - sizes);
+        if (!writes) return work;
         var selected = chosen.Select(e => e.Index).ToHashSet();
         var links = new TarLinks(e => selected.Contains(e.Index), notWritten, writes);
         int furthest = -1;
-        long work = 0;
         foreach (var e in Entries)
         {
             var d = links.Next(e);
             if (d.Step is TarLinks.Step.Copy or TarLinks.Step.CopyOfSecondPass) work = LimitGuard.Add(work, SizeOf(d.Target));
             else if (d.Step == TarLinks.Step.SecondPass) furthest = Math.Max(furthest, d.Target);
         }
-        if (furthest < 0) return work;
-        work = LimitGuard.Add(work, SizeOf(furthest));
-        for (int i = 0; i < furthest; i++) work = LimitGuard.Add(work, (SizeOf(i) + 511) / 512 * 512);
-        return LimitGuard.Add(work, 512L * (furthest + 1));
+        return furthest < 0 ? work : LimitGuard.Add(work, LimitGuard.Add(starts[furthest], SizeOf(furthest)));
 
-        long SizeOf(int index) => Entries[index].HasData ? Math.Clamp(Entries[index].Size ?? 0, 0, long.MaxValue - 511) : 0;
+        long SizeOf(int index) => Entries[index].HasData ? Math.Max(0, Entries[index].Size ?? 0) : 0;
     }
 
     /// <summary>The data of the entry at <paramref name="index"/>, from a second pass over the archive (its bytes

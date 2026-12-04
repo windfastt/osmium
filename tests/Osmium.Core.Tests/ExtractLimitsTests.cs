@@ -433,65 +433,75 @@ public class ExtractLimitsTests
     [Fact]
     public void EveryShapeOfTarHardLinksIsCountedBeforeTheStartAsTheExtractionReadsIt()
     {
-        // A file before (never chosen); the file the links name (not chosen, chosen, chosen and already there, or
-        // chosen but refused for its name); up to three hard links, each not chosen, chosen, or chosen and already
-        // there, each after the first naming the file or the link before it (chains of up to two links); and a file
-        // after. Extracted with Skip or Overwrite (only Skip looks at what is there), and tested. What the check before
-        // the start adds for the links must be exactly what the run decodes beyond its one pass over the archive:
-        // these names take one header each, so there is no slack.
+        // An entry first, never chosen: a file, or a volume header that carries data. Then the file the links name (not
+        // chosen, chosen, chosen and already there, or chosen but too deep for the extraction's limit, which still
+        // reads it for links), named by a PAX record after a volume header. Then up to three hard links, each not
+        // chosen, chosen, or chosen and already there, each after the first naming the file or the link before it
+        // (chains of up to two links; three links only with Overwrite), and a file after. No size is a multiple of
+        // 512. Extracted with Skip or Overwrite (only Skip looks at what is there), and tested. What the check before
+        // the start counts must be exactly what the run reads: the listing knows where every entry ends in the
+        // stream, so there is no slack.
         using var t = new TempDir();
-        const int Size = 2048;
+        const int Size = 2000;
         var unlimited = NoReserve with { AllowLargeExpansion = true };
         var wrong = new List<string>();
-        int cases = 0;
-        foreach (var target in new[] { "not chosen", "chosen", "there", "refused" })
-            for (int n = 0; n <= 3; n++)
-                foreach (var states in Combinations(3, n))
-                    foreach (var chain in Combinations(2, Math.Max(0, n - 1)))
-                        foreach (var mode in new[] { "Skip", "Overwrite", "Test" })
-                        {
-                            if (mode != "Skip" && (target == "there" || states.Contains(2))) continue;
-                            if (mode == "Test" && n > 2) continue;
-                            cases++;
-                            string file = target == "refused" ? "CON" : "f";
-                            var tar = new List<byte>(RawTar.Entry(RawTar.Header("a.bin", size: 512), new byte[512]));
-                            tar.AddRange(RawTar.Entry(RawTar.Header(file, size: Size), [.. Enumerable.Range(0, Size).Select(i => (byte)i)]));
-                            for (int i = 0; i < n; i++)
-                                tar.AddRange(RawTar.Entry(RawTar.Header($"l{i + 1}", '1', link: i > 0 && chain[i - 1] == 1 ? $"l{i}" : file), []));
-                            tar.AddRange(RawTar.Entry(RawTar.Header("z.bin", size: 512), new byte[512]));
-                            tar.AddRange(RawTar.End);
-                            string dir = P(t, cases.ToString(System.Globalization.CultureInfo.InvariantCulture));
-                            string dest = Path.Combine(dir, "out");
-                            Directory.CreateDirectory(dest);
-                            string path = Path.Combine(dir, "a.tar");
-                            File.WriteAllBytes(path, [.. tar]);
-                            var indices = new HashSet<int> { n + 2 };
-                            if (target != "not chosen") indices.Add(1);
-                            if (target == "there") File.WriteAllText(Path.Combine(dest, "f"), "old");
-                            for (int i = 0; i < n; i++)
+        int cases = 0, refusedButRead = 0;
+        foreach (var lead in new[] { "file", "volume" })
+            foreach (var target in new[] { "not chosen", "chosen", "there", "refused" })
+                for (int n = 0; n <= 3; n++)
+                    foreach (var states in Combinations(3, n))
+                        foreach (var chain in Combinations(2, Math.Max(0, n - 1)))
+                            foreach (var mode in new[] { "Skip", "Overwrite", "Test" })
                             {
-                                if (states[i] != 0) indices.Add(i + 2);
-                                if (states[i] == 2) File.WriteAllText(Path.Combine(dest, $"l{i + 1}"), "old");
+                                if (mode != "Skip" && (target == "there" || states.Contains(2))) continue;
+                                if (mode != "Overwrite" && n > 2) continue;
+                                cases++;
+                                string file = target == "refused" ? "d/f" : "f";
+                                var tar = new List<byte>(lead == "file"
+                                    ? RawTar.Entry(RawTar.Header("a.bin", size: 700), [.. Enumerable.Repeat((byte)1, 700)])
+                                    : RawTar.Entry(RawTar.Header("volume", 'V', size: 1000), [.. Enumerable.Repeat((byte)2, 1000)]));
+                                if (lead == "volume") tar.AddRange(RawTar.Pax(("path", file)));
+                                tar.AddRange(RawTar.Entry(RawTar.Header(lead == "volume" ? "other" : file, size: Size), [.. Enumerable.Range(0, Size).Select(i => (byte)i)]));
+                                for (int i = 0; i < n; i++)
+                                    tar.AddRange(RawTar.Entry(RawTar.Header($"l{i + 1}", '1', link: i > 0 && chain[i - 1] == 1 ? $"l{i}" : file), []));
+                                tar.AddRange(RawTar.Entry(RawTar.Header("z.bin", size: 300), new byte[300]));
+                                tar.AddRange(RawTar.End);
+                                string dir = P(t, cases.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                                string dest = Path.Combine(dir, "out");
+                                Directory.CreateDirectory(dest);
+                                string path = Path.Combine(dir, "a.tar");
+                                File.WriteAllBytes(path, [.. tar]);
+                                var indices = new HashSet<int> { n + 2 };
+                                if (target != "not chosen") indices.Add(1);
+                                if (target == "there") File.WriteAllText(Path.Combine(dest, "f"), "old");
+                                for (int i = 0; i < n; i++)
+                                {
+                                    if (states[i] != 0) indices.Add(i + 2);
+                                    if (states[i] == 2) File.WriteAllText(Path.Combine(dest, $"l{i + 1}"), "old");
+                                }
+                                var limits = target == "refused" ? unlimited with { MaxPathDepth = 1 } : unlimited;
+                                long before = -1, counted = -1;
+                                ForeignSource.CountedOverride = (b, c) => (before, counted) = (b, c);
+                                try
+                                {
+                                    using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = unlimited }, Ct);
+                                    var res = mode == "Test"
+                                        ? s.Test(item => indices.Contains(item.Index), null, Ct)
+                                        : s.Extract(dest, new ArchiveExtractRequest
+                                        {
+                                            Indices = indices, Limits = limits, Overwrite = mode == "Skip" ? OverwriteMode.Skip : OverwriteMode.Overwrite,
+                                        }, null, Ct);
+                                    Assert.Equal(0, res.FilesFailed);
+                                }
+                                finally { ForeignSource.CountedOverride = null; }
+                                if (target == "refused" && mode != "Test" && counted > tar.Count) refusedButRead++;
+                                string shape = $"{mode}, {lead} first, file {target}, links [{string.Join(", ", states.Select((st, i) =>
+                                    $"{(st == 0 ? "not chosen" : st == 1 ? "chosen" : "there")} to {(i > 0 && chain[i - 1] == 1 ? $"l{i}" : "the file")}"))}]";
+                                if (before != counted) wrong.Add($"{shape}: counted {before} before the start, read {counted}");
                             }
-                            long before = -1, counted = -1;
-                            ForeignSource.CountedOverride = (b, c) => (before, counted) = (b, c);
-                            try
-                            {
-                                using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = unlimited }, Ct);
-                                var res = mode == "Test"
-                                    ? s.Test(item => indices.Contains(item.Index), null, Ct)
-                                    : s.Extract(dest, new ArchiveExtractRequest
-                                    {
-                                        Indices = indices, Limits = unlimited, Overwrite = mode == "Skip" ? OverwriteMode.Skip : OverwriteMode.Overwrite,
-                                    }, null, Ct);
-                                Assert.Equal(0, res.FilesFailed);
-                            }
-                            finally { ForeignSource.CountedOverride = null; }
-                            string shape = $"{mode}, file {target}, links [{string.Join(", ", states.Select((st, i) =>
-                                $"{(st == 0 ? "not chosen" : st == 1 ? "chosen" : "there")} to {(i > 0 && chain[i - 1] == 1 ? $"l{i}" : "the file")}"))}]";
-                            if (before != counted - tar.Count) wrong.Add($"{shape}: counted {before} before the start, read {counted - tar.Count}");
-                        }
-        Assert.InRange(cases, 300, 800);
+        Assert.InRange(cases, 500, 1200);
+        // The file refused for its depth is still read by the pass after the main one, for the links that name it.
+        Assert.True(refusedButRead > 0);
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {cases} shapes:\n" + string.Join("\n", wrong.Take(40)));
     }
 
