@@ -50,6 +50,16 @@ function Uninstall([string] $dir, [string] $log = (Join-Path $work 'uninstall.lo
 function RegValue([string] $hive, [string] $key, [string] $name) {
     (Get-ItemProperty "${hive}:\$key" -Name $name -ErrorAction SilentlyContinue).$name
 }
+# Starts a process that holds $file open for reading (sharing reading only), and returns it once the file is open.
+function StartHolder([string] $file) {
+    $marker = Join-Path $work ('holder-' + [guid]::NewGuid().ToString('N'))
+    $hold = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes(
+        "`$f = [IO.File]::Open('$file', 'Open', 'Read', 'Read'); Set-Content -LiteralPath '$marker' 'open'; Start-Sleep -Seconds 600; `$f.Dispose()"))
+    $p = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -EncodedCommand $hold"
+    for ($i = 0; $i -lt 120 -and -not (Test-Path $marker) -and -not $p.HasExited; $i++) { Start-Sleep -Milliseconds 500 }
+    if (-not (Test-Path $marker)) { throw "the process holding $file did not open it" }
+    $p
+}
 function FirewallRules([string] $name) { @(Get-NetFirewallRule -DisplayName $name -ErrorAction SilentlyContinue) }
 function RuleProgram($rule) { ($rule | Get-NetFirewallApplicationFilter).Program }
 
@@ -146,7 +156,7 @@ function SystemRun([string] $label, [string] $exe, [string] $arguments, [string]
         } while (($state -eq 'Running' -or $info.LastTaskResult -eq 0x41303 -or $info.LastTaskResult -eq 0x41301) -and (Get-Date) -lt $deadline)
         Write-Host "  as SYSTEM: exited with $($info.LastTaskResult)"
         if (Test-Path $log) {
-            Get-Content $log | Where-Object { $_ -match 'Closing Osmium|Osmium was closed|PrepareToInstall|Uninstall stopped|RestartManager|in use' } | ForEach-Object { Write-Host "    $_" }
+            Get-Content $log | Where-Object { $_ -match 'close-running|files-in-use|Osmium was closed|PrepareToInstall|Uninstall stopped|RestartManager|in use' } | ForEach-Object { Write-Host "    $_" }
             Get-Content $log -Tail 15 | ForEach-Object { Write-Host "    $_" }
         }
         $info.LastTaskResult
@@ -169,9 +179,17 @@ Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Osmi
 
 # 6b. Silently as SYSTEM while another program holds a file in the folder: setup stops before changing anything.
 $held = Join-Path $allUsersDir 'osmium.exe'
-$hold = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$f = [IO.File]::Open('$held', 'Open', 'Read', 'Read'); Start-Sleep -Seconds 600; `$f.Dispose()"))
-$holder = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -EncodedCommand $hold"
-Start-Sleep -Seconds 3
+$holder = StartHolder $held
+# Each check finds the file in use on its own: the open check names the file, Restart Manager the process.
+$checks = @(
+    @{ Script = 'close-running.ps1'; Arguments = @('-Tray', 'Osmium.App.exe'); Finds = "in use: $held" },
+    @{ Script = 'files-in-use.ps1'; Arguments = @(); Finds = 'used by: ' })
+foreach ($check in $checks) {
+    $out = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $allUsersDir $check.Script) -Folder $allUsersDir @($check.Arguments))
+    $exit = $LASTEXITCODE
+    $out | ForEach-Object { Write-Host "    $($check.Script): $_" }
+    Check ($exit -eq 1 -and @($out | Where-Object { $_ -like "$($check.Finds)*" }).Count -gt 0) "$($check.Script) finds the file in use on its own (exit code $exit)"
+}
 $before = (Get-Item (Join-Path $allUsersDir 'unins000.dat')).LastWriteTimeUtc
 $log = Join-Path $work 'setup-system-in-use.log'
 try {
@@ -181,12 +199,11 @@ try {
 }
 Check ($code -eq 7) 'setup stops with exit code 7 when a file stays in use'
 Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch "in use: $held" -Quiet)) 'the log names the file in use'
+Check ((Test-Path $log) -and -not (Select-String -LiteralPath $log -SimpleMatch 'Installing the file.' -Quiet)) 'setup copied no file'
 Check ((Get-Item (Join-Path $allUsersDir 'unins000.dat')).LastWriteTimeUtc -eq $before) 'nothing in the installation was changed'
 
 # 7. An all-users uninstall while another program holds a file in the folder deletes nothing.
-$hold = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$f = [IO.File]::Open('$held', 'Open', 'Read', 'Read'); Start-Sleep -Seconds 600; `$f.Dispose()"))
-$holder = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -EncodedCommand $hold"
-Start-Sleep -Seconds 3
+$holder = StartHolder $held
 $log = Join-Path $work 'uninstall-in-use.log'
 try {
     $code = Uninstall $allUsersDir $log

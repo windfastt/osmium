@@ -86,8 +86,10 @@ Source: "..\assets\archive.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\assets\osmium.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "close-running.ps1"; Flags: dontcopy
-; The uninstaller holds no packed files: an all-users install keeps its own copy, in a folder only administrators change.
+Source: "files-in-use.ps1"; Flags: dontcopy
+; The uninstaller holds no packed files: an all-users install keeps its own copies, in a folder only administrators change.
 Source: "close-running.ps1"; DestDir: "{app}"; Flags: ignoreversion; Check: IsAdminInstallMode
+Source: "files-in-use.ps1"; DestDir: "{app}"; Flags: ignoreversion; Check: IsAdminInstallMode
 
 [Icons]
 Name: "{autoprograms}\Osmium"; Filename: "{app}\{#AppExe}"; AppUserModelID: "Osmium.Desktop"; Comment: "Maximum-ratio file compressor"
@@ -282,52 +284,67 @@ begin
       'Uninstall it (Settings, Apps), then run this setup again.';
 end;
 
-{ An all-users install may be in use in any user's session. Setup run as SYSTEM (a managed deployment) cannot close it
-  with Restart Manager, which does not close programs in another session, and a file still in use part way through the
-  copy would leave two versions in the folder. So before any file is touched, close-running.ps1 asks each tray started
-  from the folder to quit as the user it runs for (it cancels running jobs as its Exit does), and checks that nothing
-  holds a file there any more. If something does, or the check cannot run, setup stops here with nothing changed:
-  exit code 7, and the log names what is in use. }
-function CloseRunning(ScriptFile, Skip: String): String;
+{ Runs one of the scripts in ScriptDir on the installation folder and logs what it says; true when it exits with 0.
+  Problems collects the lines that name what is in use or what failed. }
+function RunCheck(ScriptDir, ScriptName, Params: String; var Problems: String): Boolean;
 var
   Output: TExecOutput;
   Code, I: Integer;
-  Line, Left: String;
+  Line: String;
 begin
-  Result := '';
   if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptFile + '" -Folder "' + ExpandConstant('{app}') +
-    '" -Tray "{#AppExe}" -Skip "' + Skip + '"', '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptDir + '\' + ScriptName + '" -Folder "' +
+    ExpandConstant('{app}') + '" ' + Params, '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
     Code := -1;
-  Left := '';
   for I := 0 to GetArrayLength(Output.StdOut) - 1 do
   begin
     Line := Output.StdOut[I];
-    Log('Closing Osmium: ' + Line);
+    Log(ScriptName + ': ' + Line);
     if Pos('closed: ', Line) = 1 then
     begin
       if Closed <> '' then Closed := Closed + ', ';
       Closed := Closed + Copy(Line, 9, Length(Line) - 8);
     end
-    else if Line <> '' then
-      Left := Left + #13#10 + Line;
+    else if (Pos('in use: ', Line) = 1) or (Pos('running: ', Line) = 1) or (Pos('used by: ', Line) = 1) or
+      (Pos('not asked: ', Line) = 1) or (Pos('failed: ', Line) = 1) then
+      Problems := Problems + #13#10 + Line;
   end;
   for I := 0 to GetArrayLength(Output.StdErr) - 1 do
-    Log('Closing Osmium (error): ' + Output.StdErr[I]);
-  Log('Closing Osmium: exit code ' + IntToStr(Code));
-  if Code = 1 then
-    Result := 'Osmium is in use and could not be closed, so nothing was changed. Close Osmium and every program ' +
-      'using its files for all signed-in users, then try again.' + Left
-  else if Code <> 0 then
-    Result := 'Osmium could not check whether its files are in use, so nothing was changed.' + Left;
+    Log(ScriptName + ' (error): ' + Output.StdErr[I]);
+  Log(ScriptName + ': exit code ' + IntToStr(Code));
+  Result := Code = 0;
+  if (Code <> 0) and (Code <> 1) and (Problems = '') then
+    Problems := #13#10 + ScriptName + ' could not run (exit code ' + IntToStr(Code) + ').';
 end;
 
+{ The folder may change only when both checks find nothing: close-running.ps1 closes each user's Osmium and opens every
+  file without sharing, then files-in-use.ps1 asks Windows' Restart Manager, independently, whether any process in any
+  session uses a file there. Skip names files directly in the folder that both leave out. Returns why not, or ''. }
+function CloseRunning(ScriptDir, Skip: String): String;
+var
+  Problems: String;
+begin
+  Result := '';
+  Problems := '';
+  if RunCheck(ScriptDir, 'close-running.ps1', '-Tray "{#AppExe}" -Skip "' + Skip + '"', Problems) and
+     RunCheck(ScriptDir, 'files-in-use.ps1', '-Skip "' + Skip + '"', Problems) then
+    Exit;
+  Result := 'Osmium is in use and could not be closed, or setup could not check, so nothing was changed. Close Osmium ' +
+    'and every program using its files for all signed-in users, then try again.' + Problems;
+end;
+
+{ An all-users install may be in use in any user's session. Setup run as SYSTEM (a managed deployment) cannot close it
+  with Restart Manager, which does not close programs in another session, and a file still in use part way through the
+  copy would leave two versions in the folder. So before any file is touched, CloseRunning closes each user's Osmium
+  and checks twice that nothing holds a file there any more. If something does, or a check cannot run, setup stops here
+  with nothing changed: exit code 7, and the log names what is in use. }
 function CloseRunningCopies(): String;
 begin
   Result := '';
   if not DirExists(ExpandConstant('{app}')) then Exit;
   ExtractTemporaryFile('close-running.ps1');
-  Result := CloseRunning(ExpandConstant('{tmp}\close-running.ps1'), '');
+  ExtractTemporaryFile('files-in-use.ps1');
+  Result := CloseRunning(ExpandConstant('{tmp}'), '');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -354,9 +371,10 @@ var
   Problem: String;
 begin
   Result := True;
-  if IsAdminInstallMode and FileExists(ExpandConstant('{app}\close-running.ps1')) then
+  if IsAdminInstallMode and FileExists(ExpandConstant('{app}\close-running.ps1')) and
+     FileExists(ExpandConstant('{app}\files-in-use.ps1')) then
   begin
-    Problem := CloseRunning(ExpandConstant('{app}\close-running.ps1'), 'unins*,close-running.ps1');
+    Problem := CloseRunning(ExpandConstant('{app}'), 'unins*,close-running.ps1,files-in-use.ps1');
     if Problem <> '' then
     begin
       Log('Uninstall stopped: ' + Problem);

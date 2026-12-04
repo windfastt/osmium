@@ -13,7 +13,8 @@
   the folder whose names match a pattern in -Skip (comma separated, wildcards allowed) are left out: the uninstaller
   runs from the folder, and this script may too.
 
-  Output lines: "closed: <user>" for each user whose Osmium was asked to quit and did; "in use: <file>" and
+  Output lines: "closed: <user>" for each user whose Osmium was asked to quit and did; "checked: <n> files";
+  "in use: <file>" and
   "running: <program> (<id>) for <user> in session <n>" for what is left. Exit code 0: nothing holds a file in the
   folder. 1: something does. 2: this script failed.
 #>
@@ -70,6 +71,7 @@ try {
         $file = $_
         -not ($file.DirectoryName.TrimEnd('\') + '\' -eq $dir -and @($patterns | Where-Object { $file.Name -like $_ }).Count -gt 0)
     })
+    Write-Output "checked: $($files.Count) files"
     $busy = @()
     for ($try = 1; $try -le 5; $try++) {
         $busy = @()

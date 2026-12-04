@@ -213,7 +213,7 @@ public partial class InstallerSyncTests
         string prepare = Body(iss, "PrepareToInstall");
         Assert.Contains("if IsAdminInstallMode then Result := CloseRunningCopies() else StopRunning();", prepare, StringComparison.Ordinal);
         Assert.Contains("ExtractTemporaryFile('close-running.ps1');", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
-        Assert.Contains("ExecAndCaptureOutput(", Body(iss, "CloseRunning"), StringComparison.Ordinal);
+        Assert.Contains("ExecAndCaptureOutput(", Body(iss, "RunCheck"), StringComparison.Ordinal);
         Assert.Contains("Log('Osmium was closed for ' + Closed", Body(iss, "CurStepChanged"), StringComparison.Ordinal);
 
         string script = RepoFile("installer", "close-running.ps1");
@@ -234,9 +234,46 @@ public partial class InstallerSyncTests
         string iss = Script();
         Assert.Contains("Source: \"close-running.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion; Check: IsAdminInstallMode", iss, StringComparison.Ordinal);
         string init = Body(iss, "InitializeUninstall");
-        Assert.Contains("CloseRunning(ExpandConstant('{app}\\close-running.ps1'), 'unins*,close-running.ps1')", init, StringComparison.Ordinal);
+        Assert.Contains("CloseRunning(ExpandConstant('{app}'), 'unins*,close-running.ps1,files-in-use.ps1')", init, StringComparison.Ordinal);
         Assert.Contains("Result := False;", init, StringComparison.Ordinal);
-        Assert.Contains("CloseRunning(ExpandConstant('{tmp}\\close-running.ps1'), '')", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("CloseRunning(ExpandConstant('{tmp}'), '')", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
         Assert.Contains("[string] $Skip = ''", RepoFile("installer", "close-running.ps1"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void RestartManagerMustFindNoProgramUsingTheFolderBeforeAnythingChanges()
+    {
+        // A second check, independent of the open check: Windows' Restart Manager lists every process using a file in
+        // the folder, in any session. Setup and uninstall go on only when both find nothing.
+        string iss = Script();
+        Assert.Contains("Source: \"files-in-use.ps1\"; Flags: dontcopy", iss, StringComparison.Ordinal);
+        Assert.Contains("Source: \"files-in-use.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion; Check: IsAdminInstallMode", iss, StringComparison.Ordinal);
+        string close = Body(iss, "CloseRunning");
+        int open = close.IndexOf("'close-running.ps1'", StringComparison.Ordinal);
+        int rm = close.IndexOf("'files-in-use.ps1'", StringComparison.Ordinal);
+        Assert.True(open >= 0 && rm > open, "Restart Manager is not asked after the open check");
+        Assert.Contains("ExtractTemporaryFile('files-in-use.ps1');", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("'unins*,close-running.ps1,files-in-use.ps1'", Body(iss, "InitializeUninstall"), StringComparison.Ordinal);
+
+        string script = RepoFile("installer", "files-in-use.ps1");
+        foreach (var call in new[] { "RmStartSession", "RmRegisterResources", "RmGetList", "RmEndSession" })
+            Assert.Contains(call, script, StringComparison.Ordinal);
+        Assert.DoesNotContain("RmShutdown", script, StringComparison.Ordinal);
+        Assert.Contains("checked: ", RepoFile("installer", "close-running.ps1"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void EveryRoutineInTheCodeEndsBeforeTheNextBegins()
+    {
+        // At the top level of [Code], a routine's closing "end;" is followed only by a comment, a declaration or the end.
+        string code = Script()[Script().IndexOf("\n[Code]\n", StringComparison.Ordinal)..];
+        var lines = code.Split('\n');
+        for (int i = 0; i < lines.Length; i++)
+        {
+            if (lines[i] != "end;") continue;
+            string next = lines.Skip(i + 1).FirstOrDefault(l => l.Trim().Length > 0) ?? "";
+            Assert.True(next.Length == 0 || Regex.IsMatch(next, @"^(?:\{|function |procedure |var$|const$)"),
+                $"line {i + 1} of [Code] ends a routine, and then comes: {next}");
+        }
     }
 }
