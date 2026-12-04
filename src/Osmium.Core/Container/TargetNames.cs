@@ -135,6 +135,8 @@ internal sealed partial class TargetNames
                     default: path = FreeName(path, folder: false); break;
                 }
             }
+            // Nothing there yet, but Explorer would read it in such a folder: it gets a free name in every mode.
+            else if (CustomizedFolderFile(path)) path = FreeName(path, folder: false);
         }
         _files.Add(path);
         return new(Outcome.Planned, path, replaces, !_names.Equals(path, own), null);
@@ -158,11 +160,14 @@ internal sealed partial class TargetNames
     }
 
     /// <summary>Windows: <paramref name="path"/> is the desktop.ini of a folder that is ReadOnly or System, which
-    /// Explorer reads to customise the folder (its icon can be a path on another computer). An archive never replaces it.</summary>
+    /// Explorer reads to customise the folder (its icon can be a path on another computer). An archive never writes
+    /// one there under that name, nor replaces one. A folder not made yet is made by this run, never ReadOnly or System;
+    /// one whose attributes cannot be read counts as customised.</summary>
     private static bool CustomizedFolderFile(string path)
     {
         if (!OperatingSystem.IsWindows() || !string.Equals(Path.GetFileName(path), "desktop.ini", StringComparison.OrdinalIgnoreCase)) return false;
         try { return (File.GetAttributes(Path.GetDirectoryName(path)!) & (FileAttributes.ReadOnly | FileAttributes.System)) != 0; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 

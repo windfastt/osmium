@@ -451,9 +451,14 @@ internal sealed class GuardedExtractor : IEntrySink
         // on folders this run created.
         foreach (var (e, path) in _dirEntries.OrderByDescending(d => d.Path.Length))
         {
+            // Each on its own: a time the file system refuses does not keep Hidden from being set.
             try
             {
                 if (_request.RestoreTimes && e.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(path, Clamp(m));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            try
+            {
                 if (_request.RestoreAttributes && OperatingSystem.IsWindows() && e.Hidden)
                     File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.Hidden);
             }

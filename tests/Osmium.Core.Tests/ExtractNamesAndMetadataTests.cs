@@ -191,6 +191,32 @@ public class ExtractNamesAndMetadataTests
     }
 
     [Fact]
+    public void ATimeTheFileSystemRefusesStillLeavesTheAttributesSet()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "File attributes such as Hidden exist on Windows only, and only Windows refuses times before 1601.");
+        using var t = new TempDir();
+        var before1601 = new DateTime(1500, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        string file = P(t, "f.txt"), folder = P(t, "d");
+        File.WriteAllText(file, "x");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            Extractor.ApplyFileMetadata(file, new ArchiveEntry
+            {
+                Path = "f.txt", ModifiedUtc = before1601, CreatedUtc = before1601, Attributes = FileAttributes.ReadOnly | FileAttributes.Hidden,
+            }, new ExtractOptions());
+            Assert.Equal(FileAttributes.ReadOnly | FileAttributes.Hidden, File.GetAttributes(file) & (FileAttributes.ReadOnly | FileAttributes.Hidden));
+            var entry = new ArchiveEntry { Path = "d", Kind = EntryKind.Directory, ModifiedUtc = before1601, Attributes = FileAttributes.Directory | FileAttributes.Hidden };
+            Extractor.ApplyCreatedFolderMetadata([(entry, folder)], [folder], StringComparer.OrdinalIgnoreCase, new ExtractOptions());
+            Assert.True((File.GetAttributes(folder) & FileAttributes.Hidden) != 0);
+        }
+        finally
+        {
+            File.SetAttributes(file, FileAttributes.Normal);
+        }
+    }
+
+    [Fact]
     public void OverwriteNeverReplacesTheDesktopIniOfACustomisedFolder()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Explorer reads desktop.ini in a ReadOnly or System folder on Windows only.");
@@ -211,6 +237,65 @@ public class ExtractNamesAndMetadataTests
         {
             File.SetAttributes(dest, FileAttributes.Directory);
         }
+    }
+
+    [Theory]
+    [InlineData(OverwriteMode.Rename)]
+    [InlineData(OverwriteMode.Overwrite)]
+    [InlineData(OverwriteMode.Skip)]
+    [InlineData(OverwriteMode.Fail)]
+    public void AnArchivesDesktopIniGetsAFreeNameInACustomisedFolder(OverwriteMode mode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Explorer reads desktop.ini in a ReadOnly or System folder on Windows only.");
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("desktop.ini", Data("[.ShellClassInfo]\r\nIconResource=\\\\host\\share\\x.ico"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.SetAttributes(dest, FileAttributes.Directory | FileAttributes.ReadOnly);
+        try
+        {
+            // No desktop.ini there yet: the archive's would be read by Explorer under its own name, in every mode.
+            var res = Extract(archive, dest, new ExtractOptions { Overwrite = mode });
+            Assert.True(res.FilesOk == 1, string.Join("; ", res.Errors));
+            Assert.Equal(1, res.Renamed);
+            Assert.False(File.Exists(Path.Combine(dest, "desktop.ini")));
+            Assert.True(File.Exists(Path.Combine(dest, "desktop (2).ini")));
+        }
+        finally
+        {
+            File.SetAttributes(dest, FileAttributes.Directory);
+        }
+    }
+
+    [Fact]
+    public void ADesktopIniOfAnotherFormatGetsAFreeNameInASystemFolder()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Explorer reads desktop.ini in a ReadOnly or System folder on Windows only.");
+        using var s = new GuardedExtractorTests.Setup();
+        Directory.CreateDirectory(s.Out);
+        File.SetAttributes(s.Out, FileAttributes.Directory | FileAttributes.System);
+        try
+        {
+            var r = s.Extract([MemoryEntry.File("desktop.ini", "[.ShellClassInfo]")]);
+            Assert.Equal(1, r.FilesOk);
+            Assert.Equal(1, r.Renamed);
+            Assert.Equal(["desktop (2).ini"], s.FilesUnder());
+        }
+        finally
+        {
+            File.SetAttributes(s.Out, FileAttributes.Directory);
+        }
+    }
+
+    [Fact]
+    public void ADesktopIniKeepsItsNameInAnOrdinaryFolder()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("sub", null), ("sub/desktop.ini", Data("[.ShellClassInfo]"))]);
+        string dest = P(t, "out");
+        var res = Extract(archive, dest);
+        Assert.Equal(0, res.Renamed);
+        Assert.True(File.Exists(P(t, "out", "sub", "desktop.ini")));
     }
 
     [Fact]
