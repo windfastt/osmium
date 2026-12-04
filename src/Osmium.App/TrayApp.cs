@@ -29,7 +29,10 @@ internal sealed class TrayApp : ApplicationContext
     private readonly SynchronizationContext _ui;
     private readonly IpcServer _ipc;
     private readonly InvocationCoalescer _coalescer;
-    private readonly WatchFolderEngine _watch = new();
+    // This tray looks at the waiting files on its own thread and keeps no records across runs: a file that cannot be
+    // found is dropped at once, as before, rather than asking each time whether its folder can be reached (on a
+    // network folder that is away, that would stall the tray every settle time).
+    private readonly WatchFolderEngine _watch = new() { FolderReachable = _ => true };
     private readonly List<FileSystemWatcher> _watchers = [];
     private readonly List<JobSnapshot> _recentFinished = [];
     private CancellationTokenSource? _workerCts;
