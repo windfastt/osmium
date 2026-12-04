@@ -315,6 +315,7 @@ public static class RecycleCandidates
         var found = new List<(string Rel, FileInfo Info)>();
         var folders = new List<(string Rel, FileAttributes Attributes)>();
         if (Walk(dir, rules, found, folders) is { } problem) return problem;
+        // Never a root (Normalize refuses one), so a separator after it starts the paths below it.
         string prefix = full + Path.DirectorySeparatorChar;
         var listed = new HashSet<string>(StringComparer.Ordinal);
         var held = new List<Content>(found.Count);
@@ -480,7 +481,7 @@ public static class RecycleCandidates
         return null;
     }
 
-    private static bool IsInside(string path, string folder) => path.StartsWith(folder + Path.DirectorySeparatorChar, PathComparison);
+    private static bool IsInside(string path, string folder) => Archives.PathContainment.IsBelowByName(folder, path, PathComparison);
 
     private static string Describe(FileAttributes a, string kind = "file") =>
         (a & FileAttributes.Hidden) != 0 ? $" (a hidden {kind})" : (a & FileAttributes.System) != 0 ? $" (a system {kind})" : "";

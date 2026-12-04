@@ -29,7 +29,7 @@ public static partial class ModuleCheck
     {
         var shippedNames = new HashSet<string>(shipped, StringComparer.OrdinalIgnoreCase);
         var forbiddenNames = new HashSet<string>(forbidden, StringComparer.OrdinalIgnoreCase);
-        string windows = Path.TrimEndingDirectorySeparator(Path.GetFullPath(windowsFolder)) + Path.DirectorySeparatorChar;
+        string windows = Path.GetFullPath(windowsFolder);
         var findings = new List<ModuleFinding>();
         foreach (var raw in loaded.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -42,9 +42,9 @@ public static partial class ModuleCheck
                 if (!ProgramFiles.IsWholePath(path, programFolder, name))
                     findings.Add(new ModuleFinding(true, path, "a library Osmium ships, loaded from outside the program folder"));
             }
-            else if (isSystemName?.Invoke(name) == true && !path.StartsWith(windows, StringComparison.OrdinalIgnoreCase))
+            else if (isSystemName?.Invoke(name) == true && !Archives.PathContainment.IsBelowByName(windows, path))
                 findings.Add(new ModuleFinding(true, path, "a Windows library's name, loaded from outside Windows' folder"));
-            else if (!path.StartsWith(windows, StringComparison.OrdinalIgnoreCase)
+            else if (!Archives.PathContainment.IsBelowByName(windows, path)
                 && !string.Equals(Path.GetDirectoryName(path), Path.TrimEndingDirectorySeparator(Path.GetFullPath(programFolder)), StringComparison.OrdinalIgnoreCase))
                 findings.Add(new ModuleFinding(false, path, "loaded by the system from outside Windows' folder"));
         }

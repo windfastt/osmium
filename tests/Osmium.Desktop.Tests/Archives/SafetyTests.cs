@@ -121,6 +121,23 @@ public sealed class PathContainmentTests : IDisposable
     }
 
     [Fact]
+    public void ByNameADriveRootContainsItsPathsAndAFolderNotItsPrefixTwin()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(_root))!;
+        string x = Path.Combine(root, "x");
+        Assert.True(PathContainment.IsBelowByName(root, x));
+        Assert.True(PathContainment.IsBelowByName(root, Path.Combine(x, "a.txt")));
+        Assert.False(PathContainment.IsBelowByName(root, root));
+        Assert.True(PathContainment.IsBelowByName(x, Path.Combine(x, "a.txt")));
+        Assert.True(PathContainment.IsBelowByName(x + Path.DirectorySeparatorChar, Path.Combine(x, "a.txt")));
+        Assert.False(PathContainment.IsBelowByName(x, x));
+        Assert.False(PathContainment.IsBelowByName(x, Path.Combine(root, "x-y")));
+        Assert.False(PathContainment.IsBelowByName(x, Path.Combine(root, "x-y", "a.txt")));
+        Assert.False(PathContainment.IsBelowByName(x, Path.Combine(root, "X", "a.txt"), StringComparison.Ordinal));
+        Assert.True(PathContainment.IsBelowByName(x, Path.Combine(root, "X", "a.txt")));
+    }
+
+    [Fact]
     public void DotDotSegmentsAreResolved()
     {
         Assert.False(PathContainment.IsInside(Tmp, Path.Combine(Tmp, "..", "other")));
