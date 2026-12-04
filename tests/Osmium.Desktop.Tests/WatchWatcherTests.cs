@@ -83,7 +83,9 @@ public sealed class WatchWatcherTests : IDisposable
     private (long Size, DateTime Mtime)? Stat(string path) =>
         _files.Values.SelectMany(l => l).Where(f => f.Path == path).Select(f => ((long Size, DateTime Mtime)?)(f.Size, f.Mtime)).FirstOrDefault();
 
-    private (WatchFolderEngine Engine, WatchFolderWatchers Watchers) Start(params WatchFolderConfig[] folders)
+    private (WatchFolderEngine Engine, WatchFolderWatchers Watchers) Start(params WatchFolderConfig[] folders) => Start(null, folders);
+
+    private (WatchFolderEngine Engine, WatchFolderWatchers Watchers) Start(WatchRecords? records, params WatchFolderConfig[] folders)
     {
         _settings = new OsmiumSettings();
         _settings.Watch.Enabled = true;
@@ -98,7 +100,7 @@ public sealed class WatchWatcherTests : IDisposable
                 _watchers.Add(w);
                 return w;
             },
-            cfg => { _listings++; return _files[cfg.Path].ToList(); }, Stat);
+            cfg => { _listings++; return _files[cfg.Path].ToList(); }, Stat, records);
         watchers.Apply();
         return (engine, watchers);
     }
@@ -239,6 +241,113 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.Single(_log, l => l.Contains("listed twice", StringComparison.Ordinal));
         watchers.Apply();
         Assert.Single(_log, l => l.Contains("listed twice", StringComparison.Ordinal));
+    }
+
+    // ------------------------------------------------------------------ files that arrive while Osmium is closed
+
+    private string RecordsFile => Path.Combine(_root, "watch.json");
+
+    private void AddFile(WatchFolderConfig c, string name, DateTime mtime, DateTime ctime)
+    {
+        string path = Path.Combine(c.Path, name);
+        _files[c.Path].RemoveAll(f => f.Path == path);
+        _files[c.Path].Add(new WatchedFile(path, 100, mtime, ctime));
+    }
+
+    /// <summary>Osmium runs with <paramref name="c"/> watched for a minute, then stops.</summary>
+    private void OneRun(WatchFolderConfig c, Action<WatchFolderEngine, WatchFolderWatchers>? during = null)
+    {
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), c);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        during?.Invoke(engine, watchers);
+        watchers.Dispose();
+        _timers.Advance(TimeSpan.FromHours(1)); // closed
+    }
+
+    [Fact]
+    public void FilesThatArriveWhileOsmiumIsClosedAreTakenOnceWhenItStarts()
+    {
+        var a = Folder("a");
+        Add(a, "there-before.txt", _old);
+        OneRun(a); // the first run takes nothing that was there
+        AddFile(a, "saved.txt", _timers.Now, _timers.Now);
+        AddFile(a, "copied.txt", _old, _timers.Now);      // a copy keeps the original's time, not its creation time
+        AddFile(a, "excluded.tmp", _timers.Now, _timers.Now);
+
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(2, engine.PendingCount);
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        var ready = engine.Tick(Stat);
+        Assert.Equal(["copied.txt", "saved.txt"], ready.Select(r => Path.GetFileName(r.Path)).Order());
+        watchers.Dispose();
+
+        // The next start takes none of them again.
+        _timers.Advance(TimeSpan.FromHours(1));
+        (engine, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(0, engine.PendingCount);
+    }
+
+    [Fact]
+    public void AFileHandledJustBeforeOsmiumStoppedIsNotTakenAgain()
+    {
+        var a = Folder("a");
+        var file = Path.Combine(a.Path, "report.pdf");
+        File.WriteAllText(file, "x"); // Taken reads the real file's times
+        var info = new FileInfo(file);
+        AddFile(a, "report.pdf", info.LastWriteTimeUtc, info.CreationTimeUtc);
+        _files[a.Path][^1] = _files[a.Path][^1] with { Size = info.Length };
+        var records = new WatchRecords(RecordsFile);
+        var (_, watchers) = Start(records, a);
+        // Taken while the record says the folder was seen only up to long ago (it stopped before a checkpoint).
+        watchers.Taken(a, file);
+        _timers.Advance(TimeSpan.FromSeconds(1)); // written soon after
+        Assert.True(File.Exists(RecordsFile));
+        // No orderly stop: the next start reads what was written.
+        var (again, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(0, again.PendingCount);
+    }
+
+    [Fact]
+    public void AFileStillSettlingWhenOsmiumStopsIsTakenWhenItStarts()
+    {
+        var a = Folder("a");
+        OneRun(a, (engine, watchers) =>
+        {
+            var path = Add(a, "moved-in.txt", _old); // a move keeps both old times
+            Live(a).Change(path);
+            Assert.Equal(1, engine.PendingCount);
+        });
+        var (next, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(1, next.PendingCount);
+    }
+
+    [Fact]
+    public void AFolderTurnedOffAndOnAgainTakesNothingThatArrivedMeanwhile()
+    {
+        var a = Folder("a");
+        OneRun(a);
+        var records = new WatchRecords(RecordsFile);
+        var (_, watchers) = Start(records, a);
+        _settings.Watch.Folders[0].Enabled = false;
+        watchers.Apply();
+        watchers.Dispose();
+        AddFile(a, "while-off.txt", _timers.Now, _timers.Now);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var (engine, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(0, engine.PendingCount);
+    }
+
+    [Fact]
+    public void AHostileRecordsFileIsCheckedBeforeUse()
+    {
+        File.WriteAllText(RecordsFile, "{ not json");
+        var log = new List<string>();
+        Assert.Null(new WatchRecords(RecordsFile, log.Add).Get(_root));
+        Assert.Contains(log, l => l.Contains("could not be read", StringComparison.Ordinal));
+        using (var big = File.Create(RecordsFile)) big.SetLength(WatchRecords.MaxFileBytes + 1);
+        log.Clear();
+        Assert.Null(new WatchRecords(RecordsFile, log.Add).Get(_root));
+        Assert.Contains(log, l => l.Contains("too large", StringComparison.Ordinal));
     }
 
     [Fact]

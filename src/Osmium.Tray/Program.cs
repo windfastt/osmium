@@ -6,6 +6,7 @@ using Osmium.Desktop.Ipc;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
 using Osmium.Desktop.Shell;
+using Osmium.Desktop.Watch;
 using Osmium.Tray.Host;
 using Osmium.Tray.Host.Tray;
 using Osmium.Tray.Host.Window;
@@ -168,7 +169,7 @@ internal static class Program
         TaskScheduler.UnobservedTaskException += (_, e) => { AppLog.Warn("background task: " + e.Exception.Message); e.SetObserved(); };
 
         Step("the tray host");
-        using (host = new TrayHost(store, settings, cmd, pipe, new TrayParts(window, icon, platform), _ => launcher, AppPaths.HistoryFile))
+        using (host = new TrayHost(store, settings, cmd, pipe, new TrayParts(window, icon, platform), _ => launcher, AppPaths.HistoryFile, WatchRecords.DefaultFile))
         {
             window.Attach(host);
             launcher.Attach(host);

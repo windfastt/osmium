@@ -47,7 +47,13 @@ public sealed class WatchHostParts
 /// errors before that pause ends cause one retry, and each folder's retry is its own. Once the watcher runs again,
 /// the folder is listed and every file that is not in the listing taken when it last started, or differs from it, is
 /// looked at again, whatever its times (a copy keeps the original's). The folder's state shows the last failure until
-/// the watcher runs again. Call everything but the watchers' callbacks on the host's thread.
+/// the watcher runs again.
+/// <para>Files that arrive while Osmium is closed are found by one look at each folder when its watcher first starts:
+/// with <see cref="WatchRecords"/>, a file is taken when it was still settling when Osmium last stopped, or when either
+/// of its times is newer than the moment up to which the folder was last seen in full (less <see cref="Margin"/>), and
+/// never when that version was handled already. A file moved in from the same drive keeps both its times and is not
+/// found this way. A folder seen for the first time takes nothing that is already there.</para>
+/// Call everything but the watchers' callbacks on the host's thread.
 /// </summary>
 public sealed class WatchFolderWatchers : IDisposable
 {
@@ -60,6 +66,13 @@ public sealed class WatchFolderWatchers : IDisposable
     /// <summary>At most this many files of a folder are remembered from a listing; beyond them, a file counts as new
     /// after a failure when one of its times is no older than the watcher's start.</summary>
     public const int SnapshotCapacity = 50_000;
+
+    /// <summary>How often the folders' records are brought up to date while they are watched.</summary>
+    public static readonly TimeSpan CheckpointEvery = TimeSpan.FromSeconds(30);
+
+    /// <summary>A file this much older than the recorded time is still looked at when Osmium starts (events that were
+    /// on their way when it stopped, and clocks that differ slightly).</summary>
+    public static readonly TimeSpan Margin = TimeSpan.FromSeconds(10);
 
     private sealed class Folder(string key, WatchFolderConfig config)
     {
@@ -85,6 +98,8 @@ public sealed class WatchFolderWatchers : IDisposable
     private readonly Func<string, (long Size, DateTime Mtime)?> _stat;
     private readonly Dictionary<string, Folder> _folders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _twice = new(StringComparer.OrdinalIgnoreCase);
+    private readonly WatchRecords? _records;
+    private IDisposable? _checkpoint, _saveSoon;
     private int _wakePosted;
     private bool _disposed;
 
@@ -94,9 +109,13 @@ public sealed class WatchFolderWatchers : IDisposable
     /// <param name="factory">Starts a watcher (<see cref="FileSystemWatchers"/> by default).</param>
     /// <param name="list">Lists a folder (<see cref="ListFolder"/> by default).</param>
     /// <param name="stat">A file's size and time, or null when it is gone or may not be taken (<see cref="Eligible"/>).</param>
+    /// <param name="records">What is known of the folders across runs; null: nothing that arrived while Osmium was
+    /// closed is looked for.</param>
     public WatchFolderWatchers(WatchFolderEngine engine, Func<OsmiumSettings> settings, WatchHostParts host,
-        FolderWatcherFactory? factory = null, FolderLister? list = null, Func<string, (long Size, DateTime Mtime)?>? stat = null)
+        FolderWatcherFactory? factory = null, FolderLister? list = null, Func<string, (long Size, DateTime Mtime)?>? stat = null,
+        WatchRecords? records = null)
     {
+        _records = records;
         _engine = engine;
         _settings = settings;
         _host = host;
@@ -132,6 +151,9 @@ public sealed class WatchFolderWatchers : IDisposable
             }
         }
         foreach (var gone in _folders.Values.Where(f => !desired.ContainsKey(f.Key)).ToList()) Stop(gone);
+        // A folder that is not watched is forgotten: watching it again takes only what arrives from then on.
+        _records?.Keep(desired.Keys);
+        _checkpoint ??= _records is null ? null : _host.After(CheckpointEvery, CheckpointTick);
         foreach (var (key, cfg) in desired)
         {
             if (_folders.TryGetValue(key, out var f))
@@ -245,6 +267,11 @@ public sealed class WatchFolderWatchers : IDisposable
         var since = f.SnapshotStarted;
         var started = f.Started;
         var cfg = f.Config;
+        // The first look at a folder in this run finds what arrived while Osmium was closed.
+        var record = previous is null ? _records?.Get(f.Key) : null;
+        var waiting = record is null ? null : new HashSet<string>(record.Waiting, StringComparer.OrdinalIgnoreCase);
+        var handled = new Dictionary<string, (long, DateTime)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var h in record?.Handled ?? []) handled[h.Path] = (h.Size, h.Mtime);
         _host.Background(() =>
         {
             var snapshot = new Dictionary<string, (long Size, DateTime Mtime)>(StringComparer.OrdinalIgnoreCase);
@@ -256,7 +283,7 @@ public sealed class WatchFolderWatchers : IDisposable
                 {
                     if (snapshot.Count < SnapshotCapacity) snapshot[file.Path] = (file.Size, file.Mtime);
                     else full = false;
-                    if (previous is not null && IsNew(file, previous, partial, since))
+                    if (previous is not null ? IsNew(file, previous, partial, since) : record is not null && Arrived(file, record, waiting!, handled))
                     {
                         _engine.Touch(cfg, file.Path, file.Size, file.Mtime);
                         looked++;
@@ -280,10 +307,21 @@ public sealed class WatchFolderWatchers : IDisposable
         return (file.Ctime > file.Mtime ? file.Ctime : file.Mtime) >= since - TimeSpan.FromMinutes(1);
     }
 
+    /// <summary>Whether a file found when the folder is first looked at in this run arrived while Osmium was closed.</summary>
+    private static bool Arrived(WatchedFile file, WatchFolderRecord record, HashSet<string> waiting, Dictionary<string, (long, DateTime)> handled)
+    {
+        if (handled.TryGetValue(file.Path, out var done) && done == (file.Size, file.Mtime)) return false;
+        if (waiting.Contains(file.Path)) return true;
+        return Stamp(file.Mtime, file.Ctime) > record.Through - Margin;
+    }
+
+    private static DateTime Stamp(DateTime mtime, DateTime ctime) => ctime > mtime ? ctime : mtime;
+
     private void Listed(Folder f, Dictionary<string, (long Size, DateTime Mtime)> snapshot, bool full, DateTime started, int looked)
     {
         f.Listing = false;
         if (!Current(f)) return;
+        _records?.Begin(f.Key, started);
         f.Snapshot = snapshot;
         f.Partial = !full;
         f.SnapshotStarted = started;
@@ -295,9 +333,58 @@ public sealed class WatchFolderWatchers : IDisposable
         }
     }
 
+    /// <summary>A file of <paramref name="cfg"/>'s folder became a job: that version is recorded as handled, so that
+    /// the next start does not take it again.</summary>
+    public void Taken(WatchFolderConfig cfg, string path)
+    {
+        if (_records is null || _disposed) return;
+        try
+        {
+            var fi = new FileInfo(path);
+            if (!fi.Exists) return;
+            _records.Handled(WatchFolderEngine.FolderKey(cfg.Path),
+                new WatchHandled(path, fi.Length, fi.LastWriteTimeUtc, Stamp(fi.LastWriteTimeUtc, fi.CreationTimeUtc)));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return; }
+        _saveSoon ??= _host.After(TimeSpan.FromSeconds(1), () =>
+        {
+            _saveSoon = null;
+            var records = _records;
+            _host.Background(records.Save);
+        });
+    }
+
+    private void CheckpointTick()
+    {
+        _checkpoint = null;
+        if (_disposed) return;
+        Checkpoint();
+        var records = _records!;
+        _host.Background(records.Save);
+        _checkpoint = _host.After(CheckpointEvery, CheckpointTick);
+    }
+
+    /// <summary>Brings the records up to date: a folder that is watched without a failure since its last look, and
+    /// where nothing waits, was seen in full up to now; the files that still wait are listed.</summary>
+    private void Checkpoint()
+    {
+        if (_records is null) return;
+        var now = _host.Clock();
+        foreach (var f in _folders.Values)
+        {
+            bool whole = f.Watcher is not null && f.Retry is null && !f.Listing && f.Snapshot is not null;
+            _records.Checkpoint(f.Key, whole ? now : DateTime.MinValue, _engine.PendingIn(f.Key), Margin);
+        }
+    }
+
+    /// <summary>Stops the watchers; the records are brought up to date and written.</summary>
     public void Dispose()
     {
         if (_disposed) return;
+        Checkpoint();
+        _records?.Save();
+        _checkpoint?.Dispose();
+        _saveSoon?.Dispose();
         foreach (var f in _folders.Values.ToList()) Stop(f);
         _disposed = true;
     }

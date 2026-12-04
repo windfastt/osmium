@@ -223,6 +223,13 @@ public sealed class WatchFolderEngine
         }
     }
 
+    /// <summary>The files of the folder <paramref name="key"/> (<see cref="FolderKey"/>) that wait to settle.</summary>
+    public IReadOnlyList<string> PendingIn(string key)
+    {
+        lock (_lock)
+            return _pending.Values.Where(p => string.Equals(Key(p.Config.Path), key, StringComparison.OrdinalIgnoreCase)).Select(p => p.Path).ToList();
+    }
+
     /// <summary>Every pending file waits a full settle time again (after the PC woke from sleep).</summary>
     public void ResetSettle()
     {

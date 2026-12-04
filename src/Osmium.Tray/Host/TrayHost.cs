@@ -60,8 +60,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <param name="parts">The tray thread, the icon and the platform.</param>
     /// <param name="window">Makes the window process's requests (the real launcher, or a fake in tests).</param>
     /// <param name="historyFile">The job history; null keeps none.</param>
+    /// <param name="watchFile">The watch folders' records across runs; null keeps none.</param>
     public TrayHost(SettingsStore store, OsmiumSettings settings, AppCommand command, string? pipeName, TrayParts parts,
-        Func<TrayHost, IWindow> window, string? historyFile = null)
+        Func<TrayHost, IWindow> window, string? historyFile = null, string? watchFile = null)
     {
         _store = store;
         Settings = settings;
@@ -98,7 +99,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             Wake = Wake,
             StateChanged = PushWatch,
             Log = AppLog.Warn,
-        });
+        }, records: new WatchRecords(watchFile, AppLog.Warn));
         _staging = new StagingRecords(StagingRecords.DefaultFile, m => AppLog.Warn(m));
         _staging.Changed += () => _loop.Post(() => Guard("staging", () => Pushed?.Invoke(StagingPageNow())));
         Window = window(this);
@@ -960,6 +961,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         // settled watch-folder files become jobs
         foreach (var (cfg, path) in _watch.Tick(WatchFolderWatchers.Eligible))
         {
+            _watchers.Taken(cfg, path);
             var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
             Directory.CreateDirectory(outDir);
             Enqueue(new JobRequest
