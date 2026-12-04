@@ -88,6 +88,8 @@ public sealed class WatchFolderWatchers : IDisposable
         public IDisposable? Watcher { get; set; }
         public int Generation { get; set; }
         public DateTime Started { get; set; }
+        /// <summary>When its watcher first started: a look still running may start the folder's record at that time.</summary>
+        public DateTime FirstStarted { get; set; }
         public Dictionary<string, (long Size, DateTime Mtime)>? Snapshot { get; set; }
         public bool Partial { get; set; }
         public DateTime SnapshotStarted { get; set; }
@@ -290,6 +292,7 @@ public sealed class WatchFolderWatchers : IDisposable
             return;
         }
         f.Started = _host.Clock();
+        if (f.FirstStarted == default) f.FirstStarted = f.Started;
         _engine.ReportError(f.Config.Path, null);
         List(f);
     }
@@ -514,8 +517,8 @@ public sealed class WatchFolderWatchers : IDisposable
         {
             if (_records.Get(f.Key) is null)
             {
-                // It starts its record at the time its watcher started.
-                if (f.Started != default && f.Started < floor) floor = f.Started;
+                // A look at it may still start its record at the time its watcher first started.
+                if (f.FirstStarted != default && f.FirstStarted < floor) floor = f.FirstStarted;
                 continue;
             }
             // Not looked at in full in this run yet (missing, still listing, or the look failed): what the last run

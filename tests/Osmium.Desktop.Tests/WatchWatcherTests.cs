@@ -627,6 +627,40 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AFileHandledWhileANestedFoldersFirstLookStillRunsIsNotTakenAgain()
+    {
+        var o = Folder("o");
+        var sub = Nested(o, "sub");
+        sub.SettleSeconds = 2;
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), o);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var x = Add(sub, "x.txt");
+        Live(o).Change(x);
+        _settings.Watch.Folders.Add(sub);
+        _deferred = [];
+        watchers.Apply(); // the nested folder's first look does not end yet
+        var firstLook = Assert.Single(_deferred);
+        _deferred.Clear();
+        _timers.Advance(TimeSpan.FromSeconds(3));
+        var taken = new List<string>();
+        watchers.Tick((_, p) => taken.Add(p));
+        Assert.Single(_deferred).Invoke();
+        Assert.Equal([x], taken);
+        // Its watcher fails and starts again a while later, and the records are brought up to date meanwhile.
+        _timers.Advance(TimeSpan.FromSeconds(40));
+        Live(sub).Fail("overflow");
+        _timers.Advance(TimeSpan.FromSeconds(30));
+        _deferred = [];
+        firstLook(); // ends now, and starts the folder's record from when its watcher first started; the next look
+        watchers.Dispose(); // has not ended
+        _deferred = null;
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, _) = Start(new WatchRecords(RecordsFile), o, sub);
+        Assert.Equal(0, next.PendingCount);
+    }
+
+    [Fact]
     public void AFileHandledByTheOuterFolderIsNotTakenAgainByANestedFolderAddedRightAfter()
     {
         var o = Folder("o");
