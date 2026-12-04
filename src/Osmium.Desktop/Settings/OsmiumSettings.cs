@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
+using Osmium.Core.Container;
 using Osmium.Core.Crypto;
 using Osmium.Desktop.Serialization;
 
@@ -17,6 +18,8 @@ public enum DedupSetting { Auto, Off, Files, Chunks }
 public enum PriorityLevel { Idle, BelowNormal, Normal }
 public enum CloseAction { MinimizeToTray, Exit }
 public enum ProfileName { Store, Fast, Balanced, Max, Ultra, Insane }
+/// <summary>When new .osa archives get a spare copy of their file list and header (<see cref="CompressionSettings.SpareCopies"/>).</summary>
+public enum SpareCopySetting { Automatic, Always, Never }
 /// <summary>How new encrypted archives derive their key (<see cref="SecuritySettings.Kdf"/>).</summary>
 public enum PasswordProtection { Standard, Strong, Maximum, Compatible }
 
@@ -78,6 +81,19 @@ public sealed class CompressionSettings
             + "Osmium chooses when it first compresses after starting; a change after that applies from the next start.",
         Order = 9, Keywords = "native encoders lzma zstandard zstd fallback")]
     public bool BuiltInEncodersOnly { get; set; }
+    [Setting("Spare copy of the file list",
+        Description = "A second copy of an .osa archive's file list and header at its end, so that the archive still opens in full when one of them is damaged. "
+            + "Automatic adds it when it costs little: 1 MiB of data or more, and a file list of at most 2 % of that. Always adds it to every archive that holds data.",
+        Order = 10, Keywords = "spare copy backup index file list header damage recovery")]
+    public SpareCopySetting SpareCopies { get; set; } = SpareCopySetting.Automatic;
+
+    /// <summary>The engine's policy for <see cref="SpareCopies"/>.</summary>
+    public SpareCopyPolicy SparePolicy() => SpareCopies switch
+    {
+        SpareCopySetting.Always => SpareCopyPolicy.Always,
+        SpareCopySetting.Never => SpareCopyPolicy.Never,
+        _ => SpareCopyPolicy.Auto,
+    };
 }
 
 [SettingsCategory("Codecs", Order = 2, Glyph = "", Description = "Which algorithms the planner may use, and their resource limits.")]

@@ -26,7 +26,7 @@ internal sealed partial class DesktopJson : JsonSerializerContext;
     Converters = [typeof(LenientEnumConverter<ThemeMode>), typeof(LenientEnumConverter<NotificationMode>),
         typeof(LenientEnumConverter<OutputLocation>), typeof(LenientEnumConverter<DecodeSpeed>), typeof(LenientEnumConverter<DedupSetting>),
         typeof(LenientEnumConverter<PriorityLevel>), typeof(LenientEnumConverter<CloseAction>), typeof(LenientEnumConverter<ProfileName>),
-        typeof(LenientEnumConverter<PasswordProtection>)])]
+        typeof(LenientEnumConverter<PasswordProtection>), typeof(LenientEnumConverter<SpareCopySetting>)])]
 [JsonSerializable(typeof(OsmiumSettings))]
 internal sealed partial class DesktopSettingsJson : JsonSerializerContext;
 

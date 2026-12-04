@@ -655,6 +655,7 @@ public sealed class JobManager : IDisposable
                 Threads = po.Threads + (cluster?.RemoteSlots ?? 0),
                 MemoryBudget = po.MemoryBudget,
                 StorePlanLog = s.Compression.StorePlanLog,
+                SpareCopies = s.Compression.SparePolicy(),
                 Gate = j.Gate,
                 Compressor = cluster is { Nodes.Count: > 0 }
                     ? cluster.BlockCompressor(shipSymmetric: s.Experimental is { Enabled: true, DistributeSymmetric: true })

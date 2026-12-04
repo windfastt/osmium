@@ -95,6 +95,33 @@ public sealed class SettingsStoreTests : IDisposable
         Assert.Equal("FailuresOnly", (string)written["general"]!["notifications"]!);
     }
 
+    [Theory]
+    [InlineData(SpareCopySetting.Automatic)]
+    [InlineData(SpareCopySetting.Always)]
+    [InlineData(SpareCopySetting.Never)]
+    public void TheSpareCopySettingIsSavedAndReadBack(SpareCopySetting value)
+    {
+        Assert.Equal(SpareCopySetting.Automatic, new OsmiumSettings().Compression.SpareCopies);
+        var store = new SettingsStore(File1);
+        var s = new OsmiumSettings();
+        s.Compression.SpareCopies = value;
+        store.Save(s);
+        Assert.Equal(value.ToString(), (string)JsonNode.Parse(File.ReadAllText(File1))!["compression"]!["spareCopies"]!);
+        var again = new SettingsStore(File1);
+        Assert.Equal(value, again.Load().Compression.SpareCopies);
+        Assert.Empty(again.Warnings);
+    }
+
+    [Fact]
+    public void AnUnknownSpareCopyValueKeepsTheDefaultWithAWarning()
+    {
+        var s = LoadText("""{ "compression": { "spareCopies": "Sometimes", "profile": "Max" } }""", out var store);
+        Assert.Null(store.LastError);
+        Assert.Equal(SpareCopySetting.Automatic, s.Compression.SpareCopies);
+        Assert.Equal(ProfileName.Max, s.Compression.Profile);
+        Assert.Contains(store.Warnings, w => w.StartsWith("Spare copy of the file list:", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void OnlyInvalidJsonIsDamageAndEachCopyGetsItsOwnName()
     {
