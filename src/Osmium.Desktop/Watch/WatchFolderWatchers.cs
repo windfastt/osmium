@@ -629,8 +629,11 @@ public sealed class WatchFolderWatchers : IDisposable
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
     }
 
+    private const FileAttributes HiddenSystem = FileAttributes.Hidden | FileAttributes.System;
+
     /// <summary>The files of <paramref name="cfg"/>'s folder that <see cref="Eligible"/> takes; subfolders only when it
-    /// includes them, and never a linked folder (a junction or symbolic link).</summary>
+    /// includes them, and never a linked folder (a junction or symbolic link) or one that is both hidden and a system
+    /// folder (such as a drive's Recycle Bin).</summary>
     public static IEnumerable<WatchedFile> ListFolder(WatchFolderConfig cfg)
     {
         var options = new EnumerationOptions { RecurseSubdirectories = cfg.IncludeSubfolders, IgnoreInaccessible = true, AttributesToSkip = 0 };
@@ -638,7 +641,8 @@ public sealed class WatchFolderWatchers : IDisposable
             (ref FileSystemEntry e) => new WatchedFile(e.ToFullPath(), e.Length, e.LastWriteTimeUtc.UtcDateTime, e.CreationTimeUtc.UtcDateTime), options)
         {
             ShouldIncludePredicate = (ref FileSystemEntry e) => !e.IsDirectory && (e.Attributes & NotTaken) == 0,
-            ShouldRecursePredicate = (ref FileSystemEntry e) => (e.Attributes & FileAttributes.ReparsePoint) == 0,
+            ShouldRecursePredicate = (ref FileSystemEntry e) => (e.Attributes & FileAttributes.ReparsePoint) == 0
+                && (e.Attributes & HiddenSystem) != HiddenSystem,
         };
     }
 }

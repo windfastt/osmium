@@ -954,6 +954,26 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.Equal([f], engine.PendingIn(WatchFolderEngine.FolderKey(r.Path)));
     }
 
+    [Theory]
+    [InlineData("$Recycle.Bin")]
+    [InlineData("$RECYCLE.BIN")]
+    [InlineData("RECYCLER")]
+    [InlineData("Recycled")]
+    [InlineData("System Volume Information")]
+    public void AFolderThatIsADriveRootTakesNothingFromTheRecycleBinOrTheSystemsOwnFolders(string system)
+    {
+        var r = new WatchFolderConfig { Path = Path.GetPathRoot(Path.GetFullPath(_root))!, SettleSeconds = 10 };
+        _files[r.Path] = [];
+        // Deleting a file of a watched drive moves it there; taking it again would never end.
+        var binned = Add(r, Path.Combine(system, "S-1-5-21-1000", "$R0A1B2C.txt"), _old);
+        var kept = Add(r, "osmium-watch-test.txt", _old);
+        Assert.False(new WatchFolderEngine().Accepts(r, binned));
+        var (engine, _) = Start(r); // both are in the first listing
+        Live(r).Change(binned);
+        Live(r).Change(kept);
+        Assert.Equal([kept], engine.PendingIn(WatchFolderEngine.FolderKey(r.Path)));
+    }
+
     [Fact]
     public void AWaitingFileOfAFolderThatIsAwayAtStartIsOfferedAgainLater()
     {
@@ -1020,5 +1040,30 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.Equal(["a.txt", "b.txt"], WatchFolderWatchers.ListFolder(a).Select(f => Path.GetFileName(f.Path)).Order());
         a.IncludeSubfolders = false;
         Assert.Equal(["a.txt"], WatchFolderWatchers.ListFolder(a).Select(f => Path.GetFileName(f.Path)));
+    }
+
+    [Fact]
+    public void TheListingDoesNotGoIntoAHiddenSystemFolder()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("hidden system folders are a Windows attribute");
+        var a = Folder("a");
+        File.WriteAllText(Path.Combine(a.Path, "a.txt"), "x");
+        string bin = Path.Combine(a.Path, "bin");
+        string hiddenOnly = Path.Combine(a.Path, "hidden");
+        Directory.CreateDirectory(bin);
+        Directory.CreateDirectory(hiddenOnly);
+        File.WriteAllText(Path.Combine(bin, "b.txt"), "x");
+        File.WriteAllText(Path.Combine(hiddenOnly, "c.txt"), "x");
+        new DirectoryInfo(bin).Attributes |= FileAttributes.Hidden | FileAttributes.System;
+        new DirectoryInfo(hiddenOnly).Attributes |= FileAttributes.Hidden;
+        try
+        {
+            Assert.Equal(["a.txt", "c.txt"], WatchFolderWatchers.ListFolder(a).Select(f => Path.GetFileName(f.Path)).Order());
+        }
+        finally
+        {
+            new DirectoryInfo(bin).Attributes &= ~(FileAttributes.Hidden | FileAttributes.System);
+            new DirectoryInfo(hiddenOnly).Attributes &= ~FileAttributes.Hidden;
+        }
     }
 }

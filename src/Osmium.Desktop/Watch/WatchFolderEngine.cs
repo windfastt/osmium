@@ -209,9 +209,21 @@ public sealed class WatchFolderEngine
         return false;
     }
 
+    private static readonly string[] s_systemFolders = ["$Recycle.Bin", "RECYCLER", "RECYCLED", "System Volume Information"];
+
+    /// <summary>Whether <paramref name="path"/> lies in a Recycle Bin or in Windows' System Volume Information: a file
+    /// deleted from a watched drive moves into its Recycle Bin, and taking it from there would never end.</summary>
+    public static bool IsInSystemFolder(string path)
+    {
+        foreach (var part in path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
+            foreach (var name in s_systemFolders)
+                if (part.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
+    }
+
     public bool Accepts(WatchFolderConfig c, string path)
     {
-        if (IsOwnData(path)) return false;
+        if (IsOwnData(path) || IsInSystemFolder(path)) return false;
         var name = Path.GetFileName(path);
         string rel = Path.GetRelativePath(c.Path, path).Replace('\\', '/');
         if (rel == "." || rel == ".." || rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return false;
