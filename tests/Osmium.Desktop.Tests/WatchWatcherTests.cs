@@ -907,6 +907,33 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AFileDroppedAsGoneWhileTheFolderIsListedIsLookedAtAgainLater()
+    {
+        var a = Folder("a");
+        var f = Add(a, "f.txt", _old);
+        var (engine, _) = Start(a); // f is in the first listing
+        Live(a).Change(f);
+        Live(a).Fail("overflow");
+        _deferred = [];
+        _timers.Advance(WatchFolderWatchers.FirstRetry); // the watcher is back; the folder is listed again
+        var relist = Assert.Single(_deferred);
+        _deferred = null;
+        _posted = [];
+        relist(); // the listing finds f, but its result has not reached the host's thread yet
+        var listed = _posted;
+        _posted = null;
+        var there = _files[a.Path].ToList();
+        _files[a.Path].Clear();
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        Assert.Empty(engine.Tick(Stat)); // f is gone
+        foreach (var work in listed) work();
+        _files[a.Path].AddRange(there); // f comes back as it was, and its event is lost
+        Live(a).Fail("overflow");
+        _timers.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal([f], engine.PendingIn(WatchFolderEngine.FolderKey(a.Path)));
+    }
+
+    [Fact]
     public void AWaitingFileOfAFolderThatIsAwayAtStartIsOfferedAgainLater()
     {
         var a = Folder("a");

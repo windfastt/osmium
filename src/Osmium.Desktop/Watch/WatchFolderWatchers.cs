@@ -99,6 +99,9 @@ public sealed class WatchFolderWatchers : IDisposable
         public IDisposable? Retry { get; set; }
         public bool ListFailed { get; set; }
         public int ListFailures { get; set; }
+        /// <summary>Files dropped as gone while a listing ran: removed from the listing kept when it ends (a running
+        /// listing reads the previous one, so neither is changed meanwhile).</summary>
+        public HashSet<string> VanishedWhileListing { get; } = new(StringComparer.OrdinalIgnoreCase);
         public IDisposable? Relist { get; set; }
     }
 
@@ -147,7 +150,11 @@ public sealed class WatchFolderWatchers : IDisposable
     private void OnVanished(string path) => _host.Post(() =>
     {
         foreach (var f in _folders.Values)
-            if (path.StartsWith(f.Key + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) f.Snapshot?.Remove(path);
+        {
+            if (!path.StartsWith(f.Key + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            if (f.Listing) f.VanishedWhileListing.Add(path);
+            else f.Snapshot?.Remove(path);
+        }
     });
 
     /// <summary>How many folders have a running watcher.</summary>
@@ -275,6 +282,7 @@ public sealed class WatchFolderWatchers : IDisposable
     {
         _folders.Remove(f.Key);
         f.Generation++;
+        f.VanishedWhileListing.Clear();
         f.Retry?.Dispose();
         f.Retry = null;
         f.Relist?.Dispose();
@@ -378,7 +386,7 @@ public sealed class WatchFolderWatchers : IDisposable
         _host.Background(() =>
         {
             var snapshot = new Dictionary<string, (long Size, DateTime Mtime)>(StringComparer.OrdinalIgnoreCase);
-            bool full = true, failed = false;
+            bool full = true, failed = true;
             int looked = 0;
             try
             {
@@ -392,13 +400,17 @@ public sealed class WatchFolderWatchers : IDisposable
                         looked++;
                     }
                 }
+                failed = false;
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                failed = true;
                 _host.Log($"watch folder {cfg.Path} could not be listed: {e.Message}");
             }
-            _host.Post(() => Listed(f, snapshot, full, failed, started, looked));
+            finally
+            {
+                // Whatever happened, the look has ended (one that did not reach every file counts as failed).
+                _host.Post(() => Listed(f, snapshot, full, failed, started, looked));
+            }
         });
     }
 
@@ -419,6 +431,8 @@ public sealed class WatchFolderWatchers : IDisposable
     private void Listed(Folder f, Dictionary<string, (long Size, DateTime Mtime)> snapshot, bool full, bool failed, DateTime started, int looked)
     {
         f.Listing = false;
+        var vanished = f.VanishedWhileListing.ToList();
+        f.VanishedWhileListing.Clear();
         if (!Current(f)) return;
         if (looked > 0) _host.Wake();
         if (failed)
@@ -443,6 +457,7 @@ public sealed class WatchFolderWatchers : IDisposable
             f.Partial = !full;
             f.SnapshotStarted = started;
         }
+        foreach (var path in vanished) f.Snapshot?.Remove(path);
         if (f.ListAgain)
         {
             f.ListAgain = false;
