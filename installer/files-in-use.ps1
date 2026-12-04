@@ -9,7 +9,8 @@
   Files directly in the folder whose names match a pattern in -Skip (comma separated, wildcards allowed) are left out:
   the uninstaller runs from the folder, and these scripts may too.
 
-  Output lines: "registered: <n> files", and "used by: <program> (<process id>) in session <n>" for each process.
+  Output lines: "registered: <n> files"; when a process uses a file, "used by: <program> (<process id>) in session <n>"
+  for each process and "in use: <file>" for each file it uses (at most 20, found by halving the list).
   Exit code 0: no process uses a file in the folder. 1: some do. 2: this script failed.
 #>
 param(
@@ -84,6 +85,29 @@ public static class OsmiumFilesInUse
         }
         finally { RmEndSession(session); }
     }
+
+    /// <summary>The files some process uses, at most <paramref name="max"/> of them: groups that Restart Manager
+    /// reports in use are halved until single files remain. Asked only after the whole folder was reported in use.</summary>
+    public static List<string> FilesInUse(string[] files, int max)
+    {
+        var found = new List<string>();
+        var groups = new Stack<string[]>();
+        groups.Push(files);
+        while (groups.Count > 0 && found.Count < max)
+        {
+            string[] group = groups.Pop();
+            if (Users(group).Count == 0) continue;
+            if (group.Length == 1) { found.Add(group[0]); continue; }
+            int half = group.Length / 2;
+            var second = new string[group.Length - half];
+            Array.Copy(group, half, second, 0, second.Length);
+            var first = new string[half];
+            Array.Copy(group, 0, first, 0, half);
+            groups.Push(second);
+            groups.Push(first);
+        }
+        return found;
+    }
 }
 '@
 
@@ -98,6 +122,7 @@ public static class OsmiumFilesInUse
     $users = @([OsmiumFilesInUse]::Users([string[]] $files) | Where-Object { $_ -notlike "* ($PID) in session *" })
     if ($users.Count -eq 0) { exit 0 }
     foreach ($user in $users) { Write-Output "used by: $user" }
+    foreach ($file in [OsmiumFilesInUse]::FilesInUse([string[]] $files, 20)) { Write-Output "in use: $file" }
     exit 1
 } catch {
     Write-Output "failed: $($_.Exception.Message)"

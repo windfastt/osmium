@@ -72,16 +72,32 @@ try {
         -not ($file.DirectoryName.TrimEnd('\') + '\' -eq $dir -and @($patterns | Where-Object { $file.Name -like $_ }).Count -gt 0)
     })
     Write-Output "checked: $($files.Count) files"
-    $busy = @()
-    for ($try = 1; $try -le 5; $try++) {
-        $busy = @()
+    # OSMIUM_CHECK_TRACE=1 prints each file's outcome, and how this PowerShell runs.
+    $trace = $env:OSMIUM_CHECK_TRACE -eq '1'
+    if ($trace) {
+        Write-Output "trace: PowerShell $($PSVersionTable.PSVersion), CLR $([Environment]::Version), 64-bit $([Environment]::Is64BitProcess), as $([Security.Principal.WindowsIdentity]::GetCurrent().Name)"
+    }
+    $busy = New-Object System.Collections.Generic.List[string]
+    for ($attempt = 1; $attempt -le 5; $attempt++) {
+        $busy.Clear()
         foreach ($file in $files) {
             # A read-only file cannot be opened for writing; setup clears the attribute before replacing it.
-            $access = if ($file.IsReadOnly) { [IO.FileAccess]::Read } else { [IO.FileAccess]::ReadWrite }
-            try { [IO.File]::Open($file.FullName, [IO.FileMode]::Open, $access, [IO.FileShare]::None).Dispose() }
-            catch [IO.FileNotFoundException] { }
-            catch [IO.DirectoryNotFoundException] { }
-            catch { $busy += $file.FullName }
+            $access = [IO.FileAccess]::ReadWrite
+            if ($file.IsReadOnly) { $access = [IO.FileAccess]::Read }
+            $outcome = 'free'
+            try {
+                $stream = [IO.File]::Open($file.FullName, [IO.FileMode]::Open, $access, [IO.FileShare]::None)
+                $stream.Dispose()
+            } catch {
+                # One catch for every error, unwrapped here: a .NET method's exception reaches PowerShell wrapped, and
+                # only a file that is gone counts as free.
+                $e = $_.Exception
+                $chain = $e.GetType().FullName
+                while ($e.InnerException) { $e = $e.InnerException; $chain += ' > ' + $e.GetType().FullName }
+                if ($e -is [IO.FileNotFoundException] -or $e -is [IO.DirectoryNotFoundException]) { $outcome = "gone ($chain)" }
+                else { $outcome = "in use ($chain`: $($e.Message))"; $busy.Add($file.FullName) }
+            }
+            if ($trace) { Write-Output "trace: try $attempt, $($file.FullName), read-only $($file.IsReadOnly), $access`: $outcome" }
         }
         if ($busy.Count -eq 0) { break }
         Start-Sleep -Seconds 1

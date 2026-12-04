@@ -276,4 +276,19 @@ public partial class InstallerSyncTests
                 $"line {i + 1} of [Code] ends a routine, and then comes: {next}");
         }
     }
+
+    [Fact]
+    public void BothChecksNameTheFilesInUse()
+    {
+        // The open check takes every error in one catch and unwraps it itself, instead of trusting typed catch clauses
+        // with a .NET method's wrapped exception, and can print each file's outcome. Restart Manager names the files a
+        // process uses, after it reported one, by halving the list.
+        string open = RepoFile("installer", "close-running.ps1");
+        Assert.DoesNotContain("catch [", open, StringComparison.Ordinal);
+        Assert.Contains("$env:OSMIUM_CHECK_TRACE -eq '1'", open, StringComparison.Ordinal);
+        Assert.Contains("Write-Output \"in use: $file\"", open, StringComparison.Ordinal);
+        string rm = RepoFile("installer", "files-in-use.ps1");
+        Assert.Contains("public static List<string> FilesInUse(string[] files, int max)", rm, StringComparison.Ordinal);
+        Assert.Contains("foreach ($file in [OsmiumFilesInUse]::FilesInUse([string[]] $files, 20)) { Write-Output \"in use: $file\" }", rm, StringComparison.Ordinal);
+    }
 }

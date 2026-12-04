@@ -180,15 +180,22 @@ Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Osmi
 # 6b. Silently as SYSTEM while another program holds a file in the folder: setup stops before changing anything.
 $held = Join-Path $allUsersDir 'osmium.exe'
 $holder = StartHolder $held
-# Each check finds the file in use on its own: the open check names the file, Restart Manager the process.
+# Each check finds the file in use on its own and names it; Restart Manager also names the process. The open check
+# prints its outcome for the held file.
 $checks = @(
-    @{ Script = 'close-running.ps1'; Arguments = @('-Tray', 'Osmium.App.exe'); Finds = "in use: $held" },
-    @{ Script = 'files-in-use.ps1'; Arguments = @(); Finds = 'used by: ' })
-foreach ($check in $checks) {
-    $out = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $allUsersDir $check.Script) -Folder $allUsersDir @($check.Arguments))
-    $exit = $LASTEXITCODE
-    $out | ForEach-Object { Write-Host "    $($check.Script): $_" }
-    Check ($exit -eq 1 -and @($out | Where-Object { $_ -like "$($check.Finds)*" }).Count -gt 0) "$($check.Script) finds the file in use on its own (exit code $exit)"
+    @{ Script = 'close-running.ps1'; Arguments = @('-Tray', 'Osmium.App.exe'); Finds = @("in use: $held") },
+    @{ Script = 'files-in-use.ps1'; Arguments = @(); Finds = @("in use: $held", 'used by: ') })
+$env:OSMIUM_CHECK_TRACE = '1'
+try {
+    foreach ($check in $checks) {
+        $out = @(& powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File (Join-Path $allUsersDir $check.Script) -Folder $allUsersDir @($check.Arguments))
+        $exit = $LASTEXITCODE
+        $out | Where-Object { $_ -notlike 'trace: try *' -or $_ -like "*$held,*" } | ForEach-Object { Write-Host "    $($check.Script): $_" }
+        $named = @($check.Finds | Where-Object { $find = $_; @($out | Where-Object { $_ -like "$find*" }).Count -eq 0 }).Count -eq 0
+        Check ($exit -eq 1 -and $named) "$($check.Script) finds the file in use on its own and names it (exit code $exit)"
+    }
+} finally {
+    Remove-Item Env:OSMIUM_CHECK_TRACE -ErrorAction SilentlyContinue
 }
 $before = (Get-Item (Join-Path $allUsersDir 'unins000.dat')).LastWriteTimeUtc
 $log = Join-Path $work 'setup-system-in-use.log'
