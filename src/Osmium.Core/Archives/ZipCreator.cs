@@ -37,7 +37,8 @@ public sealed record ZipResult
     /// <summary>Files that are not in the ZIP because they could not be read, were links, pipes or devices when opened,
     /// or have a name a ZIP file cannot hold safely.</summary>
     public int LeftOutUnreadable { get; init; }
-    /// <summary>Files that changed while they were read and are not in the ZIP.</summary>
+    /// <summary>Files that are not in the ZIP because they changed: after the scan, found when opened (never read), or
+    /// while they were read. Each has a line in <see cref="Warnings"/> that says which.</summary>
     public int LeftOutChanged { get; init; }
     /// <summary>Inputs the scan left out (a folder that could not be listed, a path not found, a link, a cloud
     /// placeholder), and inputs that are the ZIP file itself; each has a line in <see cref="Warnings"/>.</summary>

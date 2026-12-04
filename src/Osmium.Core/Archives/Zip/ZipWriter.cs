@@ -86,6 +86,7 @@ internal static class ZipWriter
         if (self.Count > 0 && items.Count == 0) throw OnlyItself(output);
         var unreadable = new List<(string Path, string Reason)>();
         var changed = new List<string>();
+        var stale = new List<string>(); // changed after the scan, caught when opened: never read
         var leftOut = new HashSet<string>(IgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var progress = new Reporter(o.Progress, hooks?.EveryProgressStep == true);
         var createdFolders = new List<string>();
@@ -102,9 +103,9 @@ internal static class ZipWriter
                 using var fs = new FileStream(name, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 1 << 16);
                 partial = name;
                 if (new FileInfo(partial).LinkTarget is not null) throw new IOException($"'{partial}' is a link; nothing is written through it.");
-                var (written, failed) = WritePass(fs, kept, o, hooks, unreadable, changed, self, outputId, progress, ct);
+                var (written, failed) = WritePass(fs, kept, o, hooks, unreadable, stale, self, outputId, progress, ct);
                 foreach (var (path, _) in unreadable) leftOut.Add(path);
-                foreach (var path in changed) leftOut.Add(path);
+                foreach (var path in stale) leftOut.Add(path);
                 foreach (var path in self) leftOut.Add(path);
                 if (failed.Count > 0)
                 {
@@ -130,10 +131,11 @@ internal static class ZipWriter
                 fs.Dispose();
                 var warnings = new List<string>([.. scan.Skipped, .. self.Select(p => $"{p}: it is the ZIP file being written, so it was left out"),
                     .. nameWarnings, .. unreadable.Select(u => $"{u.Path}: {u.Reason.TrimEnd('.')}"),
+                    .. stale.Select(c => $"{c}: it changed after it was scanned, so it was left out"),
                     .. changed.Select(c => $"{c}: it changed while it was being read, so it was left out")]);
                 // An existing file is never replaced by a ZIP that lacks some of what was asked for, or that holds no
                 // file (the output itself among the inputs is not missing: it is the file being replaced).
-                int missing = scan.Skipped.Count + unreadable.Count + namesLeftOut + changed.Count;
+                int missing = scan.Skipped.Count + unreadable.Count + namesLeftOut + stale.Count + changed.Count;
                 if (o.Overwrite && !o.AllowPartial && (missing > 0 || written.Count == 0) && File.Exists(output))
                     throw KeptExisting(output, missing, warnings);
                 if (new FileInfo(partial).LinkTarget is not null) throw new IOException($"'{partial}' was replaced by a link while it was written.");
@@ -149,7 +151,7 @@ internal static class ZipWriter
                     FilesStored = written.Count(w => w.Stored),
                     FilesDeflated = written.Count(w => !w.Stored),
                     LeftOutUnreadable = unreadable.Count + namesLeftOut,
-                    LeftOutChanged = changed.Count,
+                    LeftOutChanged = stale.Count + changed.Count,
                     LeftOutSkipped = scan.Skipped.Count + self.Count,
                     BytesIn = bytes,
                     BytesOut = length,
@@ -230,11 +232,11 @@ internal static class ZipWriter
     /// Writes the items until one fails. Returns the file entries written and the file whose entry was started but
     /// that changed or failed while it was read (the pass stops there: the ZIP is written again without it); files
     /// that cannot be opened at all, or that are no longer the scanned file, are left out and added to
-    /// <paramref name="unreadable"/>, those no longer of their scanned length to <paramref name="changed"/>, and the
+    /// <paramref name="unreadable"/>, those no longer of their scanned length to <paramref name="stale"/>, and the
     /// output itself, reached by another path, to <paramref name="self"/>. No file is read past its scanned length.
     /// </summary>
     private static (List<WrittenFile> Written, List<Failure> Failed) WritePass(FileStream fs, List<Item> items, ZipOptions o,
-        ZipTestHooks? hooks, List<(string Path, string Reason)> unreadable, List<string> changed, List<string> self, string? outputId, Reporter progress,
+        ZipTestHooks? hooks, List<(string Path, string Reason)> unreadable, List<string> stale, List<string> self, string? outputId, Reporter progress,
         CancellationToken ct)
     {
         var written = new List<WrittenFile>();
@@ -301,7 +303,7 @@ internal static class ZipWriter
                     // Grown or shrunk since the scan: left out before its entry is started, so the pass goes on.
                     if (lengthBefore != src.Size)
                     {
-                        changed.Add(src.FullPath);
+                        stale.Add(src.FullPath);
                         TakeOff();
                         continue;
                     }

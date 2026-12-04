@@ -588,7 +588,7 @@ public class ZipCreatorTests
 
         Assert.Equal(1, r.LeftOutChanged);
         Assert.Equal(0, r.LeftOutUnreadable);
-        Assert.Equal($"{victim}: it changed while it was being read, so it was left out", Assert.Single(r.Warnings));
+        Assert.Equal($"{victim}: it changed after it was scanned, so it was left out", Assert.Single(r.Warnings));
         var expected = Expected(input);
         expected.Remove("in/random.bin");
         AssertSameContent(expected, ReadWithBcl(output));
