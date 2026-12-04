@@ -59,6 +59,7 @@ public sealed class WatchFolderEngine
     {
         _now = clock ?? (() => DateTime.UtcNow);
         _probe = canOpenExclusively ?? DefaultProbe;
+        _ = OwnFolders(); // worked out here, not first under the lock
     }
 
     /// <summary>The settings in effect: the configured folders (an event goes to the most specific one) and whether new
@@ -174,8 +175,43 @@ public sealed class WatchFolderEngine
         return false;
     }
 
+    private sealed record OwnData(string? Override, string[] Folders);
+
+    private static volatile OwnData? s_own;
+
+    /// <summary>Osmium's own data folders (settings, history, logs, its temporary and kept files), as full paths: made
+    /// once from the paths alone, without touching the disk, and again only when the data folder is replaced.</summary>
+    private static string[] OwnFolders()
+    {
+        string? over = AppPaths.Override;
+        if (s_own is { } own && own.Override == over) return own.Folders;
+        var folders = new List<string>();
+        foreach (var f in new[] { AppPaths.Roaming, AppPaths.Local, Archives.TempSession.DefaultRoot, Archives.TempSession.DefaultKept })
+        {
+            // Without a profile folder the path is relative and names nothing of Osmium's.
+            if (!Path.IsPathFullyQualified(f)) continue;
+            try { folders.Add(Path.TrimEndingDirectorySeparator(Path.GetFullPath(f))); }
+            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { }
+        }
+        s_own = new OwnData(over, [.. folders]);
+        return s_own.Folders;
+    }
+
+    /// <summary>Whether <paramref name="path"/> is one of Osmium's own data files: a job writes its history and log,
+    /// so a watch folder that took them would start a job for every job it ran.</summary>
+    public static bool IsOwnData(string path)
+    {
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        foreach (var f in OwnFolders())
+            if (full.Equals(f, StringComparison.OrdinalIgnoreCase) || IsBelow(full, f)) return true;
+        return false;
+    }
+
     public bool Accepts(WatchFolderConfig c, string path)
     {
+        if (IsOwnData(path)) return false;
         var name = Path.GetFileName(path);
         string rel = Path.GetRelativePath(c.Path, path).Replace('\\', '/');
         if (rel == "." || rel == ".." || rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return false;

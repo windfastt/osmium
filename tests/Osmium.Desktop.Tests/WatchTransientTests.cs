@@ -349,3 +349,39 @@ public class WatchTransientTests
         Assert.Single(e.Tick(_ => (10, _mtime)));
     }
 }
+
+/// <summary>Osmium's own data folders, never taken by a watch folder that contains them (its history and log change
+/// with every job, so a folder above them would never fall quiet).</summary>
+[Collection(nameof(Serialization.AppPathsOverrideTests))]
+public class WatchOwnDataTests
+{
+    private DateTime _now = new(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+    private readonly DateTime _mtime = new(2026, 1, 1, 11, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void AFolderAboveOsmiumsDataTakesNeitherItsHistoryNorItsLogs()
+    {
+        string parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "osm-own-data-" + Guid.NewGuid().ToString("N")));
+        string data = Path.Combine(parent, "osmium-data");
+        try
+        {
+            AppPaths.Override = data;
+            var c = new WatchFolderConfig { Path = parent, SettleSeconds = 10 };
+            var e = new WatchFolderEngine(() => _now, _ => true);
+            string history = Path.GetFullPath(AppPaths.HistoryFile);
+            string log = Path.Combine(Path.GetFullPath(AppPaths.LogDir), "osmium.log");
+            string settings = Path.GetFullPath(AppPaths.SettingsFile);
+            string staged = Path.Combine(Path.GetFullPath(Osmium.Desktop.Archives.TempSession.DefaultRoot), "s1", "x.txt");
+            string ordinary = Path.Combine(parent, "report.txt");
+            foreach (var p in new[] { history, log, settings, staged })
+            {
+                Assert.False(e.Accepts(c, p), p);
+                e.Touch(c, p, 10, _mtime);
+            }
+            e.Touch(c, ordinary, 10, _mtime);
+            _now = _now.AddSeconds(11);
+            Assert.Equal([ordinary], e.Tick(_ => (10, _mtime)).Select(t => t.Path));
+        }
+        finally { AppPaths.Override = null; }
+    }
+}
