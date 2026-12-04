@@ -41,6 +41,17 @@ public class DecodePauseTests
         StopsInside(ctx => lzma.Decode(packed, data.Length, p, ctx));
     }
 
+    [Fact]
+    public void ALargeBrotliBlockDecodeStopsAtCancel()
+    {
+        var brotli = Reg.Get("brotli");
+        var data = Noise(8 << 20, 4);
+        var p = ParamValues.Of(("quality", 1));
+        var packed = brotli.Encode(data, p, CodecContext.None);
+        Assert.Equal(data, brotli.Decode(packed, data.Length, p, CodecContext.None));
+        CancelsBeforeTheEnd(ctx => brotli.Decode(packed, data.Length, p, ctx), data.Length);
+    }
+
     [Theory]
     [InlineData("text")]
     [InlineData("x86v2")]

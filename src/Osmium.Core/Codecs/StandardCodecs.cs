@@ -153,8 +153,22 @@ public sealed class BrotliCodec : MethodBase
         using var dec = new BrotliDecoder();
         // An empty output buffer makes the decoder report DestinationTooSmall even for a valid empty stream,
         // so give it a 1-byte scratch buffer in that case and require that nothing is written.
-        Span<byte> dst = outputLength == 0 ? stackalloc byte[1] : outBuf;
-        var status = dec.Decompress(input.Span, dst, out int consumed, out int written);
+        // Decoded in steps of at most a MiB of output, with a checkpoint after each, so Pause and Cancel reach a large
+        // block. The decoder keeps its state between steps, so the output is the same as in one call.
+        Span<byte> scratch = stackalloc byte[1];
+        var src = input.Span;
+        int read = 0, written = 0;
+        System.Buffers.OperationStatus status;
+        while (true)
+        {
+            Span<byte> dst = outputLength == 0 ? scratch : outBuf.AsSpan(written, Math.Min(CodecIo.Chunk, outputLength - written));
+            status = dec.Decompress(src[read..], dst, out int consumed, out int w);
+            read += consumed;
+            written += w;
+            if (status != System.Buffers.OperationStatus.DestinationTooSmall || written >= outputLength
+                || (consumed == 0 && w == 0)) break;
+            ctx.Checkpoint(written);
+        }
         if (status != System.Buffers.OperationStatus.Done || written != outputLength)
             throw new InvalidDataException($"Brotli stream is corrupt ({status}, {written}/{outputLength} bytes).");
         ctx.Checkpoint(outputLength);
