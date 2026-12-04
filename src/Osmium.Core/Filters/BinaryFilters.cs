@@ -351,10 +351,12 @@ public sealed class Image2DFilter : SameLengthFilter
         return Med(v[idx - g.Bpp], v[idx - g.Stride], v[idx - g.Stride - g.Bpp]);
     }
 
-    private static void ColorTransform(byte[] d, Geo g, bool forward)
+    /// <summary>Subtract-green over the region, or its inverse. <paramref name="before"/> is the work done before this
+    /// pass, so the checkpoints count both passes as one running total. Returns the total after this pass.</summary>
+    private static long ColorTransform(byte[] d, Geo g, bool forward, ref Checkpoints check, long before)
     {
-        if (!g.Green) return;
-        for (int r = 0; r < g.Rows; r++)
+        if (!g.Green) return before;
+        for (int r = 0; r < g.Rows; r++, check.At(before + (long)r * g.Stride))
             for (int x = 0; x < g.Width; x++)
             {
                 int i = g.Offset + r * g.Stride + x * g.Bpp; // BGR(A)
@@ -362,16 +364,17 @@ public sealed class Image2DFilter : SameLengthFilter
                 d[i] = (byte)(forward ? d[i] - green : d[i] + green);
                 d[i + 2] = (byte)(forward ? d[i + 2] - green : d[i + 2] + green);
             }
+        return before + (long)g.Rows * g.Stride;
     }
 
     protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         var g = Geometry(input.Length, p);
         var src = input.ToArray();
-        ColorTransform(src, g, forward: true);
-        var o = (byte[])src.Clone();
         var check = new Checkpoints(ctx);
-        for (int r = 0; r < g.Rows; r++, check.At((long)r * g.Stride))
+        long done = ColorTransform(src, g, forward: true, ref check, 0);
+        var o = (byte[])src.Clone();
+        for (int r = 0; r < g.Rows; r++, check.At(done + (long)r * g.Stride))
             for (int x = 0; x < g.Width; x++)
                 for (int ch = 0; ch < g.Bpp; ch++)
                 {
@@ -393,7 +396,7 @@ public sealed class Image2DFilter : SameLengthFilter
                     int idx = g.Offset + r * g.Stride + x * g.Bpp + ch;
                     o[idx] = (byte)(input[idx] + Predict(o, g, r, x, ch));
                 }
-        ColorTransform(o, g, forward: false);
+        ColorTransform(o, g, forward: false, ref check, (long)g.Rows * g.Stride);
         return o;
     }
 }

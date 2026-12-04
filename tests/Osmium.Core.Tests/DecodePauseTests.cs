@@ -56,6 +56,38 @@ public class DecodePauseTests
         CancelsBeforeTheEnd(ctx => filter.Encode(data, p, ctx), data.Length);
     }
 
+    [Fact]
+    public void TheImageFiltersColourPassStopsAtCancel()
+    {
+        var filter = Reg.Get("image");
+        const int width = 4096, bpp = 3, stride = width * bpp, rows = 2048;
+        var data = Noise(stride * rows, 3);
+        var p = ParamValues.Of(("width", width), ("rows", rows), ("bpp", bpp), ("rowbytes", stride), ("green", 1));
+        var encoded = filter.Encode(data, p, CodecContext.None);
+        Assert.Equal(data, filter.Decode(encoded, data.Length, p, CodecContext.None));
+
+        // Encoding runs the colour pass first: a cancel at the first checkpoint stops it inside that pass.
+        CancelsBeforeTheEnd(ctx => filter.Encode(data, p, ctx), data.Length);
+        // Decoding runs it last: a cancel that arrives once the predictor pass is done still stops the colour pass.
+        CancelsAfter(ctx => filter.Decode(encoded, data.Length, p, ctx), data.Length);
+    }
+
+    /// <summary>A cancel once <paramref name="from"/> bytes of work are done stops the work at a later checkpoint.</summary>
+    private static void CancelsAfter(Action<CodecContext> work, long from)
+    {
+        using var cts = new CancellationTokenSource();
+        var ctx = new CodecContext
+        {
+            Token = cts.Token,
+            Progress = done =>
+            {
+                if (done >= from) cts.Cancel();
+            },
+        };
+        Assert.ThrowsAny<OperationCanceledException>(() => work(ctx));
+        Assert.True(cts.IsCancellationRequested);
+    }
+
     /// <summary>The work reaches a checkpoint before its end: a cancel at the first one stops it there.</summary>
     private static void CancelsBeforeTheEnd(Action<CodecContext> work, long total)
     {
