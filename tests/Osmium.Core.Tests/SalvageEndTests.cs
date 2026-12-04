@@ -111,4 +111,30 @@ public sealed class SalvageEndTests
         Assert.Equal(expected.UnrecognizedBytes, res.UnrecognizedBytes);
         Assert.Equal(expected.UnrecognizedRanges, res.UnrecognizedRanges);
     }
+    [Fact]
+    public void ANewerHeaderCopyThatDoesNotMatchIsCheckedOnceHoweverManyTrailersItsPaddingHolds()
+    {
+        using var t = new TempDir();
+        var files = SpareArchives.Files(3, 2500);
+        string path = SpareArchives.Write(t.Sub("a.osa"), files, new OsaWriterOptions { SpareCopies = SpareCopyPolicy.Always });
+        var tail = SpareArchives.TailOf(path);
+        var trailer = tail.Trailer!.Value;
+        long padStart = tail.HeaderCopyOffset + trailer.HeaderLength;
+        string crafted = SpareArchives.Damage(path, t.Sub("crafted.osa"), b =>
+        {
+            b[tail.IndexOffset + 40] ^= 1; // the index frame is damaged, so the copy is looked for after the spare copy
+            b[tail.HeaderCopyOffset + 16] ^= 1; // the copy's id is not this archive's
+            // Its padding holds a newer writer's trailer at every place one could stand, each naming its own place.
+            for (long at = 0; at + SpareCopies.TrailerSize <= trailer.PaddingLength + SpareCopies.TrailerSize; at += SpareCopies.TrailerSize)
+                new SpareTrailer(1, trailer.HeaderLength, at).Write(b.AsSpan((int)(padStart + at), SpareCopies.TrailerSize));
+        });
+        Assert.True(trailer.PaddingLength / SpareCopies.TrailerSize > 50);
+
+        int checks = 0;
+        var res = Salvage.Run(crafted, t.Sub("out"), null, new SalvageOptions { OnHeaderCheck = () => checks++ }, Ct);
+        Assert.True(res.IndexRecovered);
+        Assert.Equal(files.Count, res.FilesRecovered);
+        Assert.True(res.UnrecognizedBytes > 0);
+        Assert.True(checks <= 4, $"the header copy was checked {checks} times");
+    }
 }

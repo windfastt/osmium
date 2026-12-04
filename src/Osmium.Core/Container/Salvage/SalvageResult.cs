@@ -6,6 +6,9 @@ namespace Osmium.Core.Container;
 /// <summary>Options for <see cref="Salvage.Run"/>.</summary>
 public sealed record SalvageOptions
 {
+    /// <summary>Called each time bytes are checked as a header copy.</summary>
+    internal Action? OnHeaderCheck { get; init; }
+
     /// <summary>What to do when a recovered file's name already exists in the destination.</summary>
     public OverwriteMode Overwrite { get; init; } = OverwriteMode.Rename;
     public bool RestoreTimes { get; init; } = true;

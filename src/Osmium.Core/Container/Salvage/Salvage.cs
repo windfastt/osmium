@@ -1385,9 +1385,10 @@ internal sealed class SalvageRun : IDisposable
                 int next = window.AsSpan(at).IndexOf(SpareCopies.TrailerMagic);
                 if (next < 0 || (at += next) + SpareCopies.TrailerSize > window.Length) break;
                 if (SpareTrailer.Read(window.AsSpan(at, SpareCopies.TrailerSize)) is { Newer: true } newer
-                    && newer.HeaderLength == headerLength && newer.PaddingLength == at && IsHeaderCopy(start, newer))
+                    && newer.HeaderLength == headerLength && newer.PaddingLength == at && start + newer.CopyLength <= _src.Length)
                 {
-                    found.Add((start, newer));
+                    // A newer writer's padding is not checked, so the answer is the same for every such trailer here.
+                    if (IsHeaderCopy(start, newer)) found.Add((start, newer));
                     break;
                 }
             }
@@ -1400,6 +1401,7 @@ internal sealed class SalvageRun : IDisposable
     private bool IsHeaderCopy(long start, SpareTrailer t)
     {
         if (start < 0 || start + t.CopyLength > _src.Length) return false;
+        _o.OnHeaderCheck?.Invoke();
         var raw = _src.Read(start, (int)t.HeaderLength);
         try
         {
