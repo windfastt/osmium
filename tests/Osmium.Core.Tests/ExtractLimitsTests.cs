@@ -433,7 +433,8 @@ public class ExtractLimitsTests
     [Fact]
     public void EveryShapeOfTarHardLinksIsCountedBeforeTheStartAsTheExtractionReadsIt()
     {
-        // An entry first, never chosen: a file, or a volume header that carries data. Then the file the links name (not
+        // An entry first: a file, or a volume header that carries data, neither chosen; or a chosen file of the same name
+        // as the next, with one file of a name allowed, so the next is refused and links copy this one. Then the file the links name (not
         // chosen, chosen, chosen and already there, or chosen but too deep for the extraction's limit, which still
         // reads it for links), named by a PAX record after a volume header. Then up to three hard links, each not
         // chosen, chosen, or chosen and already there, each after the first naming the file or the link before it
@@ -446,7 +447,7 @@ public class ExtractLimitsTests
         var unlimited = NoReserve with { AllowLargeExpansion = true };
         var wrong = new List<string>();
         int cases = 0, refusedButRead = 0;
-        foreach (var lead in new[] { "file", "volume" })
+        foreach (var lead in new[] { "file", "volume", "same name" })
             foreach (var target in new[] { "not chosen", "chosen", "there", "refused" })
                 for (int n = 0; n <= 3; n++)
                     foreach (var states in Combinations(3, n))
@@ -457,8 +458,8 @@ public class ExtractLimitsTests
                                 if (mode != "Overwrite" && n > 2) continue;
                                 cases++;
                                 string file = target == "refused" ? "d/f" : "f";
-                                var tar = new List<byte>(lead == "file"
-                                    ? RawTar.Entry(RawTar.Header("a.bin", size: 700), [.. Enumerable.Repeat((byte)1, 700)])
+                                var tar = new List<byte>(lead != "volume"
+                                    ? RawTar.Entry(RawTar.Header(lead == "file" ? "a.bin" : "f", size: 700), [.. Enumerable.Repeat((byte)1, 700)])
                                     : RawTar.Entry(RawTar.Header("volume", 'V', size: 1000), [.. Enumerable.Repeat((byte)2, 1000)]));
                                 if (lead == "volume") tar.AddRange(RawTar.Pax(("path", file)));
                                 tar.AddRange(RawTar.Entry(RawTar.Header(lead == "volume" ? "other" : file, size: Size), [.. Enumerable.Range(0, Size).Select(i => (byte)i)]));
@@ -473,6 +474,7 @@ public class ExtractLimitsTests
                                 File.WriteAllBytes(path, [.. tar]);
                                 var indices = new HashSet<int> { n + 2 };
                                 if (target != "not chosen") indices.Add(1);
+                                if (lead == "same name") indices.Add(0);
                                 if (target == "there") File.WriteAllText(Path.Combine(dest, "f"), "old");
                                 for (int i = 0; i < n; i++)
                                 {
@@ -482,6 +484,7 @@ public class ExtractLimitsTests
                                 var limits = target == "refused" ? unlimited with { MaxPathDepth = 1 } : unlimited;
                                 long before = -1, counted = -1;
                                 ForeignSource.CountedOverride = (b, c) => (before, counted) = (b, c);
+                                if (lead == "same name") GuardedExtractor.MaxCopiesOverride = 1;
                                 try
                                 {
                                     using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = unlimited }, Ct);
@@ -492,17 +495,77 @@ public class ExtractLimitsTests
                                             Indices = indices, Limits = limits, Overwrite = mode == "Skip" ? OverwriteMode.Skip : OverwriteMode.Overwrite,
                                         }, null, Ct);
                                     Assert.Equal(0, res.FilesFailed);
+                                    if (lead == "same name" && target == "chosen" && mode != "Test") Assert.Equal(1, res.SkippedUnsafe);
                                 }
-                                finally { ForeignSource.CountedOverride = null; }
+                                finally
+                                {
+                                    ForeignSource.CountedOverride = null;
+                                    GuardedExtractor.MaxCopiesOverride = null;
+                                }
                                 if (target == "refused" && mode != "Test" && counted > tar.Count) refusedButRead++;
                                 string shape = $"{mode}, {lead} first, file {target}, links [{string.Join(", ", states.Select((st, i) =>
                                     $"{(st == 0 ? "not chosen" : st == 1 ? "chosen" : "there")} to {(i > 0 && chain[i - 1] == 1 ? $"l{i}" : "the file")}"))}]";
                                 if (before != counted) wrong.Add($"{shape}: counted {before} before the start, read {counted}");
                             }
-        Assert.InRange(cases, 500, 1200);
+        Assert.InRange(cases, 600, 900);
         // The file refused for its depth is still read by the pass after the main one, for the links that name it.
         Assert.True(refusedButRead > 0);
         Assert.True(wrong.Count == 0, $"{wrong.Count} of {cases} shapes:\n" + string.Join("\n", wrong.Take(40)));
+    }
+
+    [Fact]
+    public void HardLinksReadAfterTheMainPassTakeTheirNamesWhenTheyAreWritten()
+    {
+        // At most two entries of one name. A link to a file the extraction does not write is written after the main
+        // pass, so its name counts then, after the files and copies of the main pass, in the order of the files they
+        // name. Each shape: (name, type, link target, size, chosen); the count before the start must be exact.
+        var shapes = new (string Name, char Type, string Link, int Size, bool Chosen)[][]
+        {
+            // Two links named a wait for x; y is written, and the link to it takes a first: one waiting link is refused.
+            [("x", '0', "", 3000, false), ("a", '1', "x", 0, true), ("a", '1', "x", 0, true), ("y", '0', "", 700, true), ("a", '1', "y", 0, true)],
+            // Two files named a take the name before the link to x is written: it is refused, and so is its copy.
+            [("x", '0', "", 3000, false), ("a", '1', "x", 0, true), ("a", '0', "", 700, true), ("a", '0', "", 900, true), ("a", '1', "x", 0, true)],
+            // One file named a, then the first link to x takes the second place: its copy is refused.
+            [("x", '0', "", 3000, false), ("a", '1', "x", 0, true), ("a", '0', "", 700, true), ("a", '1', "x", 0, true), ("b", '1', "x", 0, true)],
+            // Links to two files waiting, served in the order of the files: the link to w comes first.
+            [("w", '0', "", 1000, false), ("x", '0', "", 3000, false), ("a", '1', "x", 0, true), ("a", '1', "w", 0, true), ("a", '1', "x", 0, true), ("a", '1', "w", 0, true)],
+        };
+        using var t = new TempDir();
+        var unlimited = NoReserve with { AllowLargeExpansion = true };
+        var wrong = new List<string>();
+        int number = 0;
+        foreach (var shape in shapes)
+            foreach (var mode in new[] { OverwriteMode.Overwrite, OverwriteMode.Skip })
+            {
+                number++;
+                var tar = new List<byte>();
+                foreach (var (name, type, link, size, _) in shape)
+                    tar.AddRange(RawTar.Entry(RawTar.Header(name, type, size: size, link: link), [.. Enumerable.Repeat((byte)number, size)]));
+                tar.AddRange(RawTar.End);
+                string dir = P(t, number.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                Directory.CreateDirectory(dir);
+                string path = Path.Combine(dir, "a.tar");
+                File.WriteAllBytes(path, [.. tar]);
+                long before = -1, counted = -1;
+                ForeignSource.CountedOverride = (b, c) => (before, counted) = (b, c);
+                GuardedExtractor.MaxCopiesOverride = 2;
+                try
+                {
+                    using var s = ArchiveSources.Open(path, new ArchiveOpenOptions { Limits = unlimited }, Ct);
+                    var res = s.Extract(Path.Combine(dir, "out"), new ArchiveExtractRequest
+                    {
+                        Indices = Enumerable.Range(0, shape.Length).Where(i => shape[i].Chosen).ToHashSet(), Limits = unlimited, Overwrite = mode,
+                    }, null, Ct);
+                    Assert.Equal(0, res.FilesFailed);
+                }
+                finally
+                {
+                    ForeignSource.CountedOverride = null;
+                    GuardedExtractor.MaxCopiesOverride = null;
+                }
+                if (before != counted) wrong.Add($"shape {(number + 1) / 2} with {mode}: counted {before} before the start, read {counted}");
+            }
+        Assert.True(wrong.Count == 0, string.Join("\n", wrong));
     }
 
     /// <summary>Every sequence of <paramref name="length"/> values below <paramref name="values"/>.</summary>

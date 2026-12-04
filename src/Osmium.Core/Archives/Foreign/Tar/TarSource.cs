@@ -165,13 +165,13 @@ internal sealed class TarSource : ForeignSource
         var writer = op.Sink as GuardedExtractor;
         // The same decisions as the check before the start; when the listing was not complete, nothing was counted
         // before the start, and what the extraction wrote is asked of it.
-        var links = new TarLinks(e => op.Selected(e) is not null, op.SkippedAtStart.Concat(op.RefusedAtStart).ToHashSet(),
-            writes: writer is not null, wrote: complete ? null : writer is null ? null : writer.Wrote);
+        var links = new TarLinks(op.Selected, op.SkippedAtStart.Concat(op.RefusedAtStart).ToHashSet(), writes: writer is not null,
+            GuardedExtractor.MaxCopies, wrote: complete ? null : writer is null ? null : writer.Wrote);
         long nameChars = 0;
         int index = 0, unverified = 0;
         bool damaged = false;
         // Selected hard links whose file the main pass does not write: served after it, by one more pass.
-        var pending = new List<(ForeignEntry Link, string Rel, bool Read)>();
+        var pending = new List<(ForeignEntry Link, TarLinks.Decision Decision)>();
         try
         {
             length = Pass(op.Guard, read => op.Read(read - op.ArchiveBytesRead), (reader, header) =>
@@ -193,7 +193,7 @@ internal sealed class TarSource : ForeignSource
                     // already there) waits for the pass after this one, which reads the files such links name once,
                     // in archive order. Later links to the same file copy what the first one wrote.
                     case TarLinks.Step.SecondPass or TarLinks.Step.CopyOfSecondPass:
-                        pending.Add((e.WithLinkTarget(decision.Target), rel, decision.Step == TarLinks.Step.SecondPass || !complete));
+                        pending.Add((e.WithLinkTarget(decision.Target), decision));
                         return true;
                     case TarLinks.Step.Copy:
                         op.Sink.Accept(e, rel, null);
@@ -221,7 +221,7 @@ internal sealed class TarSource : ForeignSource
                 op.Sink.Damaged($"{DisplayText.Escape(Name)}: damaged data ({DisplayText.Message(ForeignErrors.Reason(reason))}); the rest of the archive could not be read");
         }
         // The files these links name come before them, so they are read even when the archive is damaged later on.
-        if (pending.Count > 0) ServeLinks(op, pending);
+        if (pending.Count > 0) ServeLinks(op, links.Serve(pending), complete);
         if (listed is not null && !damaged) Listed(listed, listedStarts!, length);
         if (op.Sink is EntryTester && unverified > 0 && !damaged)
             op.Sink.Warn($"{Count(unverified)} file(s) have no stored checksum; the archive's structure was read completely"
@@ -231,11 +231,11 @@ internal sealed class TarSource : ForeignSource
     /// <summary>
     /// Writes the hard links whose files the main pass did not write, from one more pass over the archive that reads
     /// the files they name in archive order (counted against the limits, and in the check before decoding by
-    /// <see cref="DecodedBeyond"/>). Links to the same file after the first copy that file; one whose first copy was
-    /// not written is not extracted (<paramref name="pending"/> says which may read the archive: only the first, when
-    /// the listing was complete).
+    /// <see cref="DecodedBeyond"/>), in the order <see cref="TarLinks.Serve"/> gives. Links to the same file after the
+    /// first copy that file; one whose first copy was not written is not extracted (when the listing was
+    /// <paramref name="complete"/>, only the first link to a file may read the archive).
     /// </summary>
-    private void ServeLinks(Operation op, List<(ForeignEntry Link, string Rel, bool Read)> pending)
+    private void ServeLinks(Operation op, List<(ForeignEntry Link, TarLinks.Decision Decision, bool Taken)> served, bool complete)
     {
         CountingStream? decoded = null;
         TarHeaderReader? reader = null;
@@ -243,8 +243,11 @@ internal sealed class TarSource : ForeignSource
         bool used = false;
         try
         {
-            foreach (var (link, rel, read) in pending.OrderBy(p => p.Link.LinkTargetIndex!.Value))
-                op.Sink.Accept(link, rel, read ? () => new EntryContent(Data(link.LinkTargetIndex!.Value), Verified: false) : null);
+            foreach (var (link, decision, _) in served)
+            {
+                bool read = decision.Step == TarLinks.Step.SecondPass || !complete;
+                op.Sink.Accept(link, op.Selected(link)!, read ? () => new EntryContent(Data(link.LinkTargetIndex!.Value), Verified: false) : null);
+            }
         }
         finally { decoded?.Dispose(); }
 
@@ -270,21 +273,29 @@ internal sealed class TarSource : ForeignSource
     /// (<see cref="TarLinks"/>): a copy of a file it writes is that file's size again, and links to files it does not
     /// write make one more pass, from the start to the end of the furthest such file's data. A test hands links on
     /// without data.</summary>
-    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten, bool writes)
+    protected override long DecodedBeyond(List<ForeignEntry> chosen, Func<ForeignEntry, string?> selected, ISet<int> counted,
+        IReadOnlySet<int> notWritten, bool writes)
     {
         if (_dataStarts is not { } starts) return 0;
         long sizes = 0;
         foreach (int i in counted) sizes = LimitGuard.Add(sizes, SizeOf(i));
         long work = Math.Max(0, _decodedLength - sizes);
         if (!writes) return work;
-        var selected = chosen.Select(e => e.Index).ToHashSet();
-        var links = new TarLinks(e => selected.Contains(e.Index), notWritten, writes);
+        var decoded = chosen.Select(e => e.Index).ToHashSet();
+        var links = new TarLinks(e => decoded.Contains(e.Index) ? selected(e) : null, notWritten, writes, GuardedExtractor.MaxCopies);
         int furthest = -1;
+        var pending = new List<(ForeignEntry, TarLinks.Decision)>();
         foreach (var e in Entries)
         {
             var d = links.Next(e);
-            if (d.Step is TarLinks.Step.Copy or TarLinks.Step.CopyOfSecondPass) work = LimitGuard.Add(work, SizeOf(d.Target));
-            else if (d.Step == TarLinks.Step.SecondPass) furthest = Math.Max(furthest, d.Target);
+            if (d.Step == TarLinks.Step.Copy) work = LimitGuard.Add(work, SizeOf(d.Target));
+            else if (d.Step is TarLinks.Step.SecondPass or TarLinks.Step.CopyOfSecondPass) pending.Add((e, d));
+        }
+        foreach (var (_, d, taken) in links.Serve(pending))
+        {
+            if (!taken) continue;
+            if (d.Step == TarLinks.Step.CopyOfSecondPass) work = LimitGuard.Add(work, SizeOf(d.Target));
+            else furthest = Math.Max(furthest, d.Target);
         }
         return furthest < 0 ? work : LimitGuard.Add(work, LimitGuard.Add(starts[furthest], SizeOf(furthest)));
 

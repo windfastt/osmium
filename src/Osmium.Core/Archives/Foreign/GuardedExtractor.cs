@@ -152,6 +152,8 @@ internal sealed class GuardedExtractor : IEntrySink
     internal static long? FreeSpaceIntervalOverride { get => FreeSpaceIntervalSeam.Value; set => FreeSpaceIntervalSeam.Value = value; }
     /// <summary>For tests: how many file entries may have one name (<see cref="MaxCopiesOfOneName"/>).</summary>
     internal static int? MaxCopiesOverride { get => MaxCopiesSeam.Value; set => MaxCopiesSeam.Value = value; }
+    /// <summary>How many file entries of one run may have the same name.</summary>
+    internal static int MaxCopies => MaxCopiesOverride ?? MaxCopiesOfOneName;
     /// <summary>For tests: the part file name for a target, instead of <see cref="Extractor.PartName"/>.</summary>
     internal static Func<string, string>? PartNameOverride { get => PartNameSeam.Value; set => PartNameSeam.Value = value; }
 
@@ -257,7 +259,7 @@ internal sealed class GuardedExtractor : IEntrySink
             string full = Full(mapped);
             if (e.Type != EntryType.Directory)
             {
-                int copies = _copies[full] = _copies.GetValueOrDefault(full) + 1, max = MaxCopiesOverride ?? MaxCopiesOfOneName;
+                int copies = _copies[full] = _copies.GetValueOrDefault(full) + 1, max = MaxCopies;
                 if (copies > max)
                 {
                     Refuse(ref _unsafe, e, $"more than {max.ToString("N0", CultureInfo.InvariantCulture)} entries of this archive have this name");
