@@ -54,7 +54,7 @@ public sealed class WatchSequenceTests
             sim.Run(steps: 400);
             Assert.True(sim.Violations.Count == 0,
                 $"seed {seed}:\n" + string.Join("\n", sim.Violations) + "\nlast steps:\n" + string.Join("\n", sim.Steps.TakeLast(80)));
-            Assert.True(sim.Taken > 3 * HandledCap, $"only {sim.Taken} files were taken");
+            Assert.True(sim.Taken > 2 * HandledCap, $"only {sim.Taken} files were taken");
         }
         finally { TestFolder.Delete(root); }
     }

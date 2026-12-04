@@ -758,9 +758,33 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.False(records.WasHandled(File(1), 1, _old));
         Assert.True(records.WasHandled(File(2), 2, _old));
         Assert.True(records.WasHandled(File(20), 20, _old));
-        Assert.Single(log, l => l.Contains("2 compressed files were forgotten", StringComparison.Ordinal));
+        Assert.Single(log, l => l.Contains("2 were forgotten", StringComparison.Ordinal) && l.Contains("compressed a second time", StringComparison.Ordinal));
         records.Handled(new WatchHandled(File(21), 21, _old, _timers.Now.AddSeconds(21)));
         Assert.Single(log); // room was made for more than one
+    }
+
+    [Fact]
+    public void AWaitingFileTheRecordsKeptStaysKeptWhenMoreWaitThanTheyHold()
+    {
+        var d1 = Folder("d1");
+        var d2 = Folder("d2");
+        d1.SettleSeconds = 2;
+        d2.SettleSeconds = 60;
+        var records = new WatchRecords(RecordsFile, null, () => _timers.Now, WatchRecords.MaxFiles, waitingCap: 2);
+        var (_, watchers) = Start(records, d1, d2);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var f = Add(d1, "f.txt", _old);
+        Live(d1).Change(f);
+        foreach (var name in new[] { "x.txt", "y.txt" }) Live(d2).Change(Add(d2, name, _old));
+        _timers.Advance(TimeSpan.FromSeconds(30)); // f and x are kept as waiting, so the first folder's time moves on
+        _posted = [];
+        watchers.Tick((_, _) => { }); // f is ready, but its job is not made before Osmium stops
+        watchers.Dispose();
+        _posted = null;
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, _) = Start(new WatchRecords(RecordsFile), d1, d2);
+        Assert.Contains(f, next.PendingIn(WatchFolderEngine.FolderKey(d1.Path)));
     }
 
     [Fact]

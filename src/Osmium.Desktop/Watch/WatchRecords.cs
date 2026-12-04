@@ -49,7 +49,7 @@ public sealed class WatchRecords
     private readonly Dictionary<string, WatchHandled> _handled = new(StringComparer.OrdinalIgnoreCase);
     private List<string> _waiting = [];
     private bool _dirty;
-    private readonly int _handledCap;
+    private readonly int _handledCap, _waitingCap;
     private readonly object _writeLock = new();
 
     /// <param name="file">The records' file (<see cref="DefaultFile"/>); null keeps them in memory only.</param>
@@ -58,9 +58,11 @@ public sealed class WatchRecords
     public WatchRecords(string? file, Action<string>? log = null, Func<DateTime>? clock = null) : this(file, log, clock, MaxFiles) { }
 
     /// <param name="handledCap">Tests: how many handled versions are kept.</param>
-    internal WatchRecords(string? file, Action<string>? log, Func<DateTime>? clock, int handledCap)
+    /// <param name="waitingCap">Tests: how many waiting files are kept.</param>
+    internal WatchRecords(string? file, Action<string>? log, Func<DateTime>? clock, int handledCap, int waitingCap = MaxFiles)
     {
         _handledCap = handledCap;
+        _waitingCap = waitingCap;
         _file = file;
         _log = log;
         var now = (clock ?? (() => DateTime.UtcNow))();
@@ -88,7 +90,7 @@ public sealed class WatchRecords
             r.Through = through;
             _records[key] = r;
         }
-        foreach (var h in (state.Handled ?? []).TakeLast(MaxFiles))
+        foreach (var h in (state.Handled ?? []).TakeLast(handledCap))
         {
             if (h is null || FullPath(h.Path) is not { } path) continue;
             var stamp = DateTime.SpecifyKind(h.Stamp, DateTimeKind.Utc);
@@ -96,7 +98,7 @@ public sealed class WatchRecords
             _handled[path] = h with { Path = path, Mtime = DateTime.SpecifyKind(h.Mtime, DateTimeKind.Utc), Stamp = stamp > now ? now : stamp };
         }
         var waiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var w in (state.Waiting ?? []).TakeLast(MaxFiles))
+        foreach (var w in (state.Waiting ?? []).TakeLast(waitingCap))
             if (FullPath(w) is { } path && waiting.Add(path)) _waiting.Add(path);
     }
 
@@ -183,18 +185,29 @@ public sealed class WatchRecords
                 }
         }
         if (needed > 0)
-            _log?.Invoke($"watch.json: {needed} compressed files were forgotten before their folders were seen past them; they may be compressed again after a restart.");
+            _log?.Invoke($"watch.json: too many compressed files to remember; {needed} were forgotten before their folders were seen past them, and those files may be compressed a second time after a restart.");
     }
 
-    /// <summary>The files that wait to be taken now (at most <see cref="MaxFiles"/> are kept).</summary>
-    public void SetWaiting(IEnumerable<string> waiting)
+    /// <summary>The files that wait to be taken now: those listed already keep their place, in their order, and the
+    /// others follow while there is room (at most <see cref="MaxFiles"/> are kept). Returns the files kept.</summary>
+    public IReadOnlySet<string> SetWaiting(IEnumerable<string> waiting)
     {
-        var now = waiting.Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxFiles).ToList();
+        var live = new HashSet<string>(waiting, StringComparer.OrdinalIgnoreCase);
         lock (_lock)
         {
-            if (_waiting.Count == now.Count && new HashSet<string>(_waiting, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return;
-            _waiting = now;
-            _dirty = true;
+            var now = _waiting.Where(live.Contains).ToList();
+            var kept = new HashSet<string>(now, StringComparer.OrdinalIgnoreCase);
+            foreach (var path in live)
+            {
+                if (now.Count >= _waitingCap) break;
+                if (kept.Add(path)) now.Add(path);
+            }
+            if (now.Count != _waiting.Count || !now.SequenceEqual(_waiting, StringComparer.OrdinalIgnoreCase))
+            {
+                _waiting = now;
+                _dirty = true;
+            }
+            return kept;
         }
     }
 

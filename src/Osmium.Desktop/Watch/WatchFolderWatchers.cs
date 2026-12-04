@@ -496,10 +496,13 @@ public sealed class WatchFolderWatchers : IDisposable
         {
             _saveSoon = null;
             var records = _records;
-            records.SetWaiting(_engine.AllPending().Concat(_carried));
+            records.SetWaiting(Waiting());
             _host.Background(() => records.Save());
         });
     }
+
+    /// <summary>Every file that waits: those held by the engine, and those the last run left that are not offered yet.</summary>
+    private List<string> Waiting() => _engine.AllPending().Concat(_carried).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     private void CheckpointTick()
     {
@@ -519,12 +522,12 @@ public sealed class WatchFolderWatchers : IDisposable
     {
         if (_records is null) return;
         var now = _host.Clock();
-        var waiting = _engine.AllPending().Concat(_carried).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-        _records.SetWaiting(waiting);
+        var waiting = Waiting();
+        var kept = _records.SetWaiting(waiting);
         // The waiting files are offered again at the next start whatever their times; only those the records could not
         // keep hold a folder's time back.
         var below = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var path in waiting.Skip(WatchRecords.MaxFiles))
+        foreach (var path in waiting.Where(p => !kept.Contains(p)))
             for (var dir = Path.GetDirectoryName(path); !string.IsNullOrEmpty(dir) && below.Add(Path.TrimEndingDirectorySeparator(dir));)
                 dir = Path.GetDirectoryName(dir);
         var floor = now;
