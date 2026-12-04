@@ -129,7 +129,9 @@ public sealed class Rule
         }
         if (m.Regex is not null)
         {
-            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
+            // No time limit: the engine is linear in the path's length, and a limit counts the wall clock, so on a busy
+            // machine the first match (which builds the matcher's states) could throw instead of answering.
+            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout);
             if (!_regex.IsMatch(relPath)) return false;
         }
         if (m.Extensions is { Length: > 0 })

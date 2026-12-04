@@ -62,6 +62,18 @@ public class ParamParsingTests
     }
 
     [Fact]
+    public void ARuleRegexHasNoTimeToFailOnABusyMachine()
+    {
+        // Its first match builds the matcher's states (about 13 ms on an idle machine), and a time limit counts the
+        // wall clock: under load the match threw instead of answering. The engine is linear in the path's length.
+        var rule = new Rule { Id = "r", Match = new RuleMatch { Regex = "file" }, Actions = new RuleActions() };
+        Assert.True(rule.Matches("in/file.txt", 1, null));
+        var regex = (System.Text.RegularExpressions.Regex)typeof(Rule)
+            .GetField("_regex", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)!.GetValue(rule)!;
+        Assert.Equal(System.Text.RegularExpressions.Regex.InfiniteMatchTimeout, regex.MatchTimeout);
+    }
+
+    [Fact]
     public void ARuleRegexIgnoresCaseTheSameUnderTurkish()
     {
         var rule = new Rule { Id = "r", Match = new RuleMatch { Regex = "file" }, Actions = new RuleActions() };
