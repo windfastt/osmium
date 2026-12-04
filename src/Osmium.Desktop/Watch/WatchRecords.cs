@@ -5,40 +5,49 @@ using Osmium.Desktop.Settings;
 
 namespace Osmium.Desktop.Watch;
 
-/// <summary>A file version a watch folder handed to a job (its size, time, and the newer of its two times).</summary>
+/// <summary>A file version a watch folder handed to a job (its size, time, and when it was handed over or its time,
+/// whichever is later).</summary>
 public sealed record WatchHandled(string Path, long Size, DateTime Mtime, DateTime Stamp);
 
-/// <summary>What is known of one watch folder across runs: every file that arrived up to <see cref="Through"/> was
-/// seen; <see cref="Handled"/> lists versions handled since (so a later look does not take them again), and
-/// <see cref="Waiting"/> the files that were still settling when it was written.</summary>
+/// <summary>What is known of one watch folder across runs: every file that arrived in it up to <see cref="Through"/>
+/// was seen.</summary>
 public sealed class WatchFolderRecord
 {
     public string Folder { get; set; } = "";
     public DateTime Through { get; set; }
+}
+
+/// <summary>The contents of <c>watch.json</c>: the folders' records, the file versions handed to jobs lately (so a later
+/// look does not take them again, whichever folder looks), and the files that were still waiting to be taken.</summary>
+public sealed class WatchState
+{
+    public List<WatchFolderRecord> Folders { get; set; } = [];
     public List<WatchHandled> Handled { get; set; } = [];
     public List<string> Waiting { get; set; } = [];
 }
 
-[JsonSerializable(typeof(List<WatchFolderRecord>))]
+[JsonSerializable(typeof(WatchState))]
 internal sealed partial class WatchJson : JsonSerializerContext;
 
 /// <summary>
 /// The watch folders' records (<c>watch.json</c>, written atomically), read once when Osmium starts. The file is
 /// user-writable: its size and every count are checked before use, and whatever it names is still subject to the
-/// folder's rules (a path outside the folder is never taken). Thread-safe.
+/// folder's rules (a path outside the folders is never taken). Thread-safe.
 /// </summary>
 public sealed class WatchRecords
 {
     /// <summary>The largest records file read.</summary>
     public const long MaxFileBytes = 32L << 20;
 
-    /// <summary>At most this many folders, and this many handled or waiting files per folder, are kept.</summary>
+    /// <summary>At most this many folders, this many handled files and this many waiting files are kept.</summary>
     public const int MaxFolders = 1000, MaxFiles = 50_000;
 
     private readonly string? _file;
     private readonly Action<string>? _log;
     private readonly object _lock = new();
     private readonly Dictionary<string, WatchFolderRecord> _records = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WatchHandled> _handled = new(StringComparer.OrdinalIgnoreCase);
+    private List<string> _waiting = [];
     private bool _dirty;
     private readonly object _writeLock = new();
 
@@ -50,13 +59,12 @@ public sealed class WatchRecords
         _file = file;
         _log = log;
         var now = (clock ?? (() => DateTime.UtcNow))();
-        foreach (var r in Read())
+        var state = Read();
+        foreach (var r in state.Folders ?? [])
         {
             if (_records.Count >= MaxFolders) break;
-            string key;
-            try { key = WatchFolderEngine.FolderKey(r.Folder); }
-            catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
-            r.Folder = key;
+            if (r is null || FullPath(r.Folder) is not { } key) continue;
+            r.Folder = key = Path.TrimEndingDirectorySeparator(key);
             var through = DateTime.SpecifyKind(r.Through, DateTimeKind.Utc);
             if (through < DateTime.UnixEpoch)
             {
@@ -73,10 +81,26 @@ public sealed class WatchRecords
                 _dirty = true;
             }
             r.Through = through;
-            r.Handled = (r.Handled ?? []).Where(h => h is { Path.Length: > 0 }).TakeLast(MaxFiles).ToList();
-            r.Waiting = (r.Waiting ?? []).Where(w => !string.IsNullOrEmpty(w)).TakeLast(MaxFiles).ToList();
             _records[key] = r;
         }
+        foreach (var h in (state.Handled ?? []).TakeLast(MaxFiles))
+        {
+            if (h is null || FullPath(h.Path) is not { } path) continue;
+            var stamp = DateTime.SpecifyKind(h.Stamp, DateTimeKind.Utc);
+            _handled.Remove(path);
+            _handled[path] = h with { Path = path, Mtime = DateTime.SpecifyKind(h.Mtime, DateTimeKind.Utc), Stamp = stamp > now ? now : stamp };
+        }
+        var waiting = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var w in (state.Waiting ?? []).TakeLast(MaxFiles))
+            if (FullPath(w) is { } path && waiting.Add(path)) _waiting.Add(path);
+    }
+
+    /// <summary>A full path as written in the file, or null when it is not one.</summary>
+    private static string? FullPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Path.IsPathFullyQualified(path)) return null;
+        try { return Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
     }
 
     /// <summary>watch.json in Osmium's local folder.</summary>
@@ -86,12 +110,24 @@ public sealed class WatchRecords
     public WatchFolderRecord? Get(string key)
     {
         lock (_lock)
-            return _records.TryGetValue(key, out var r)
-                ? new WatchFolderRecord { Folder = r.Folder, Through = r.Through, Handled = [.. r.Handled], Waiting = [.. r.Waiting] }
-                : null;
+            return _records.TryGetValue(key, out var r) ? new WatchFolderRecord { Folder = r.Folder, Through = r.Through } : null;
     }
 
-    /// <summary>The folder starts to be recorded: everything that arrived up to <paramref name="through"/> was seen.</summary>
+    /// <summary>The files that were waiting to be taken when the records were last brought up to date.</summary>
+    public IReadOnlyList<string> Waiting
+    {
+        get { lock (_lock) return [.. _waiting]; }
+    }
+
+    /// <summary>Whether that version of the file was handed to a job.</summary>
+    public bool WasHandled(string path, long size, DateTime mtime)
+    {
+        lock (_lock)
+            return _handled.TryGetValue(path, out var h) && h.Size == size && h.Mtime == mtime;
+    }
+
+    /// <summary>The folder starts to be recorded: everything that arrived up to <paramref name="through"/> was seen.
+    /// Nothing changes when it has a record already.</summary>
     public void Begin(string key, DateTime through)
     {
         lock (_lock)
@@ -112,34 +148,55 @@ public sealed class WatchRecords
                 _dirty |= _records.Remove(key);
     }
 
-    /// <summary>A version of a file in the folder <paramref name="key"/> was handed to a job.</summary>
-    public void Handled(string key, WatchHandled version)
+    /// <summary>A version of a file was handed to a job: it no longer waits.</summary>
+    public void Handled(WatchHandled version)
     {
         lock (_lock)
         {
-            if (!_records.TryGetValue(key, out var r)) return;
-            r.Handled.RemoveAll(h => string.Equals(h.Path, version.Path, StringComparison.OrdinalIgnoreCase));
-            r.Handled.Add(version);
-            if (r.Handled.Count > MaxFiles) r.Handled.RemoveRange(0, r.Handled.Count - MaxFiles);
+            _handled.Remove(version.Path);
+            _handled[version.Path] = version;
+            if (_handled.Count > MaxFiles) _handled.Remove(_handled.Values.MinBy(h => h.Stamp)!.Path);
+            _waiting.RemoveAll(w => string.Equals(w, version.Path, StringComparison.OrdinalIgnoreCase));
             _dirty = true;
         }
     }
 
-    /// <summary>Everything that arrived in the folder up to <paramref name="through"/> was seen and nothing waits
-    /// (<paramref name="waiting"/> empty); or the files in <paramref name="waiting"/> still settle, and the time stays.
-    /// Handled versions no newer than the time less <paramref name="margin"/> are forgotten.</summary>
-    public void Checkpoint(string key, DateTime through, IReadOnlyCollection<string> waiting, TimeSpan margin)
+    /// <summary>The files that wait to be taken now (at most <see cref="MaxFiles"/> are kept).</summary>
+    public void SetWaiting(IEnumerable<string> waiting)
+    {
+        var now = waiting.Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxFiles).ToList();
+        lock (_lock)
+        {
+            if (_waiting.Count == now.Count && new HashSet<string>(_waiting, StringComparer.OrdinalIgnoreCase).SetEquals(now)) return;
+            _waiting = now;
+            _dirty = true;
+        }
+    }
+
+    /// <summary>Everything that arrived in the folder <paramref name="key"/> up to <paramref name="through"/> was seen.</summary>
+    public void Advance(string key, DateTime through)
+    {
+        lock (_lock)
+            if (_records.TryGetValue(key, out var r) && through > r.Through) { r.Through = through; _dirty = true; }
+    }
+
+    /// <summary>Forgets the handled versions no look at start-up can find again: each folder that holds the file was seen
+    /// in full past its time by <paramref name="margin"/>; for a file in no recorded folder, <paramref name="floor"/>
+    /// (no folder recorded from now on can start before it) is.</summary>
+    public void Forget(TimeSpan margin, DateTime floor)
     {
         lock (_lock)
         {
-            if (!_records.TryGetValue(key, out var r)) return;
-            if (waiting.Count == 0 && through > r.Through) { r.Through = through; _dirty = true; }
-            if (!r.Waiting.SequenceEqual(waiting, StringComparer.OrdinalIgnoreCase))
+            var gone = new List<string>();
+            foreach (var h in _handled.Values)
             {
-                r.Waiting = waiting.Take(MaxFiles).ToList();
-                _dirty = true;
+                var seen = floor;
+                for (var dir = Path.GetDirectoryName(h.Path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
+                    if (_records.TryGetValue(Path.TrimEndingDirectorySeparator(dir), out var r) && r.Through < seen) seen = r.Through;
+                if (h.Stamp <= seen - margin) gone.Add(h.Path);
             }
-            _dirty |= r.Handled.RemoveAll(h => h.Stamp <= r.Through - margin) > 0;
+            foreach (var path in gone) _handled.Remove(path);
+            _dirty |= gone.Count > 0;
         }
     }
 
@@ -171,7 +228,8 @@ public sealed class WatchRecords
             {
                 if (!_dirty) return;
                 _dirty = false;
-                json = JsonSerializer.Serialize(_records.Values.ToList(), WatchJson.Default.ListWatchFolderRecord);
+                json = JsonSerializer.Serialize(new WatchState { Folders = [.. _records.Values], Handled = [.. _handled.Values.OrderBy(h => h.Stamp)], Waiting = [.. _waiting] },
+                    WatchJson.Default.WatchState);
             }
             BeforeWrite?.Invoke();
             AtomicFile.WriteAllText(_file, json);
@@ -187,25 +245,24 @@ public sealed class WatchRecords
         }
     }
 
-    private List<WatchFolderRecord> Read()
+    private WatchState Read()
     {
-        if (_file is null) return [];
+        if (_file is null) return new();
         try
         {
             var info = new FileInfo(_file);
-            if (!info.Exists) return [];
+            if (!info.Exists) return new();
             if (info.Length > MaxFileBytes)
             {
                 _log?.Invoke("watch.json is too large and was not read.");
-                return [];
+                return new();
             }
-            return (JsonSerializer.Deserialize(File.ReadAllText(_file), WatchJson.Default.ListWatchFolderRecord) ?? [])
-                .Where(r => r is not null && !string.IsNullOrWhiteSpace(r.Folder)).ToList();
+            return JsonSerializer.Deserialize(File.ReadAllText(_file), WatchJson.Default.WatchState) ?? new();
         }
         catch (Exception e) when (e is JsonException or IOException or UnauthorizedAccessException or NotSupportedException)
         {
             _log?.Invoke("watch.json could not be read: " + e.Message);
-            return [];
+            return new();
         }
     }
 }

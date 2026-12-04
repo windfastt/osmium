@@ -16,6 +16,7 @@ public sealed class WatchWatcherTests : IDisposable
     private int _listings, _probes;
     private List<Action>? _deferred, _posted;
     private Func<WatchFolderConfig, IEnumerable<WatchedFile>>? _lister;
+    private bool _keepLister;
     private Func<WatchFolderConfig, Exception?> _startFails = _ => null;
     private OsmiumSettings _settings = new();
 
@@ -111,7 +112,7 @@ public sealed class WatchWatcherTests : IDisposable
             {
                 _listings++;
                 var files = _files[cfg.Path].ToList();
-                if (_lister is { } once) { _lister = null; return once(cfg); }
+                if (_lister is { } once) { if (!_keepLister) _lister = null; return once(cfg); }
                 return files;
             }, Stat, records);
         watchers.Apply();
@@ -359,14 +360,16 @@ public sealed class WatchWatcherTests : IDisposable
     {
         var a = Folder("a");
         var b = Folder("b");
-        string json = "[{\"Folder\": " + System.Text.Json.JsonSerializer.Serialize(a.Path) + ", \"Waiting\": [\"x\"]},"
-            + " {\"Folder\": " + System.Text.Json.JsonSerializer.Serialize(b.Path) + ", \"Through\": \"2099-01-01T00:00:00Z\"}]";
+        string json = "{\"Folders\": [{\"Folder\": " + System.Text.Json.JsonSerializer.Serialize(a.Path) + "},"
+            + " {\"Folder\": " + System.Text.Json.JsonSerializer.Serialize(b.Path) + ", \"Through\": \"2099-01-01T00:00:00Z\"}],"
+            + " \"Waiting\": [\"x\", \"\", null, " + System.Text.Json.JsonSerializer.Serialize(Path.Combine(b.Path, "w.txt")) + "]}";
         File.WriteAllText(RecordsFile, json);
         var log = new List<string>();
         var records = new WatchRecords(RecordsFile, log.Add, () => _timers.Now);
         Assert.Null(records.Get(WatchFolderEngine.FolderKey(a.Path)));
         Assert.Equal(_timers.Now, records.Get(WatchFolderEngine.FolderKey(b.Path))!.Through);
         Assert.Equal(2, log.Count);
+        Assert.Equal([Path.Combine(b.Path, "w.txt")], records.Waiting); // only full paths are kept
 
         // Each folder then starts without a failure: the one with no time takes nothing already there.
         AddFile(a, "old.txt", _old, _old);
@@ -395,13 +398,13 @@ public sealed class WatchWatcherTests : IDisposable
         records.BeforeLock = () => { if (Volatile.Read(ref writes) >= 1) waiting.TrySetResult(); };
         var older = Task.Run(() => records.Save(), TestContext.Current.CancellationToken); // writes the older records
         Assert.True(serialized.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
-        records.Handled(key, new WatchHandled(Path.Combine(a.Path, "y.txt"), 1, _old, _timers.Now));
+        records.Handled(new WatchHandled(Path.Combine(a.Path, "y.txt"), 1, _old, _timers.Now));
         var newer = Task.Run(() => records.Save(), TestContext.Current.CancellationToken);
         await Task.WhenAny(newer, waiting.Task);
         go.Set();
         await older.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
         await newer.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
-        Assert.Single(new WatchRecords(RecordsFile).Get(key)!.Handled);
+        Assert.True(new WatchRecords(RecordsFile).WasHandled(Path.Combine(a.Path, "y.txt"), 1, _old));
     }
 
     [Fact]
@@ -489,10 +492,12 @@ public sealed class WatchWatcherTests : IDisposable
         string first = Add(a, "first.txt"), second = Add(a, "second.txt");
         Assert.True(string.CompareOrdinal(first, second) < 0);
         _lister = cfg => Failing(cfg, first);
+        _keepLister = true; // every look fails
         var (engine, watchers) = Start(new WatchRecords(RecordsFile), a);
         Assert.Equal(1, engine.PendingCount); // the look stopped after the first file
         _timers.Advance(TimeSpan.FromMinutes(1));
         watchers.Dispose();
+        _keepLister = false;
         // The records were not moved past the file the look did not reach.
         _lister = cfg => Failing(cfg, first);
         var (next, _) = Start(new WatchRecords(RecordsFile), a);
@@ -528,6 +533,98 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.True(attempts.Count <= 12);
         Assert.Equal(1, engine.PendingCount); // still waiting
         Assert.Equal(start.AddSeconds(10), attempts[0]);
+    }
+
+    // ------------------------------------------------------------------ nested folders that come and go
+
+    private WatchFolderConfig Nested(WatchFolderConfig outer, string name)
+    {
+        var c = Folder(Path.Combine(Path.GetFileName(outer.Path), name));
+        return c;
+    }
+
+    [Fact]
+    public void AWaitingFileMovedToANestedFolderNotYetLookedAtIsTakenAfterTheNextStart()
+    {
+        var o = Folder("o");
+        var sub = Nested(o, "sub");
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), o);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var x = Add(sub, "x.txt", _old);
+        Live(o).Change(x);
+        _settings.Watch.Folders.Add(sub);
+        _deferred = []; // the nested folder's first look does not end
+        watchers.Apply();
+        _timers.Advance(TimeSpan.FromSeconds(1));
+        Assert.Empty(engine.Tick(Stat)); // not settled; the file now belongs to the nested folder
+        Assert.Equal([x], engine.PendingIn(WatchFolderEngine.FolderKey(sub.Path)));
+        _timers.Advance(TimeSpan.FromMinutes(1)); // the outer folder's records are brought up to date
+        watchers.Dispose();
+        _deferred = null;
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, again) = Start(new WatchRecords(RecordsFile), o, sub);
+        Assert.Equal([x], next.PendingIn(WatchFolderEngine.FolderKey(sub.Path)));
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        var taken = new List<string>();
+        again.Tick((_, p) => taken.Add(p));
+        Assert.Equal([x], taken);
+    }
+
+    [Fact]
+    public void AWaitingFileOfANestedFolderThatIsRemovedIsTakenByTheOuterFolderAfterTheNextStart()
+    {
+        var o = Folder("o");
+        var sub = Nested(o, "sub");
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), o, sub);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var x = Add(sub, "x.txt", _old);
+        Live(sub).Change(x);
+        _settings.Watch.Folders.Remove(sub);
+        watchers.Apply();
+        watchers.Dispose(); // before any look at the waiting files
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, _) = Start(new WatchRecords(RecordsFile), o);
+        Assert.Equal([x], next.PendingIn(WatchFolderEngine.FolderKey(o.Path)));
+    }
+
+    [Fact]
+    public void AFileWaitingInANewFolderThatCouldNotBeListedIsTakenAfterTheNextStart()
+    {
+        var b = Folder("b");
+        _lister = _ => throw new IOException("The network name is no longer available");
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), b);
+        var y = Add(b, "y.txt", _old);
+        Live(b).Change(y);
+        watchers.Dispose();
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, _) = Start(new WatchRecords(RecordsFile), b);
+        Assert.Equal([y], next.PendingIn(WatchFolderEngine.FolderKey(b.Path)));
+    }
+
+    [Fact]
+    public void AFileHandledByTheOuterFolderIsNotTakenAgainByANestedFolderAddedRightAfter()
+    {
+        var o = Folder("o");
+        o.SettleSeconds = 2;
+        var sub = Nested(o, "sub");
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), o);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var x = Add(sub, "x.txt");
+        Live(o).Change(x);
+        _timers.Advance(TimeSpan.FromSeconds(3));
+        var taken = new List<string>();
+        watchers.Tick((_, p) => taken.Add(p));
+        Assert.Equal([x], taken);
+        _settings.Watch.Folders.Add(sub);
+        watchers.Apply(); // takes nothing already there
+        watchers.Dispose();
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, _) = Start(new WatchRecords(RecordsFile), o, sub);
+        Assert.Equal(0, next.PendingCount);
     }
 
     [Fact]

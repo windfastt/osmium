@@ -288,6 +288,14 @@ public sealed class WatchFolderEngine
                 .Select(p => p.Path).ToList();
     }
 
+    /// <summary>Every file that waits to settle, or that a tick held for a job that is not made yet, whichever folder
+    /// it belongs to.</summary>
+    public IReadOnlyList<string> AllPending()
+    {
+        lock (_lock)
+            return _pending.Keys.Concat(_taking.Keys).ToList();
+    }
+
     /// <summary>A file a tick held became a job: it is no longer held; returns the version taken (null: not held).</summary>
     public (long Size, DateTime Mtime)? Took(string path)
     {
