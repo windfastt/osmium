@@ -26,6 +26,13 @@ public interface IUnsavedChanges
     bool HasUnsavedChanges { get; }
 }
 
+/// <summary>A page whose work stops when the window closes (a Lab run).</summary>
+public interface IStopsOnClose
+{
+    /// <summary>The name of the work that runs now ("The Lab run"), or null when nothing runs.</summary>
+    string? RunningOperation { get; }
+}
+
 /// <summary>A page that wants to know each time it is shown.</summary>
 public interface IPage
 {

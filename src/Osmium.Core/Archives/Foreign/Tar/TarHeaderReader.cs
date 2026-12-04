@@ -27,6 +27,9 @@ internal sealed class TarHeaderReader(Stream input)
     /// <summary>Bytes of the TAR stream consumed so far.</summary>
     public long Position { get; private set; }
 
+    /// <summary>After <see cref="DrainToEnd"/>: something other than zero bytes followed the end of the archive.</summary>
+    public bool TrailingData { get; private set; }
+
     /// <summary>The next entry, or null at the end of the archive. The data of the previous entry that was not read
     /// is skipped first.</summary>
     public TarHeader? Next()
@@ -36,11 +39,14 @@ internal sealed class TarHeaderReader(Stream input)
         string? paxPath = null, paxLink = null, gnuName = null, gnuLink = null, sparseName = null;
         long? paxSize = null;
         DateTime? paxTime = null;
+        bool paxHasTime = false, metadata = false;
         bool sparse = false;
         while (true)
         {
-            if (!ReadBlock(allowEnd: true)) { _ended = true; return null; }
-            if (_block.AsSpan().IndexOfAnyExcept((byte)0) < 0) { _ended = true; return null; }
+            bool end = !ReadBlock(allowEnd: true) || _block.AsSpan().IndexOfAnyExcept((byte)0) < 0;
+            // An extended header or long name describes the entry after it: the archive cannot end there.
+            if (end && metadata) throw new CorruptDataException("damaged data (the TAR archive ends after an extended header, before its entry)");
+            if (end) { _ended = true; return null; }
             if (!ChecksumMatches(_block)) throw new CorruptDataException("damaged data (a TAR header's checksum does not match)");
             char type = (char)_block[156];
             long size = Number(_block.AsSpan(124, 12), "size");
@@ -50,6 +56,7 @@ internal sealed class TarHeaderReader(Stream input)
                 var data = new byte[size];
                 ReadRecord(data);
                 SkipPadding(size);
+                metadata |= type != 'g';
                 if (type == 'L') gnuName = CString(data);
                 else if (type == 'K') gnuLink = CString(data);
                 else
@@ -72,7 +79,7 @@ internal sealed class TarHeaderReader(Stream input)
                                     throw new CorruptDataException("damaged data (a TAR size record is not a number)");
                                 paxSize = s;
                                 break;
-                            case "mtime": paxTime = PaxTime(value); break;
+                            case "mtime": paxTime = PaxTime(value); paxHasTime = true; break;
                         }
                     }
                 }
@@ -83,7 +90,8 @@ internal sealed class TarHeaderReader(Stream input)
             bool ustar = _block.AsSpan(257, 6).SequenceEqual("ustar\0"u8);
             string name = paxPath ?? gnuName ?? HeaderName(ustar);
             string link = paxLink ?? gnuLink ?? CString(_block.AsSpan(157, 100));
-            DateTime? mtime = paxTime ?? Time(Number(_block.AsSpan(136, 12), "time"));
+            // A PAX time always wins over the header's, even when it cannot be read (then the entry has no time).
+            DateTime? mtime = paxHasTime ? paxTime : Time(Number(_block.AsSpan(136, 12), "time", negative: true));
             int mode = (int)Math.Clamp(Number(_block.AsSpan(100, 8), "mode"), 0, int.MaxValue);
             string? unsupported = null;
             TarKind kind;
@@ -112,6 +120,9 @@ internal sealed class TarHeaderReader(Stream input)
                 unsupported = "sparse TAR entries are not supported";
                 if (sparseName is not null) name = sparseName;
             }
+            // A symbolic link, device or FIFO has no data; other tools disagree on what a size there means.
+            else if (dataSize != 0 && type is '2' or '3' or '4' or '6')
+                throw new CorruptDataException("damaged data (a TAR link or device entry declares data)");
             _dataLeft = dataSize;
             _padLeft = (512 - dataSize % 512) % 512;
             return new TarHeader(name, kind, dataSize, mtime, mode, kind is TarKind.SymbolicLink or TarKind.HardLink ? link : null, unsupported);
@@ -140,6 +151,7 @@ internal sealed class TarHeaderReader(Stream input)
         {
             int n = input.Read(scratch);
             if (n <= 0) return;
+            if (scratch[..n].IndexOfAnyExcept((byte)0) >= 0) TrailingData = true;
             Position += n;
         }
     }
@@ -221,7 +233,9 @@ internal sealed class TarHeaderReader(Stream input)
         string name = CString(_block.AsSpan(0, 100));
         if (ustar)
         {
-            string prefix = CString(_block.AsSpan(345, 155));
+            // star keeps times after a 131-byte prefix and marks its headers with "tar" at 508.
+            bool star = _block.AsSpan(508, 4).SequenceEqual("tar\0"u8);
+            string prefix = CString(_block.AsSpan(345, star ? 131 : 155));
             if (prefix.Length > 0) name = prefix + "/" + name;
         }
         return name;
@@ -244,9 +258,21 @@ internal sealed class TarHeaderReader(Stream input)
         return stored == unsigned || stored == signed;
     }
 
-    /// <summary>An octal field (leading spaces, ending at a space or NUL) or GNU's base-256 form.</summary>
-    internal static long Number(ReadOnlySpan<byte> field, string what)
+    /// <summary>An octal field (leading spaces, ending at a space or NUL) or GNU's base-256 form. A negative number
+    /// (base-256 in two's complement, starting with 0xFF) only where <paramref name="negative"/> allows it: GNU tar
+    /// writes a time before 1970 that way.</summary>
+    internal static long Number(ReadOnlySpan<byte> field, string what, bool negative = false)
     {
+        if (field[0] == 0xFF && negative)
+        {
+            long n = -1;
+            for (int i = 1; i < field.Length; i++)
+            {
+                if (n < (long.MinValue >> 8)) throw new CorruptDataException($"damaged data (a TAR {what} is too small)");
+                n = (n << 8) | field[i];
+            }
+            return n;
+        }
         if ((field[0] & 0x80) != 0)
         {
             if (field[0] != 0x80) throw new CorruptDataException($"damaged data (a negative TAR {what})");
@@ -271,17 +297,27 @@ internal sealed class TarHeaderReader(Stream input)
             value = (value << 3) | (uint)(b - '0');
             any = true;
         }
+        // After the terminator only spaces and NULs: "12 34" is not a number.
+        for (; p < field.Length; p++)
+            if (field[p] is not (0 or (byte)' ')) throw new CorruptDataException($"damaged data (a TAR {what} field is not a number)");
         return any ? value : 0;
     }
 
+    /// <summary>Seconds since 1970 (before it too), from year 1 to 9999.</summary>
     private static DateTime? Time(long seconds) =>
-        seconds is >= 0 and < 253402300799 ? DateTime.UnixEpoch.AddSeconds(seconds) : null;
+        seconds is >= -62135596800 and < 253402300799 ? DateTime.UnixEpoch.AddSeconds(seconds) : null;
 
+    /// <summary>"seconds[.fraction]", the seconds possibly negative (before 1970); the fraction is dropped toward
+    /// the earlier second, as the decimal it is ("-1.5" is 1.5 seconds before 1970).</summary>
     private static DateTime? PaxTime(string value)
     {
         int dot = value.IndexOf('.');
         string whole = dot < 0 ? value : value[..dot];
-        return long.TryParse(whole, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long s) ? Time(s) : null;
+        if (dot >= 0 && (dot == value.Length - 1 || value.AsSpan(dot + 1).IndexOfAnyExceptInRange('0', '9') >= 0)) return null;
+        if (!long.TryParse(whole, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long s)) return null;
+        bool fraction = dot >= 0 && value.AsSpan(dot + 1).IndexOfAnyExcept('0') >= 0;
+        if (fraction && whole.StartsWith('-')) s--;
+        return Time(s);
     }
 
     private static string CString(ReadOnlySpan<byte> bytes)

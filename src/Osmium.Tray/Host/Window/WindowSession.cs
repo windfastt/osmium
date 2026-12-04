@@ -215,8 +215,10 @@ internal sealed class WindowSession
     {
         LinkMessage? reply;
         try { reply = await AnswerAsync(m); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
+            // Every request gets an answer, so the window never waits for one that will not come; the reason is the
+            // exception's message (never the request's body).
             AppLog.Error($"A request from the window failed ({LinkCodec.KindOf(m)}): {e.Message}");
             reply = new Failed(e.Message);
         }
@@ -247,6 +249,7 @@ internal sealed class WindowSession
                 var rules = RuleSet.Parse(s.Json, RuleSet.LayerGlobal);
                 rules.Save(AppPaths.RulesFile);
                 _host.LoadRules();
+                _host.RulesSaved();
                 return new Done();
             case SaveClusterKey k:
                 return _host.SaveClusterKey(k.Key) is { } problem ? new Failed(problem) : new Done();
@@ -275,6 +278,10 @@ internal sealed class WindowSession
                 return null;
             case MayExitRequest:
                 return new MayExitReply(_launcher.MayExit(this));
+            case SelfTestRequest st:
+                return _mode == LinkMode.SelfTest && _host.SelfTestHandler is { } selfTest
+                    ? selfTest(st)
+                    : new Failed("Self-test requests are taken only in a self-test run.");
             case WindowLog w:
                 foreach (var e in w.Entries.Take(LinkProtocol.MaxLeftOutLines * 10))
                     AppLog.Add(LinkLimits.Cap(e with { Message = "window: " + e.Message }));

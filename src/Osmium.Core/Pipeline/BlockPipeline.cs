@@ -68,6 +68,30 @@ public sealed record BlockDescriptor(PipelineSpec Spec, long[] InputSizes)
         return new BlockDescriptor(Pipeline(stages, location), sizes);
     }
 
+    /// <summary>The most a text stage gives per byte of its input: each byte of its stream is at most one dictionary
+    /// code, and a dictionary word has at most 32 letters.</summary>
+    internal const int TextExpansion = 32;
+
+    /// <summary>
+    /// Refuses stage sizes no encoder writes, before any decode work: a filter that keeps the length has the same size
+    /// before and after, and a text stage gives at most <see cref="TextExpansion"/> bytes per byte. Only the block
+    /// fails: the archive's index still opens with such a descriptor.
+    /// </summary>
+    internal void CheckStageSizes()
+    {
+        var stages = Spec.Stages;
+        if (InputSizes.Length != stages.Count) return; // a stand-in for a newer version's block
+        for (int i = 0; i < stages.Count - 1; i++)
+        {
+            var m = stages[i].Method;
+            long output = InputSizes[i], input = InputSizes[i + 1];
+            if (m is Filters.SameLengthFilter && output != input)
+                throw new CorruptDataException($"Invalid pipeline: {m.Name} keeps the length, but its sizes are {output:N0} and {input:N0} bytes.");
+            if (m.Id == MethodIds.Text && output > TextExpansion * input)
+                throw new CorruptDataException($"Invalid pipeline: text cannot give {output:N0} bytes from {input:N0}.");
+        }
+    }
+
     private static (int[] Ids, long[] Sizes, ParamValues[] Params) ReadStages(ReadOnlySpan<byte> blob)
     {
         var r = new BlobReader(blob);
@@ -226,6 +250,7 @@ public static class PipelineExecutor
     {
         var spec = d.Spec;
         int n = spec.Stages.Count;
+        d.CheckStageSizes();
         ReadOnlyMemory<byte> cur = payload;
         for (int i = n - 1; i >= 0; i--)
         {

@@ -18,7 +18,7 @@ internal static partial class SelfTest
     static partial void PageSteps(SelfTestContext ctx)
     {
         JobsSteps(ctx);
-        ctx.Skip("page-log", "page not built yet");
+        LogSteps(ctx);
 
         string tone = ctx.SampleFiles.FirstOrDefault(f => Path.GetFileName(f) == SampleFiles.Tone) ?? "";
         if (tone.Length == 0)
@@ -154,13 +154,13 @@ internal static partial class SelfTest
             ctx.Await(settings.Search(""));
         });
 
-        ctx.Step("Layout of the Settings, Lab, Rules and Cluster pages", () =>
+        ctx.Step("Layout of the Settings, Lab, Rules, Cluster and Log pages", () =>
         {
             foreach (var (w, h, suffix) in new[] { (1040.0, 760.0, ""), (900.0, 600.0, "-narrow") })
             {
                 main.Width = w;
                 main.Height = h;
-                foreach (var page in new[] { PageNames.Settings, PageNames.Lab, PageNames.Rules, PageNames.Cluster })
+                foreach (var page in new[] { PageNames.Settings, PageNames.Lab, PageNames.Rules, PageNames.Cluster, PageNames.Log })
                 {
                     main.Navigate(page);
                     ctx.Pump();
@@ -193,6 +193,83 @@ internal static partial class SelfTest
                 ctx.Shoot(d, "dialog-tune-small", "Tune dialog as on a 1366 × 768 screen: OK and Cancel stay visible");
                 d.Close();
             });
+    }
+
+    /// <summary>The Log page: a line this window writes comes back through the tray process's log and shows live;
+    /// pause holds new lines, the level and the search narrow the list, Copy and Open log folder go through their
+    /// seams. Leaves the main window on the Log page with no filter.</summary>
+    private static void LogSteps(SelfTestContext ctx)
+    {
+        ctx.Step("Log page", () =>
+        {
+            var main = ctx.HostMain();
+            main.Navigate(PageNames.Log);
+            var log = main.Page<LogPage>(PageNames.Log);
+            CheckLogPage(log,
+                (level, text) => { if (level == "warn") Desktop.Link.AppLog.Warn(text); else Desktop.Link.AppLog.Info(text); },
+                (what, done) =>
+                {
+                    try { ctx.WaitFor(done, LogWait); }
+                    catch (TimeoutException) { throw new TimeoutException($"{what}: not done within {LogWait.TotalSeconds:0} s."); }
+                },
+                ctx.Problem,
+                () => ctx.Shoot(main, "page-log", "Log page: Osmium's events as they are written, newest last"));
+
+            string? opened = null;
+            var asked = new List<string>();
+            var before = Ui.Unattended;
+            LogPage.OpenFolderSeam = d => opened = d;
+            Ui.Unattended = asked.Add;
+            try { ctx.Await(log.OpenFolderAsync()); }
+            finally { LogPage.OpenFolderSeam = null; Ui.Unattended = before; }
+            if (opened != AppPaths.LogDir) ctx.Problem("Open log folder did not open " + AppPaths.LogDir + (asked.Count > 0 ? ": " + asked[0] : ""));
+        });
+    }
+
+    private static readonly TimeSpan LogWait = TimeSpan.FromSeconds(30);
+
+    /// <summary>How the tray marks the lines this window forwards to its log.</summary>
+    internal const string WindowLinePrefix = "window: ";
+
+    /// <summary>
+    /// The Log page's checks, shared by the self-test and its headless test: a line this window writes
+    /// (<paramref name="write"/>) comes back through the tray's log, marked as the window's, and shows live; a line
+    /// written while paused waits and shows on Resume; search and level narrow to the check's lines; Copy takes the
+    /// line shown. <paramref name="waitFor"/> waits for a named condition and fails with that name. Leaves the page live
+    /// with no filter.
+    /// </summary>
+    internal static void CheckLogPage(LogPage log, Action<string, string> write, Action<string, Func<bool>> waitFor, Action<string> problem, Action shoot)
+    {
+        string marker = "Log page check " + Guid.NewGuid().ToString("N")[..8];
+        string paused = marker + " while paused";
+        bool Shows(string text) => log.Shown.Any(r => r.Message == WindowLinePrefix + text);
+
+        write("info", marker);
+        waitFor("the line this window wrote shows on the Log page", () => Shows(marker));
+        shoot();
+
+        log.TogglePause();
+        write("warn", paused);
+        waitFor("the line written while paused is counted as waiting", () => log.Note.Contains("new line", StringComparison.Ordinal));
+        if (Shows(paused)) problem("a line written while paused is shown");
+        log.TogglePause();
+        waitFor("Resume shows the line written while paused", () => Shows(paused));
+
+        log.Filter(0, marker);
+        if (log.Shown.Count != 2) problem($"searching for the check's lines found {log.Shown.Count}, not 2");
+        log.Filter(2, marker);
+        if (log.Shown.Count != 1 || log.Shown[0].Word != "Warning") problem("the Warnings level did not keep only the warning");
+
+        string? copied = null;
+        LogPage.ClipboardSeam = t => { copied = t; return Task.CompletedTask; };
+        try
+        {
+            var copy = log.CopyAsync();
+            waitFor("Copy", () => copy.IsCompleted);
+        }
+        finally { LogPage.ClipboardSeam = null; }
+        if (copied is null || !copied.Contains("[warn] " + WindowLinePrefix + paused, StringComparison.Ordinal)) problem("Copy did not copy the line shown");
+        log.Filter(0, "");
     }
 
     /// <summary>The Jobs page: the compression job of the Compress steps with its result and log, and the page with no

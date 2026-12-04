@@ -107,6 +107,13 @@ Windows*, the Explorer menu and the `.osa` association are ticked by default; a 
 installs only), adding `osmium` to PATH and a firewall rule for the cluster (all-users installs only) are not.
 Uninstalling removes Osmium's registrations and asks before deleting settings, rules, job history and logs.
 
+An all-users upgrade or uninstall, also a silent one run as SYSTEM by a deployment tool, first asks every signed-in
+user's Osmium to quit, as Exit does: running jobs are canceled and their part files removed. If a file in the
+installation folder is still in use after that, nothing is changed: setup exits with code 7 and the uninstaller with
+code 1, and the log (`/LOG=<file>`) names what is in use. Setup cannot start Osmium again in another user's session, so
+an Osmium an upgrade closed starts again at that user's next sign-in if *Start with Windows* is on; the log names those
+users.
+
 **Testing.** Automated tests run on Linux and on GitHub's Windows Server x64 runners, not on Windows 10 or on a
 Windows 11 x64 PC. The ARM64 downloads of 0.1.1 were built on x64 and not run in CI; on `main`, CI also tests the
 engine and the command-line tool on Windows 11 ARM64.
@@ -187,8 +194,8 @@ off the command line, where other programs on the PC can read it.
   Your PC decodes and checks every block a worker returns and spot-checks about 5 % of its trial results (none for
   Deflate or Brotli); a worker caught returning a wrong result is not used for the rest of the job.
 - Helper PCs must accept TCP 46510 (changeable) and, for discovery (`--workers auto`), UDP 46511 (IPv4 broadcast on
-  the local network). The installer's optional firewall rule covers only the tray app, on private networks; in 0.1.1
-  it opens TCP 46510 only.
+  the local network). The installer's optional firewall rules cover the tray app and the `osmium` command-line
+  tool, on private networks; in 0.1.1 they opened TCP 46510 for the tray app only.
 
 ## How it works
 
@@ -234,7 +241,8 @@ dotnet test -c Release --project tests/Osmium.Cli.Tests       # the osmium comma
 
 On Windows, `pwsh build/publish.ps1 -Arch x64` (or `-Arch arm64`, with optional `-Version 1.2.3` and
 `-SkipInstaller`) writes the self-contained app and command-line tool, the single-file tool, the license files, the
-portable ZIP and the installer to `artifacts/`. If Inno Setup 6 is missing, the script installs it with Chocolatey.
+portable ZIP and the installer to `artifacts/`. Unless Inno Setup 6.7.1 is installed, the script downloads that
+version's Chocolatey package, checks its SHA-256 and installs it.
 
 CI builds and tests on Linux, Windows x64 and natively on Windows 11 ARM64, checks `docs/index.html` and
 `docs/SETTINGS.md` against their generators, builds the downloads, and on Windows x64 runs a UI self-test (real work

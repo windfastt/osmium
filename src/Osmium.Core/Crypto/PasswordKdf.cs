@@ -16,7 +16,7 @@ public static class PasswordKdf
     internal const string EmptyPassword = "A password cannot be empty.";
     internal const string UnpairedSurrogate = "The password contains a character that cannot be stored (an unpaired surrogate).";
 
-    /// <summary>Two derivations never hold two work areas at once.</summary>
+    /// <summary>Two Argon2id derivations never hold two work areas at once (PBKDF2 needs none, and never waits).</summary>
     private static readonly SemaphoreSlim Gate = new(1, 1);
 
     /// <summary>
@@ -56,19 +56,25 @@ public static class PasswordKdf
     }
 
     /// <summary>
-    /// The checks a writer makes before it derives: parameters within the limits (else <see cref="ArgumentException"/>)
-    /// and at or above the minimum (else <see cref="WeakProtectionException"/>), and memory within what this PC has and
-    /// within <paramref name="memoryLimitBytes"/> (else <see cref="KdfMemoryLimitException"/>).
+    /// The checks a writer makes before it derives: parameters within the limits (else <see cref="ArgumentException"/>),
+    /// at or above the minimum (else <see cref="WeakProtectionException"/>) and at most the work of the strongest preset
+    /// (else <see cref="KdfCostException"/>), and memory within what this PC has and within
+    /// <paramref name="memoryLimitBytes"/> (else <see cref="KdfMemoryLimitException"/>).
     /// </summary>
-    internal static void AdmitForWriting(KdfParameters parameters, long memoryLimitBytes)
+    internal static void AdmitForWriting(KdfParameters parameters, long memoryLimitBytes) =>
+        AdmitForWriting(parameters, memoryLimitBytes, GC.GetGCMemoryInfo().TotalAvailableMemoryBytes);
+
+    /// <inheritdoc cref="AdmitForWriting(KdfParameters, long)"/>
+    /// <param name="totalBytes">The memory this PC has (0: unknown).</param>
+    internal static void AdmitForWriting(KdfParameters parameters, long memoryLimitBytes, long totalBytes)
     {
         ArgumentNullException.ThrowIfNull(parameters);
         var verdict = parameters.Check();
         if (verdict.Kind == KdfVerdictKind.Invalid) throw new ArgumentException(verdict.Reason);
         if (verdict.Kind == KdfVerdictKind.Weak && !WeakAllowed) throw WeakProtectionException.Creating(parameters);
         if (parameters.Algorithm != KdfAlgorithm.Argon2id) return;
-        long total = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        if (total > 0 && parameters.MemoryBytes > total) throw KdfMemoryLimitException.MoreThanThisPcHas(parameters.MemoryBytes, total);
+        if (parameters.WorkKiB > KdfLimits.QuestionWorkKiB) throw KdfCostException.Creating(parameters);
+        if (totalBytes > 0 && parameters.MemoryBytes > totalBytes) throw KdfMemoryLimitException.MoreThanThisPc(parameters.MemoryBytes, totalBytes);
         if (parameters.MemoryBytes > memoryLimitBytes) throw KdfMemoryLimitException.MoreThanTheLimit(parameters.MemoryBytes, memoryLimitBytes);
     }
 
@@ -106,20 +112,23 @@ public static class PasswordKdf
     /// The 32-byte master key of <paramref name="password"/>, in a pinned array the caller zeroes. Admits the
     /// parameters again first (reading: <see cref="Admit"/>; creating: the writer's checks against
     /// <see cref="KdfRun.MemoryLimitBytes"/>), so that no caller can skip them; then checks the text, waits for the
-    /// gate, and derives. The password bytes and, on failure, the key are wiped.
+    /// gate (Argon2id only: PBKDF2 needs no work area), and derives. A canceled run derives nothing. The password bytes
+    /// and, on failure, the key are wiped.
     /// </summary>
     internal static byte[] DeriveMaster(string password, ReadOnlySpan<byte> salt, KdfParameters parameters, KdfRun run, bool creating)
     {
         if (creating) AdmitForWriting(parameters, run.MemoryLimitBytes);
         else Admit(parameters, run);
         CheckPasswordText(password, creating);
+        bool argon2 = parameters.Algorithm == KdfAlgorithm.Argon2id;
+        run.Cancellation.ThrowIfCancellationRequested();
+        if (argon2) Gate.Wait(run.Cancellation);
         var master = GC.AllocateArray<byte>(MasterKeyBytes, pinned: true);
         byte[]? bytes = null;
-        Gate.Wait(run.Cancellation);
         try
         {
             bytes = PasswordBytes(password, creating);
-            if (parameters.Algorithm == KdfAlgorithm.Pbkdf2Sha512)
+            if (!argon2)
                 Rfc2898DeriveBytes.Pbkdf2(bytes, salt, master, parameters.Iterations, HashAlgorithmName.SHA512);
             else
             {
@@ -144,7 +153,7 @@ public static class PasswordKdf
         finally
         {
             if (bytes is not null) CryptographicOperations.ZeroMemory(bytes);
-            Gate.Release();
+            if (argon2) Gate.Release();
         }
     }
 

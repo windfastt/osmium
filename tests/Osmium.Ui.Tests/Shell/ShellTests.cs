@@ -156,6 +156,29 @@ public class ShellTests
     });
 
     [Fact]
+    public Task TheShellRendersInHighContrastAndAtDoubleScaling() => Headless.Run(() =>
+    {
+        foreach (var page in PageNames.All)
+        {
+            var hc = new MainWindow(HostLink.Offline()) { Width = 1040, Height = 760, RequestedThemeVariant = Render.Variant("hc") };
+            Render.Show(hc);
+            hc.Navigate(page);
+            Dispatcher.UIThread.RunJobs();
+            if (page == PageNames.Compress) Render.Shoot(hc, "shell-rail");
+            Render.AssertHighContrast(hc);
+            hc.Close();
+        }
+        foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })
+        {
+            var w = Render.Show(new MainWindow(HostLink.Offline()) { Width = 1040, Height = 760, RequestedThemeVariant = theme }, 2.0);
+            Render.Shoot(w, "shell-rail");
+            var findings = Osmium.Ui.Controls.LayoutAudit.Run(w);
+            Assert.True(findings.Count == 0, string.Join("\n", findings));
+            w.Close();
+        }
+    });
+
+    [Fact]
     public Task TheShellRendersAtBothSizesInBothThemes() => Headless.Run(() =>
     {
         foreach (var theme in new[] { ThemeVariant.Light, ThemeVariant.Dark })

@@ -69,6 +69,9 @@ Documented behavior, not a vulnerability:
   portable copy. Treat that file like the key itself: anyone who can read it can join the cluster. It is not
   encrypted with the Windows account (DPAPI): a portable copy moves between PCs, and a program running as the same
   user could decrypt it anyway. In memory the key bytes are zeroed once a job no longer needs them.
+- A portable copy loads its own libraries from its folder. Keep it in a folder of its own (the ZIP unpacks into one,
+  `Osmium`), not in Downloads or a folder other programs or users can write to: a library planted there is loaded
+  only if it has the name of one Osmium ships, and Osmium's start-up check then reports it.
 - The builds are not code-signed yet, so Windows SmartScreen may warn.
 - Problems in third-party components belong with their maintainers (see
   [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)); please tell us if Osmium is affected.
@@ -83,8 +86,9 @@ files that others can choose into the same encrypted archive as secrets. The fil
 archives made with Argon2id protection.
 
 **Memory.** While Osmium checks a password, the key and the memory the key derivation works in can be written
-to the Windows pagefile or hibernation file. Osmium wipes them as soon as it is done, but it cannot wipe
-password text held by the .NET runtime (strings cannot be wiped) or what the system has already written out.
+to the Windows pagefile or hibernation file. Osmium wipes them as soon as it is done (for ZIP and 7z archives, the
+ZipCrypto password and the 7z keys it keeps once the archive is closed), but it cannot wipe password text held by
+the .NET runtime (strings cannot be wiped) or what the system has already written out.
 If that matters, turn off the hibernation file and clear the pagefile at shutdown.
 
 **Genuine builds.** Osmium refuses encrypted archives that are not protected as it protects them (see

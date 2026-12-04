@@ -56,9 +56,9 @@ internal sealed class ArchivesPage : UserControl, IPage
             _password = pw;
             _path.Text = path;
             var sb = new StringBuilder();
-            sb.AppendLine($"Created by {r.Header.Creator}, profile {r.Index.MetaString("profile") ?? "?"}{(r.Header.Encrypted ? ", encrypted" : "")}{(r.Header.Experimental ? ", EXPERIMENTAL features" : "")}");
+            sb.AppendLine($"Created by {Osmium.Core.Text.DisplayText.Escape(r.Header.Creator ?? "?", Osmium.Core.Text.DisplayText.MetadataMax)}, profile {Osmium.Core.Text.DisplayText.Escape(r.Index.MetaString("profile") ?? "?", Osmium.Core.Text.DisplayText.MetadataMax)}{(r.Header.Encrypted ? ", encrypted" : "")}{(r.Header.Experimental ? ", EXPERIMENTAL features" : "")}");
             sb.AppendLine($"{r.Entries.Count(e => !e.IsDirectory):N0} files, {Ui.Bytes(r.TotalUnpacked)} → {Ui.Bytes(r.FileLength)} ({(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2})");
-            sb.AppendLine($"Extraction: ~{Osmium.Desktop.Tray.TrayText.Duration(TimeSpan.FromSeconds(r.EstimatedDecodeSeconds))} single-core, up to {Ui.Bytes(r.MaxBlockDecodeMemory)} RAM per block");
+            sb.AppendLine($"Extraction: ~{Osmium.Desktop.Tray.TrayText.Duration(r.EstimatedDecodeSeconds)} single-core, up to {Ui.Bytes(r.MaxBlockDecodeMemory)} RAM per block");
             foreach (var b in r.Blocks.Take(30)) sb.AppendLine($"  block {b.Frame}: {Ui.Bytes(b.RawSize)} → {Ui.Bytes(b.PackedSize)}  {b.Descriptor.Spec}");
             if (r.Blocks.Count > 30) sb.AppendLine($"  … {r.Blocks.Count - 30} more blocks");
             _info.Text = sb.ToString();
@@ -67,7 +67,7 @@ internal sealed class ArchivesPage : UserControl, IPage
             foreach (var e in r.Entries)
             {
                 string spec = e.Segments.Count > 0 ? r.Blocks[e.Segments[0].Frame].Descriptor.Spec.ToString() : "";
-                _list.Items.Add(new ListViewItem([e.Path + (e.IsDirectory ? "/" : ""), e.IsDirectory ? "" : Ui.Bytes(e.Size), e.ModifiedUtc?.ToLocalTime().ToString("g") ?? "", spec]) { Tag = e.Path });
+                _list.Items.Add(new ListViewItem([e.Path + (e.IsDirectory ? "/" : ""), e.IsDirectory ? "" : Ui.Bytes(e.Size), Osmium.Core.Text.DateText.Local(e.ModifiedUtc, "g"), spec]) { Tag = e.Path });
             }
             _list.EndUpdate();
         }
@@ -111,7 +111,7 @@ internal sealed class ArchivesPage : UserControl, IPage
         {
             using var r = OsaReader.Open(_archive, () => _password);
             if (!r.Index.Metadata.TryGetValue("plan", out var json)) { Ui.Info("This archive has no planner log."); return; }
-            _info.Text = string.Join(Environment.NewLine, JsonSerializer.Deserialize<string[]>(json) ?? []);
+            _info.Text = string.Join(Environment.NewLine, Osmium.Core.Text.PlanLogText.Lines(json));
         }
         catch (Exception e) when (e is IOException or JsonException) { Ui.Error(e.Message); }
     }

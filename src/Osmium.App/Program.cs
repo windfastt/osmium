@@ -67,7 +67,7 @@ internal static class Program
         var settingsStore = new SettingsStore(AppPaths.SettingsFile);
         var settings = settingsStore.Load();
         Theme.Initialize(settings.General.Theme);
-        if (settingsStore.LastError is { } err) AppLog.Warn($"settings were unreadable and have been reset ({err}); a backup was kept.");
+        if (settingsStore.LastError is { } err) AppLog.Warn("settings: " + err);
 
         using var app = new TrayApp(settingsStore, settings, cmd, pipe);
         Application.Run(app);

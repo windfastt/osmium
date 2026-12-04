@@ -57,8 +57,25 @@ public sealed class ArchiveIndex
 
     public string? MetaString(string key) => Metadata.TryGetValue(key, out var v) ? Encoding.UTF8.GetString(v) : null;
 
-    public static int ComparePaths(string a, string b) =>
-        Encoding.UTF8.GetBytes(a).AsSpan().SequenceCompareTo(Encoding.UTF8.GetBytes(b));
+    /// <summary>
+    /// The order of the file list (FORMAT §3): that of the paths' UTF-8 bytes, without encoding them. UTF-8 keeps the
+    /// order of the characters' code points, so they are compared one character at a time; a lone surrogate counts as
+    /// U+FFFD, which the UTF-8 encoder writes in its place.
+    /// </summary>
+    public static int ComparePaths(string a, string b)
+    {
+        int i = 0, j = 0;
+        while (i < a.Length && j < b.Length)
+        {
+            if (a[i] == b[j] && !char.IsSurrogate(a[i])) { i++; j++; continue; }
+            Rune.DecodeFromUtf16(a.AsSpan(i), out var ra, out int na);
+            Rune.DecodeFromUtf16(b.AsSpan(j), out var rb, out int nb);
+            if (ra != rb) return ra.Value.CompareTo(rb.Value);
+            i += na;
+            j += nb;
+        }
+        return i < a.Length ? 1 : j < b.Length ? -1 : 0; // a prefix comes first
+    }
 
     public byte[] Serialize()
     {
@@ -74,12 +91,18 @@ public sealed class ArchiveIndex
         var sorted = Entries.OrderBy(e => e.Path, Comparer<string>.Create(ComparePaths)).ToList();
         w.U((ulong)sorted.Count);
         byte[] prev = [];
+        string? prevPath = null;
         Span<byte> h = stackalloc byte[16];
         foreach (var e in sorted)
         {
             var w0 = w;
             w = new BlobWriter();
             var p = Encoding.UTF8.GetBytes(e.Path);
+            // Two names that are written as the same bytes (half of a surrogate pair becomes U+FFFD) would make an archive
+            // no reader opens: refused here, before it is written.
+            if (prevPath is not null && p.AsSpan().SequenceEqual(prev))
+                throw new InvalidOperationException($"'{Text.DisplayText.Escape(prevPath)}' and '{Text.DisplayText.Escape(e.Path)}' would be stored as the same name.");
+            prevPath = e.Path;
             int shared = 0;
             while (shared < p.Length && shared < prev.Length && p[shared] == prev[shared]) shared++;
             w.U((ulong)shared).U((ulong)(p.Length - shared)).Raw(p.AsSpan(shared));
@@ -87,8 +110,8 @@ public sealed class ArchiveIndex
             w.B((byte)e.Kind);
             ulong present = (e.ModifiedUtc.HasValue ? 1u : 0u) | (e.CreatedUtc.HasValue ? 2u : 0u) | (e.Attributes.HasValue ? 4u : 0u);
             w.U(present);
-            if (e.ModifiedUtc is { } m) w.U64((ulong)m.ToFileTimeUtc());
-            if (e.CreatedUtc is { } c) w.U64((ulong)c.ToFileTimeUtc());
+            if (e.ModifiedUtc is { } m) w.U64((ulong)StorableTime(m, out _).ToFileTimeUtc());
+            if (e.CreatedUtc is { } c) w.U64((ulong)StorableTime(c, out _).ToFileTimeUtc());
             if (e.Attributes is { } a) w.U((ulong)(a & StoredAttributes));
             if (e.Kind == EntryKind.File)
             {
@@ -152,6 +175,10 @@ public sealed class ArchiveIndex
             long raw = (long)rawU;
             // A block that needs a newer Osmium gets a stand-in, so the archive still opens and its other blocks extract.
             var desc = BlockDescriptor.DeserializeOrStandIn(rr.Bytes(1 << 16), registry, $"block {i}");
+            // Each value is below 2^51, but millions of them could add up past 2^63 and wrap around: every block must end
+            // where a file can (below 2^51 bytes), so that no offset plus length overflows later.
+            if (gap > Sane - offset || frameLen > Sane - offset - gap)
+                throw new CorruptDataException("The file list places a block past the end of any file.");
             offset += gap;
             idx.Blocks.Add(new BlockInfo(i, offset, frameLen, raw, memKiB * 1024, desc));
             offset += frameLen;
@@ -173,6 +200,9 @@ public sealed class ArchiveIndex
             var p = new byte[shared + suffix];
             prev.AsSpan(0, shared).CopyTo(p);
             r2.Raw(suffix).CopyTo(p.AsSpan(shared));
+            // Every writer sorts the paths by their bytes (FORMAT §3): a path that does not come after the one before it
+            // is damage or a crafted file list, never one Osmium wrote.
+            if (i > 0 && p.AsSpan().SequenceCompareTo(prev) <= 0) throw new CorruptDataException("The paths in the file list are not in order.");
             prev = p;
             // '/' is one byte in UTF-8 and never part of another character, so the bytes give the depth.
             if (limits.MaxPathDepth < int.MaxValue && p.AsSpan().Count((byte)'/') + 1 is var depth && depth > limits.MaxPathDepth)
@@ -220,6 +250,19 @@ public sealed class ArchiveIndex
         if ((long)nm * MinMetadataItem > r.Remaining) throw new CorruptDataException("The file list declares more metadata than it holds.");
         for (int i = 0; i < nm; i++) idx.Metadata[r.Str(1024)] = r.Bytes(1 << 28).ToArray();
         return idx;
+    }
+
+    /// <summary>The earliest time a FILETIME holds (1601-01-01 UTC); the latest is after <see cref="DateTime.MaxValue"/>.</summary>
+    public static readonly DateTime EarliestTime = DateTime.FromFileTimeUtc(0);
+
+    /// <summary>A time as the file list stores it: in UTC, and never before <see cref="EarliestTime"/>
+    /// (<paramref name="clamped"/> says it was).</summary>
+    public static DateTime StorableTime(DateTime time, out bool clamped)
+    {
+        // Local times convert on their own; a time near DateTime.MinValue may convert to before it, and stays at 1601.
+        DateTime utc = time.Kind == DateTimeKind.Local ? time.ToUniversalTime() : DateTime.SpecifyKind(time, DateTimeKind.Utc);
+        clamped = utc < EarliestTime;
+        return clamped ? EarliestTime : utc;
     }
 
     private static DateTime? SafeFileTime(long ft)

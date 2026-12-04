@@ -690,7 +690,7 @@ public sealed class JobManager : IDisposable
     /// <summary>Records what a compress job left out: the scan's skipped inputs plus <paramref name="more"/>.</summary>
     private static void LeftOutOfScan(Job j, ScanResult scan, int moreCount, IReadOnlyList<string> more)
     {
-        var lines = scan.Skipped.Concat(more).Select(DisplayText.Escape).ToList();
+        var lines = scan.Skipped.Concat(more).Select(DisplayText.Message).ToList();
         foreach (var l in lines) j.Add("left out: " + l);
         j.LeftOut = scan.Skipped.Count + moreCount;
         j.LeftOutDetails = Capped(lines, j.LeftOut);
@@ -920,7 +920,7 @@ public sealed class JobManager : IDisposable
             try
             {
                 using var source = Open(j, archive, st, limits, ct);
-                foreach (var w in source.Warnings) { j.Warnings++; j.Add("warning: " + DisplayText.Escape(w)); }
+                foreach (var w in source.Warnings) { j.Warnings++; j.Add("warning: " + DisplayText.Message(w)); }
                 return operation(source);
             }
             catch (WrongPasswordException)
@@ -992,6 +992,19 @@ public sealed class JobManager : IDisposable
         + (e.MayBeDamage ? "It may be damaged, or it may have been changed by other software." : "It may have been made by modified software.")
         + " Open it anyway?";
 
+    /// <summary>What an extract or test job shows for one progress report; a null part is left as it is.</summary>
+    internal static (string Phase, double Fraction, long? Total, long? In, string? Detail) ExtractStatus(ExtractProgress p, bool test)
+    {
+        // The password is checked before anything is written: a phase of its own, its fraction the bytes checked.
+        if (p.CheckingPassword)
+            return ("Checking the password", p.CheckTotal > 0 ? Math.Clamp((double)p.CheckDone / p.CheckTotal, 0, 1) : 0, null, null, null);
+        string phase = test ? "Testing" : "Extracting";
+        return p.BytesTotal > 0
+            ? (phase, Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1), p.BytesTotal, p.BytesDone, $"{p.FilesDone}/{p.FilesTotal} files")
+            // The total is unknown: the fraction stays 0 and BytesIn counts archive bytes read.
+            : (phase, 0, 0, p.BytesDone, $"{p.FilesDone} files so far");
+    }
+
     private void Extract(Job j, string? password, CancellationToken ct, bool test)
     {
         var r = j.Request;
@@ -1000,27 +1013,17 @@ public sealed class JobManager : IDisposable
         var limits = ImportLimits.Default with { MemoryBudgetBytes = MemoryBudget(s) };
         var st = new OpenState { FirstPassword = password };
         password = null;
-        // A queued job that was paused waits here; once it runs it cannot stop in the middle.
+        // A queued job that was paused waits here; once it runs, extraction stops at its next checkpoint while paused.
         j.Gate.WaitIfPaused(ct);
 
         var progress = new SyncProgress<ExtractProgress>(p =>
         {
-            j.Phase = test ? "Testing" : "Extracting";
-            if (p.BytesTotal > 0)
-            {
-                j.Total = p.BytesTotal;
-                j.In = p.BytesDone;
-                j.Fraction = Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1);
-                j.Detail = $"{p.FilesDone}/{p.FilesTotal} files";
-            }
-            else
-            {
-                // The total is unknown: the fraction stays 0 and BytesIn counts archive bytes read.
-                j.Total = 0;
-                j.In = p.BytesDone;
-                j.Fraction = 0;
-                j.Detail = $"{p.FilesDone} files so far";
-            }
+            var v = ExtractStatus(p, test);
+            j.Phase = v.Phase;
+            j.Fraction = v.Fraction;
+            if (v.Total is { } total) j.Total = total;
+            if (v.In is { } read) j.In = read;
+            if (v.Detail is { } detail) j.Detail = detail;
         });
 
         ArchiveExtractResult res;
@@ -1076,19 +1079,26 @@ public sealed class JobManager : IDisposable
         j.Out = fileLength;
         j.Unverified = res.Unverified;
         j.Warnings += res.Warnings.Count;
-        foreach (var w in res.Warnings) j.Add("warning: " + DisplayText.Escape(w));
-        foreach (var e in res.Errors) j.Add("error: " + DisplayText.Escape(e));
+        foreach (var w in res.Warnings) j.Add("warning: " + DisplayText.Message(w));
+        foreach (var e in res.Errors) j.Add("error: " + DisplayText.Message(e));
         if (res.Renamed > 0) j.Add($"{res.Renamed} file(s) got a free name beside an existing one");
         j.LeftOut = res.LeftOut;
-        j.LeftOutDetails = Capped(res.Errors.Select(DisplayText.Escape).ToList(), res.LeftOut);
+        j.LeftOutDetails = Capped(res.Errors.Select(DisplayText.Message).ToList(), res.LeftOut);
         if (res.FilesFailed > 0 || res.NeedNewerVersion > 0)
         {
             int newer = res.NeedNewerVersion, damaged = res.FilesFailed;
             bool onlyNewer = damaged == 0 && res.SkippedUnsafe + res.SkippedLinks + res.SkippedUnsupported == 0 && res.Unverified == 0;
-            if (newer > 0 && onlyNewer)
+            if (newer > 0 && onlyNewer && res.NotChecked == 0)
                 throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium; every other file verified.");
-            throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}; {res.Errors.Count} error(s).");
+            if (newer > 0 && onlyNewer)
+                throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium, {res.NotChecked} could not be checked within the memory limit; "
+                    + "none was found damaged. Raise the memory limit in Settings and test again.");
+            throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}"
+                + $"{(res.NotChecked > 0 ? $", {res.NotChecked} could not be checked within the memory limit" : "")}; {res.Errors.Count} error(s).");
         }
+        if (res.NotChecked > 0)
+            throw new InvalidDataException($"{res.NotChecked} file(s) could not be checked within the memory limit; none was found damaged. "
+                + "Raise the memory limit in Settings and test again.");
     }
 
     /// <summary>Thrown inside an operation to open the archive again with the allowances changed.</summary>
@@ -1157,7 +1167,7 @@ public sealed class JobManager : IDisposable
         var before = st.AllowLargeExpansion ? null : Existing(target);
         var request = new ArchiveExtractRequest
         {
-            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace,
+            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace, Gate = j.Gate,
             Limits = limits with { AllowLargeExpansion = st.AllowLargeExpansion, MemoryBudgetBytes = st.MemoryBudget ?? limits.MemoryBudgetBytes },
         };
         try

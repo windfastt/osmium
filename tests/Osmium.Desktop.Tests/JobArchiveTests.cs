@@ -15,7 +15,7 @@ public sealed class JobArchiveTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(60);
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-jobarchive-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-jobarchive-");
     private readonly string _out;
     private readonly FakeBin _bin = new();
 
@@ -27,8 +27,8 @@ public sealed class JobArchiveTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
-        try { if (Directory.Exists(_bin.Folder)) Directory.Delete(_bin.Folder, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
+        TestFolder.Delete(_bin.Folder);
     }
 
     private JobManager Manager(FakeArchive? fake = null, OsmiumSettings? s = null, string? history = null)
@@ -174,6 +174,35 @@ public sealed class JobArchiveTests : IDisposable
         Assert.Equal(0, j.LeftOut);
         Assert.Equal("Done", TrayText.FinishedStatus(j));
         Assert.Contains(jm.GetLog(j.Id), l => l.StartsWith("continuing: 1 files already extracted are kept", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ATestThatCouldNotCheckAFileWithinTheMemoryLimitDoesNotCallItDamaged()
+    {
+        var a = new FakeArchive { Path = Path.Combine(_root, "big.osa"), Entries = [new("a.txt", "a"), new("big.bin", "b")], NotChecked = 1 };
+        using var jm = Manager(a);
+        var j = await Run(jm, new JobRequest { Kind = JobKind.Test, Inputs = [a.Path] });
+        Assert.Equal(JobState.Failed, j.State);
+        Assert.Contains("could not be checked within the memory limit", j.Error);
+        Assert.Contains("none was found damaged", j.Error);
+        Assert.DoesNotContain("failed verification", j.Error);
+    }
+
+    [Fact]
+    public async Task ATestWithAFileNeedingANewerOsmiumAndAFileNotCheckedNamesBothAndClaimsNothingVerified()
+    {
+        var a = new FakeArchive
+        {
+            Path = Path.Combine(_root, "mixed.osa"), Entries = [new("a.txt", "a"), new("big.bin", "b"), new("new.bin", "c")],
+            NotChecked = 1, NeedNewerVersion = 1,
+        };
+        using var jm = Manager(a);
+        var j = await Run(jm, new JobRequest { Kind = JobKind.Test, Inputs = [a.Path] });
+        Assert.Equal(JobState.Failed, j.State);
+        Assert.Contains("need a newer version of Osmium", j.Error);
+        Assert.Contains("1 could not be checked within the memory limit", j.Error);
+        Assert.DoesNotContain("every other file verified", j.Error);
+        Assert.DoesNotContain("failed verification", j.Error);
     }
 
     [Fact]
