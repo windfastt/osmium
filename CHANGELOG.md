@@ -29,7 +29,8 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   uses a password a damaged header's check value refuses only when several frames authenticate, and says so; writes
   its report through a part file, never through a link, with a time that reads the same in every language. When the
   file list is lost, salvage writes block files as extraction does, never through a link or over one, and a newer
-  writer's header copy found after the spare file list counts as part of the archive.
+  writer's header copy found after the spare file list counts as part of the archive. Salvage shows a header's creator
+  no longer than opening the archive shows it.
 - **Pause and Cancel when extracting:** a paused extraction stops writing until it is resumed; Pause and Cancel reach
   LZMA decoding and the long filter loops, and Cancel reaches the check of a WinZip AES entry's authentication.
   Running out of memory while decoding BZip2 or PPMd is no longer reported as damaged data. Pause and Cancel also
@@ -43,21 +44,28 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   junk after it are reported as damage, and data after the end is reported; the PAX time always wins, dates before
   1970 and fractional seconds are kept, and a GNU archive with a file dated before 1970 opens; star headers get their
   longer prefix, and backslashes in names become folder separators. A hard link whose file is not selected or was
-  skipped is written from the archive: all such links are served by one more pass, counted in the expansion check
-  before anything is decoded, and links to the same file copy the first one.
+  skipped is written from the archive: all such links are served by one more pass, and links to the same file copy the
+  first one. Extracting with Skip no longer refuses an archive because of hard links that are already in the
+  destination. The size check before extracting or testing counts everything that will be read (all headers, entries
+  not chosen, every copy made for hard links, chained links), so an archive over the limit is refused before anything
+  is written; Test counts only what Test reads.
 - **ZIP:** an archive of more than 65,535 entries whose writer kept only the low 16 bits of the count lists all its
   entries instead of only the first (count mod 65,536); a folder entry that really holds data is reported (an empty
   deflate stream, as Java writes, is not). A second large-size extra field, a local name that differs from the central
   one and more central records than the count are damage; a streamed entry's sizes are read in the form they match;
-  Unix modes are read only from Unix hosts; folders and links of an encrypted archive list as encrypted; the extended
-  time is read past 2038 and from the local header; PPMd with a frozen model is unsupported rather than damaged.
+  Unix modes are read only from Unix hosts; folders and links of an encrypted archive list as encrypted and no longer
+  ask for a password the extraction never uses; the extended time is read past 2038 and from the local header; PPMd
+  with a frozen model is unsupported rather than damaged.
 - **7z:** memory, expansion and damage checks match what decoding really does: each LZMA coder is charged for its
   literal tables, the expansion check counts the files of a solid block before the last selected one, every file name
   counts against the file-list budget, and an LZMA properties byte out of range is damage. A file name with a lone
   surrogate now gets a warning (U+FFFD stands in its place). Damage in a selected file that is skipped, and in the
   stored target of a link, is reported by Extract and Test; times or attributes kept outside the header are reported
   as unsupported. Deletion markers are not listed as files, and Test warns about them as Extract does. A ZIP or 7z
-  entry whose decoder cannot be set up no longer leaves its decrypting stream open.
+  entry whose decoder cannot be set up no longer leaves its decrypting stream open. With Skip, a block whose files are
+  all already in the destination is no longer read and its password is not asked for, nor is the password of an
+  encrypted block that holds only refused entries. Links in an encrypted block are listed as encrypted (the command
+  line's verbose listing marks them) and have their password checked before the start.
 - **Compressed files:** a .zst or .tar.zst that starts with up to 64 skippable frames, as pzstd writes, is
   recognised and opens, and a skippable frame of wrapping size is refused instead of hanging the open; every xz block
   header is checked when the data is opened, so an entry with a block Osmium cannot read counts as unsupported and the
@@ -68,11 +76,36 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   one of a customised folder; replacing a link replaces the link itself and says so; a file already there with a
   temporary file's name is never deleted; TAR hard links to a file that was swapped since are refused. The expansion
   and free-space checks count the blocks that must really be decoded and whole clusters, and results count what was
-  really written. Mark of the Web reaches every extracted file, including from other formats and salvage.
+  really written. Mark of the Web reaches every extracted file, including from other formats and salvage. A replace
+  denied while the file in its way is going away is tried again within the usual 3 s. After a crash, an Extract here
+  into the root of a drive is offered to finish or keep instead of being dropped.
 - **ZIP files:** a ZIP that lacks some of the asked-for files never replaces an existing one (the CLI's `--force`
   allows it); the ZIP being written is never put inside itself; files of exactly 4 GiB − 1 byte are left out with a
   plain reason; device names and trailing dots are refused in entry names; already-compressed files (.osa, .txz and
-  similar) are stored; skipped inputs are counted once.
+  similar) are stored; skipped inputs are counted once. A file replaced by another after the scan is left out on
+  Windows and macOS too, not only on Linux; a file whose size or last-write time changed after the scan is left out
+  with "it changed after it was scanned", and no file is read past its scanned size, even one that grows while it is
+  read. A ZIP job shows Writing and then Verifying, its progress going on to the end through the check instead of
+  starting again.
+- **Watch folders:** changing a folder's patterns, settle time, minimum size, profile or output folder takes effect at
+  once, and a file is compressed with the settings of the folder that holds it when its job is created, even if
+  folders were changed a moment before. After a watcher fails (for example during a burst of copies), the folder is
+  rescanned in full, so copies that kept old times are still compressed; each folder retries on its own with a growing
+  pause, up to 5 minutes. When Osmium starts, each watch folder compresses the files that arrived while it was closed,
+  once each (not files moved in from the same drive), and files still waiting when it stopped are carried over to
+  whichever folder owns them now. A wake from sleep restarts the settle time of waiting files, and checking waiting
+  files no longer holds up the tray icon. A file whose archive can't be created keeps waiting and is retried less and
+  less often, up to once an hour. A file is recorded as handled only once its job exists, so stopping Osmium at the
+  wrong moment, or an output folder that can't be created, no longer loses it or archives it twice; a file handed over
+  while Osmium exits is compressed after the next start. A file waiting in a nested watch folder is no longer lost
+  when that folder is added or removed, and a file that another program keeps open no longer causes other files to be
+  compressed again after a restart. A waiting file is no longer skipped when its network folder is unavailable for a
+  while. A watch folder at the root of a drive (such as `Z:\`) now compresses its files. A watch folder never takes
+  Osmium's own settings, history, logs or temporary files, or anything in a Recycle Bin or System Volume Information,
+  so watching a drive's root or your profile folder no longer starts job after job. A folder in a Recycle Bin, in
+  System Volume Information or in Osmium's own data folder can no longer be added as a watch folder, and both Settings
+  pages say so. Such a folder listed by an older version or by hand is no longer watched, and the Watched folders list
+  and the tray say why.
 - **Excludes and rules:** `build/**` and `node_modules/**` now exclude those folders under a chosen project folder,
   and `/name` anchors at that folder; rule paths match however they are written; a rule's own pipeline keeps its
   values and the parameter search leaves values that rules set alone; identical files under different rules are each
@@ -94,10 +127,23 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   with full license texts and copyright lines for ZstdSharp/Zstandard, SharpCompress and its Bouncy Castle notice, the
   code SharpCompress carries from other projects (DotNetZip and zlib, Apache Ant's BZip2 with Ant's NOTICE lines,
   Info-ZIP, UnRAR, PPMd, SharpZipLib's LZW decoder, ADC), the LZMA SDK and its NuGet packaging, System.IO.Hashing, the
-  .NET runtimes and Windows Forms, and Inno Setup) and the
-  bundled .NET runtime's own license and notices (`dotnet-LICENSE.txt`, `dotnet-THIRD-PARTY-NOTICES.txt`). Before,
-  the portable ZIP and the command-line executable shipped no license at all.
-- **Installer:** the optional firewall rule also opens UDP 46511, which LAN discovery of cluster workers needs.
+  .NET runtimes and Windows Forms, and Inno Setup) and the bundled .NET runtime's own license and notices
+  (`dotnet-LICENSE.txt`, `dotnet-THIRD-PARTY-NOTICES.txt`). Before, the portable ZIP and the command-line executable
+  shipped no license at all. The notices say which PPMd code serves which format, describe the window's fonts as
+  modified versions, and name the Inno Setup version that builds the installer.
+- **Installer:** the optional firewall rule also opens UDP 46511, which LAN discovery of cluster workers needs, and
+  the firewall rules cover the command-line tool too. An all-users upgrade, also a silent one run as SYSTEM by a
+  deployment tool, first asks every signed-in user's Osmium to quit as Exit does; if a file is still in use, setup
+  changes nothing and exits with code 7. An Osmium it closed starts again at that user's next sign-in. An all-users
+  uninstall, also a silent one run as SYSTEM, does the same; if a file is still in use, it removes nothing and exits
+  with code 1. Uninstalling an all-users copy removes the Run values that start it from every signed-in user, keeping
+  those of other copies. The in-use checks that setup and uninstall run elevated load PowerShell modules only from
+  Windows' own PowerShell folder and compile nothing. Setup and uninstall never start Osmium elevated from a folder
+  its user can change, and the tray no longer starts elevated after setup. An all-users install stays under Program
+  Files, replaces an earlier per-user copy and removes the old all-users start-up entry; Start with Windows is always
+  the user's own. Turning off the PATH or firewall task on an upgrade removes what an earlier install added, and a
+  PATH that cannot be read is left alone. An elevated `Osmium.App.exe --quit` reaches a normal tray, and the other way
+  round.
 - **`osmium` password prompt:** arrow keys, Esc and other keys that type no character no longer add hidden characters
   to the password (Tab is still a character of it); Ctrl+C cancels the prompt.
 - **Settings file:** the start-up log says whether a settings file that could not be used was damaged or only
@@ -327,7 +373,8 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   that version and CI checks it, along with the .NET runtime versions the third-party notices name. A published
   release is never changed: files are uploaded to a draft, files left over from an earlier run are removed, and the
   release is published last. CI actions are pinned to commits, warnings fail CI builds and every package, transitive
-  ones included, is audited.
+  ones included, is audited. The standalone command-line executable is about half the size, and downloads no longer
+  carry debug symbols.
 - **Product page:** fits every width from 320 px (the sections fold into a menu), has a skip link, visible focus
   and Escape to close the menu and tips, says which platforms each release was tested on, explains how to check the
   SHA-256 sums and the build attestation, and shows failed benchmark runs. Its generator escapes what it inserts, the
