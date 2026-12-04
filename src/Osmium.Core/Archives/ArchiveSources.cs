@@ -34,17 +34,17 @@ public static class ArchiveSources
     /// <exception cref="NotSupportedException">A RAR or multi-volume ZIP archive, which this version cannot read.</exception>
     public static ArchiveKind? Detect(string path) => FormatSniffer.Sniff(path, ImportLimits.Default)?.Kind;
 
-    /// <summary>Opens an archive for listing, testing and extracting.</summary>
-    /// <exception cref="NotSupportedException">The file is not an archive Osmium can read.</exception>
-    /// <exception cref="PasswordRequiredException">The archive needs a password and none was given.</exception>
-    /// <exception cref="WrongPasswordException">The password is wrong.</exception>
-    /// <exception cref="EntryLimitException">The archive passes <see cref="ImportLimits.MaxEntries"/> or <see cref="ImportLimits.MaxPathDepth"/>.</exception>
     private static readonly AsyncLocal<Action<string>?> OpenedSeam = new();
 
     /// <summary>For tests (this async flow only): called with the archive's path as soon as a source has opened it, as
     /// another program could move it away and put another file in its place then.</summary>
     internal static Action<string>? OpenedOverride { get => OpenedSeam.Value; set => OpenedSeam.Value = value; }
 
+    /// <summary>Opens an archive for listing, testing and extracting.</summary>
+    /// <exception cref="NotSupportedException">The file is not an archive Osmium can read.</exception>
+    /// <exception cref="PasswordRequiredException">The archive needs a password and none was given.</exception>
+    /// <exception cref="WrongPasswordException">The password is wrong.</exception>
+    /// <exception cref="EntryLimitException">The archive passes <see cref="ImportLimits.MaxEntries"/> or <see cref="ImportLimits.MaxPathDepth"/>.</exception>
     public static IArchiveSource Open(string path, ArchiveOpenOptions? options = null, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
