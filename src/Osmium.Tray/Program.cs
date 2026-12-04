@@ -34,11 +34,11 @@ internal static class Program
     /// <summary>The installer's sentinel (<c>CheckForMutexes</c>, <c>StopRunning</c>); both processes hold it.</summary>
     public const string Sentinel = "Osmium.App.Running";
 
-    [STAThread]
     /// <summary>The log line for a settings load that used the defaults: the store's own words, which say whether the
     /// file was damaged or only unreadable (and left as it is) and whether a copy was kept; null when it loaded.</summary>
     internal static string? SettingsProblem(SettingsStore store) => store.LastError is { } error ? "settings: " + error : null;
 
+    [STAThread]
     private static int Main(string[] args)
     {
         // First of all: restrict where native libraries load from (no other code has run yet).

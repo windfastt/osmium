@@ -38,4 +38,12 @@ public class SettingsProblemTests
         }
         finally { TestFolder.Delete(root); }
     }
+
+    [Fact]
+    public void TheTraysMainThreadIsSingleThreaded()
+    {
+        // The shell, the clipboard and the notification-area calls need a single-threaded apartment on the main thread.
+        var main = typeof(Program).GetMethod("Main", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
+        Assert.NotNull(main.GetCustomAttributes(typeof(STAThreadAttribute), inherit: false).SingleOrDefault());
+    }
 }
