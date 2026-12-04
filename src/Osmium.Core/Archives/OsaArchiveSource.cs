@@ -147,6 +147,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             SkippedUnsafe = r.SkippedUnsafe,
             Renamed = r.Renamed,
             NeedNewerVersion = newer,
+            NotChecked = r.FilesNotChecked,
             FoldersFailed = r.FoldersFailed,
             Errors = r.Errors,
             Warnings = r.Warnings,

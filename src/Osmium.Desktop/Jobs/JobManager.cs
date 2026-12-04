@@ -1090,8 +1090,12 @@ public sealed class JobManager : IDisposable
             bool onlyNewer = damaged == 0 && res.SkippedUnsafe + res.SkippedLinks + res.SkippedUnsupported == 0 && res.Unverified == 0;
             if (newer > 0 && onlyNewer)
                 throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium; every other file verified.");
-            throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}; {res.Errors.Count} error(s).");
+            throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}"
+                + $"{(res.NotChecked > 0 ? $", {res.NotChecked} could not be checked within the memory limit" : "")}; {res.Errors.Count} error(s).");
         }
+        if (res.NotChecked > 0)
+            throw new InvalidDataException($"{res.NotChecked} file(s) could not be checked within the memory limit; none was found damaged. "
+                + "Raise the memory limit in Settings and test again.");
     }
 
     /// <summary>Thrown inside an operation to open the archive again with the allowances changed.</summary>

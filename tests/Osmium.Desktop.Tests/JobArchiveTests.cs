@@ -177,6 +177,18 @@ public sealed class JobArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task ATestThatCouldNotCheckAFileWithinTheMemoryLimitDoesNotCallItDamaged()
+    {
+        var a = new FakeArchive { Path = Path.Combine(_root, "big.osa"), Entries = [new("a.txt", "a"), new("big.bin", "b")], NotChecked = 1 };
+        using var jm = Manager(a);
+        var j = await Run(jm, new JobRequest { Kind = JobKind.Test, Inputs = [a.Path] });
+        Assert.Equal(JobState.Failed, j.State);
+        Assert.Contains("could not be checked within the memory limit", j.Error);
+        Assert.Contains("none was found damaged", j.Error);
+        Assert.DoesNotContain("failed verification", j.Error);
+    }
+
+    [Fact]
     public async Task ATestJobsExtractAnywayOpensAgainWithTheLimitLifted()
     {
         var a = Fake(new FakeEntry("bomb.bin", "bomb", Bomb: true));

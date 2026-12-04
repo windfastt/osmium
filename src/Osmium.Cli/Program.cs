@@ -404,7 +404,8 @@ namespace Osmium.Cli
             destination, links and devices are never extracted.
 
             Exit codes: 0 done; 1 error; 2 files damaged, failed or left out; 3 (t) every file verified, with
-            warnings (such as a damaged spare copy of the file list); 130 cancelled.
+            warnings (such as a damaged spare copy of the file list); 4 (t) none damaged, but some could not be
+            checked within the memory limit (--mem); 130 cancelled.
 
             Osmium is free software under the MIT License and comes with no warranty.
             Keep backups, and test archives (osmium t) before deleting originals.
@@ -817,6 +818,7 @@ namespace Osmium.Cli
             bool onlyNewer = res.OnlyNewerVersionErrors();
             if (damaged > 0 || newer == 0) parts.Add($"{damaged} file(s) damaged");
             if (newer > 0) parts.Add($"{newer} file(s) need a newer version of Osmium{(onlyNewer ? " (the rest verified)" : "")}");
+            if (res.FilesNotChecked > 0) parts.Add($"{res.FilesNotChecked} file(s) could not be checked within the memory limit");
             if (!onlyNewer) parts.Add($"{res.Errors.Count} error(s)");
             return string.Join(", ", parts);
         }
@@ -830,7 +832,8 @@ namespace Osmium.Cli
             if (sel is not null && !r.Entries.Any(e => !e.IsDirectory && sel(e))) return NothingIncluded();
             if (!a.Has("force")) CheckExpansion(r.Entries.Where(e => !e.IsDirectory && (sel?.Invoke(e) ?? true)).Sum(e => e.Size), r.FileLength);
             var progress = new ProgressLine(a.Has("quiet"));
-            var res = Extractor.Test(r, sel, new Progress<ExtractProgress>(p => progress.Update($"Testing {Fmt.Pct(p.BytesDone, p.BytesTotal)}")), ct);
+            var res = Extractor.Test(r, sel, new ExtractOptions { MemoryBudget = a.Size("mem", MemoryBudgets.Default()) },
+                new Progress<ExtractProgress>(p => progress.Update($"Testing {Fmt.Pct(p.BytesDone, p.BytesTotal)}")), ct);
             progress.Done();
             foreach (var e in res.Errors) Console.Error.WriteLine("error: " + Msg(e));
             foreach (var w in res.Warnings) Console.Error.WriteLine("warning: " + Msg(w));
@@ -839,6 +842,13 @@ namespace Osmium.Cli
             {
                 Console.WriteLine($"FAILED — {FailureSummary(res)}.");
                 return 2;
+            }
+            if (res.FilesNotChecked > 0)
+            {
+                // Not damage: the pieces of these files change block more often than the memory given lets Test keep up with.
+                Console.WriteLine($"NOT VERIFIED — {res.FilesNotChecked} file(s) could not be checked within the memory limit (none was found damaged); "
+                    + $"{res.FilesOk} file(s) verified. Run again with a larger --mem.");
+                return 4;
             }
             if (res.Warnings.Count > 0)
             {

@@ -110,8 +110,12 @@ public sealed class TestPendingTests
         // Too little memory to keep a block: the pieces would decode a block 2,000 times.
         var res = Extractor.Test(r, null, new ExtractOptions { MaxParallelBlocks = 1, MaxPendingBytes = 1, MemoryBudget = 3 * BlockSize, OnReserve = (_, _) => decodes++ },
             null, TestContext.Current.CancellationToken);
-        Assert.Equal(1, res.FilesFailed);
-        Assert.Contains(res.Errors, e => e.Contains("f.bin") && e.Contains("too often"));
+        // Not damage: the file is not checked, and says why, but it is not counted as failed.
+        Assert.Equal(0, res.FilesFailed);
+        Assert.Equal(0, res.FilesOk);
+        Assert.Equal(1, res.FilesNotChecked);
+        Assert.Empty(res.Errors);
+        Assert.Contains(res.Warnings, w => w.Contains("f.bin") && w.Contains("memory limit"));
         Assert.InRange(decodes, 2, 20);
     }
 

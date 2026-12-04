@@ -143,6 +143,10 @@ public sealed record ExtractResult(int FilesOk, int FilesFailed, int FilesSkippe
     /// <summary>Entries (files and folders) not extracted because their path is unsafe (<see cref="PathSafety"/>);
     /// each is also in <see cref="Errors"/>, and none is in <see cref="FilesFailed"/>.</summary>
     public int SkippedUnsafe { get; init; }
+    /// <summary>Test: files that could not be checked within the memory budget (pieces that change block more often than
+    /// the blocks kept in memory allow), which is not damage; each has a line in <see cref="Warnings"/>, and none is in
+    /// <see cref="FilesOk"/> or <see cref="FilesFailed"/>.</summary>
+    public int FilesNotChecked { get; init; }
     /// <summary>The files written and kept, in archive order, with the path each was written to (empty when testing).</summary>
     public IReadOnlyList<WrittenFile> Written { get; init; } = [];
 }
@@ -211,8 +215,8 @@ public static class Extractor
     public static ExtractResult Test(OsaReader reader, Func<ArchiveEntry, bool>? selection, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
         Test(reader, selection, new ExtractOptions(), progress, ct);
 
-    /// <summary>As the public overload, decoding within <paramref name="options"/>' memory budget and parallelism.</summary>
-    internal static ExtractResult Test(OsaReader reader, Func<ArchiveEntry, bool>? selection, ExtractOptions options,
+    /// <summary>As the overload without options, decoding within <paramref name="options"/>' memory budget and parallelism.</summary>
+    public static ExtractResult Test(OsaReader reader, Func<ArchiveEntry, bool>? selection, ExtractOptions options,
         IProgress<ExtractProgress>? progress, CancellationToken ct) =>
         Run(reader, null, selection, options, progress, ct, test: true);
 
@@ -312,7 +316,7 @@ public static class Extractor
         if (!test && options.Zone is null && reader.Zone.Warning is { } zoneWarning) warnings.Enqueue(zoneWarning);
         long total = files.Sum(f => f.Entry.Size);
         long done = 0;
-        int filesDone = 0, ok = 0, failed = 0;
+        int filesDone = 0, ok = 0, failed = 0, notChecked = 0;
         var byFrame = new Dictionary<int, List<(FileState F, int Seg)>>();
         foreach (var f in files)
         {
@@ -429,8 +433,10 @@ public static class Extractor
             // Files whose early pieces would have held too much: hashed in file order now, one block decoded at a time.
             foreach (var f in deferred.OrderBy(f => f.Entry.Path, StringComparer.Ordinal))
             {
-                bool good = VerifyInOrder(f) && Complete(f, null);
-                if (good) ok++; else failed++;
+                bool? verified = VerifyInOrder(f);
+                if (verified is null) notChecked++;
+                else if (verified.Value && Complete(f, null)) ok++;
+                else failed++;
                 filesDone++;
             }
             if (encrypted) CompleteEmptyFiles();
@@ -459,6 +465,7 @@ public static class Extractor
         return new ExtractResult(ok, failed + failedEarly, skipped, errors.ToList())
         {
             FoldersFailed = foldersFailed,
+            FilesNotChecked = notChecked,
             FilesNeedingNewerVersion = newerFrames.IsEmpty ? 0 : files.Count(f => f.Entry.Segments.Any(s => newerFrames.ContainsKey(s.Frame))),
             NewerVersionErrors = newerFrames.Count,
             // What the reader found when opening (a spare copy that stood in for the file list…) comes first, so that
@@ -475,8 +482,9 @@ public static class Extractor
         // Hashes a deferred file's pieces in file order. The blocks it uses are kept, the most recently used first,
         // within a quarter of the memory budget and found by number, so that pieces that change block decode each block
         // once when they fit, and a change of block costs the same however many are kept. Whatever they do, a file
-        // decodes at most four times its size plus its blocks, or it is not verified.
-        bool VerifyInOrder(FileState f)
+        // decodes at most four times its size plus its blocks, or it is not checked (null): that is the memory limit's
+        // doing, not damage.
+        bool? VerifyInOrder(FileState f)
         {
             var hash = new XxHash128();
             var kept = new LinkedList<(int Frame, byte[] Raw, MemoryGate.Lease Lease)>(); // most recently used first
@@ -507,7 +515,11 @@ public static class Extractor
                         {
                             var info = reader.Blocks[seg.Frame];
                             if (decoded + info.RawSize > mayDecode)
-                                throw new CorruptDataException("its pieces change block too often to check within the limits");
+                            {
+                                warnings.Enqueue($"{f.Entry.Path}: not verified: its pieces change block too often to check within the memory limit; "
+                                    + "test it again with more memory. This is not damage.");
+                                return null;
+                            }
                             decoded += info.RawSize;
                             long need = Math.Min(options.MemoryBudget, SalvageRun.DecodeCharge(info.Descriptor, info.DecodeMemory + info.RawSize * 2));
                             // Room for the decode: the blocks used longest ago are given back first.

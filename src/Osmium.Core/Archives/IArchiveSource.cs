@@ -137,6 +137,9 @@ public sealed record ArchiveExtractResult
     public int Renamed { get; init; }
     /// <summary>Written, but the format stores no checksum for them.</summary>
     public int Unverified { get; init; }
+    /// <summary>Test: files that could not be checked within the memory limit (not damage; each has a line in
+    /// <see cref="Warnings"/>). Not in <see cref="FilesOk"/> or <see cref="FilesFailed"/>.</summary>
+    public int NotChecked { get; init; }
     /// <summary>Blocks from a newer Osmium.</summary>
     public int NeedNewerVersion { get; init; }
     /// <summary>Folder entries that could not be created (each also has a line in <see cref="Errors"/>).</summary>
