@@ -926,7 +926,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private void Refresh()
     {
         RefreshNow();
-        if (!Jobs.AnyActive && _watch.PendingCount == 0 && !_pauses.AnyBatteryPaused) { _slow?.Dispose(); _slow = null; }
+        if (!Jobs.AnyActive && _watch.PendingCount == 0 && !_watchers.Ticking && !_pauses.AnyBatteryPaused) { _slow?.Dispose(); _slow = null; }
     }
 
     /// <summary>Which jobs the battery paused, and which the user paused or resumed (<see cref="BatteryPauses"/>).</summary>
@@ -958,10 +958,14 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             AppLog.Info($"resumed on AC power: {resume.Count} job(s)");
         }
 
-        // settled watch-folder files become jobs
-        foreach (var (cfg, path) in _watch.Tick(WatchFolderWatchers.Eligible))
+        // settled watch-folder files become jobs; they are looked at away from this thread
+        _watchers.Tick(TakeWatched);
+    }
+
+    private void TakeWatched(IReadOnlyList<(WatchFolderConfig Config, string Path)> ready)
+    {
+        foreach (var (cfg, path) in ready)
         {
-            _watchers.Taken(cfg, path);
             var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
             Directory.CreateDirectory(outDir);
             Enqueue(new JobRequest

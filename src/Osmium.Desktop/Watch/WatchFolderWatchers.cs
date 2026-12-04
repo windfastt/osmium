@@ -101,6 +101,7 @@ public sealed class WatchFolderWatchers : IDisposable
     private readonly WatchRecords? _records;
     private IDisposable? _checkpoint, _saveSoon;
     private int _wakePosted;
+    private bool _ticking;
     private bool _disposed;
 
     /// <param name="engine">Decides when the files settle.</param>
@@ -333,9 +334,38 @@ public sealed class WatchFolderWatchers : IDisposable
         }
     }
 
+    /// <summary>Whether a look at the waiting files runs (<see cref="Tick"/>).</summary>
+    public bool Ticking => _ticking;
+
+    /// <summary>Looks at the files that wait to settle away from the host's thread (their size, time and whether another
+    /// program writes them), records the ones taken as handled, and hands them to <paramref name="ready"/> on the host's
+    /// thread. While a look runs, another is not started.</summary>
+    public void Tick(Action<IReadOnlyList<(WatchFolderConfig Config, string Path)>> ready)
+    {
+        if (_ticking || _disposed || _engine.PendingCount == 0) return;
+        _ticking = true;
+        _host.Background(() =>
+        {
+            List<(WatchFolderConfig Config, string Path)> taken = [];
+            try
+            {
+                taken = _engine.Tick(_stat);
+                foreach (var (cfg, path) in taken) Taken(cfg, path);
+            }
+            finally
+            {
+                _host.Post(() =>
+                {
+                    _ticking = false;
+                    if (!_disposed && taken.Count > 0) ready(taken);
+                });
+            }
+        });
+    }
+
     /// <summary>A file of <paramref name="cfg"/>'s folder became a job: that version is recorded as handled, so that
-    /// the next start does not take it again.</summary>
-    public void Taken(WatchFolderConfig cfg, string path)
+    /// the next start does not take it again (any thread).</summary>
+    private void Taken(WatchFolderConfig cfg, string path)
     {
         if (_records is null || _disposed) return;
         try
@@ -346,12 +376,12 @@ public sealed class WatchFolderWatchers : IDisposable
                 new WatchHandled(path, fi.Length, fi.LastWriteTimeUtc, Stamp(fi.LastWriteTimeUtc, fi.CreationTimeUtc)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return; }
-        _saveSoon ??= _host.After(TimeSpan.FromSeconds(1), () =>
+        _host.Post(() => _saveSoon ??= _host.After(TimeSpan.FromSeconds(1), () =>
         {
             _saveSoon = null;
             var records = _records;
             _host.Background(records.Save);
-        });
+        }));
     }
 
     private void CheckpointTick()

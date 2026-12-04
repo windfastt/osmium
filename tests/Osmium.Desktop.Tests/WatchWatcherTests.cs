@@ -13,7 +13,8 @@ public sealed class WatchWatcherTests : IDisposable
     private readonly Dictionary<string, List<WatchedFile>> _files = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<FakeWatcher> _watchers = [];
     private readonly List<string> _log = [];
-    private int _listings;
+    private int _listings, _probes;
+    private List<Action>? _deferred;
     private Func<WatchFolderConfig, Exception?> _startFails = _ => null;
     private OsmiumSettings _settings = new();
 
@@ -90,8 +91,12 @@ public sealed class WatchWatcherTests : IDisposable
         _settings = new OsmiumSettings();
         _settings.Watch.Enabled = true;
         _settings.Watch.Folders.AddRange(folders);
-        var engine = new WatchFolderEngine(() => _timers.Now, _ => true) { Settings = () => _settings };
-        var host = new WatchHostParts { Clock = () => _timers.Now, Post = a => a(), After = _timers.After, Background = a => a(), Log = _log.Add };
+        var engine = new WatchFolderEngine(() => _timers.Now, _ => { _probes++; return true; }) { Settings = () => _settings };
+        var host = new WatchHostParts
+        {
+            Clock = () => _timers.Now, Post = a => a(), After = _timers.After, Log = _log.Add,
+            Background = a => { if (_deferred is { } later) later.Add(a); else a(); },
+        };
         var watchers = new WatchFolderWatchers(engine, () => _settings, host,
             (cfg, changed, failed) =>
             {
@@ -298,8 +303,12 @@ public sealed class WatchWatcherTests : IDisposable
         _files[a.Path][^1] = _files[a.Path][^1] with { Size = info.Length };
         var records = new WatchRecords(RecordsFile);
         var (_, watchers) = Start(records, a);
-        // Taken while the record says the folder was seen only up to long ago (it stopped before a checkpoint).
-        watchers.Taken(a, file);
+        Live(a).Change(file);
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        // Taken before the record was brought up to date (Osmium stopped before a checkpoint).
+        IReadOnlyList<(WatchFolderConfig Config, string Path)>? ready = null;
+        watchers.Tick(r => ready = r);
+        Assert.Single(ready!);
         _timers.Advance(TimeSpan.FromSeconds(1)); // written soon after
         Assert.True(File.Exists(RecordsFile));
         // No orderly stop: the next start reads what was written.
@@ -348,6 +357,27 @@ public sealed class WatchWatcherTests : IDisposable
         log.Clear();
         Assert.Null(new WatchRecords(RecordsFile, log.Add).Get(_root));
         Assert.Contains(log, l => l.Contains("too large", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void WaitingFilesAreLookedAtAwayFromTheHostsThreadOneLookAtATime()
+    {
+        var a = Folder("a");
+        var (_, watchers) = Start(a);
+        Live(a).Change(Add(a, "x.txt", _old));
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        _deferred = [];
+        IReadOnlyList<(WatchFolderConfig Config, string Path)>? ready = null;
+        watchers.Tick(r => ready = r);
+        watchers.Tick(_ => throw new InvalidOperationException("a second look while one runs"));
+        Assert.True(watchers.Ticking);
+        Assert.Equal(0, _probes); // nothing was opened on the host's thread
+        var work = Assert.Single(_deferred);
+        _deferred = null;
+        work();
+        Assert.Equal(1, _probes);
+        Assert.Equal("x.txt", Path.GetFileName(Assert.Single(ready!).Path));
+        Assert.False(watchers.Ticking);
     }
 
     [Fact]
