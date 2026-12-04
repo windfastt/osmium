@@ -86,6 +86,8 @@ Source: "..\assets\archive.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\assets\osmium.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
 Source: "close-running.ps1"; Flags: dontcopy
+; The uninstaller holds no packed files: an all-users install keeps its own copy, in a folder only administrators change.
+Source: "close-running.ps1"; DestDir: "{app}"; Flags: ignoreversion; Check: IsAdminInstallMode
 
 [Icons]
 Name: "{autoprograms}\Osmium"; Filename: "{app}\{#AppExe}"; AppUserModelID: "Osmium.Desktop"; Comment: "Maximum-ratio file compressor"
@@ -286,18 +288,16 @@ end;
   from the folder to quit as the user it runs for (it cancels running jobs as its Exit does), and checks that nothing
   holds a file there any more. If something does, or the check cannot run, setup stops here with nothing changed:
   exit code 7, and the log names what is in use. }
-function CloseRunningCopies(): String;
+function CloseRunning(ScriptFile, Skip: String): String;
 var
   Output: TExecOutput;
   Code, I: Integer;
   Line, Left: String;
 begin
   Result := '';
-  if not DirExists(ExpandConstant('{app}')) then Exit;
-  ExtractTemporaryFile('close-running.ps1');
   if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\close-running.ps1') +
-    '" -Folder "' + ExpandConstant('{app}') + '" -Tray "{#AppExe}"', '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ScriptFile + '" -Folder "' + ExpandConstant('{app}') +
+    '" -Tray "{#AppExe}" -Skip "' + Skip + '"', '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
     Code := -1;
   Left := '';
   for I := 0 to GetArrayLength(Output.StdOut) - 1 do
@@ -317,9 +317,17 @@ begin
   Log('Closing Osmium: exit code ' + IntToStr(Code));
   if Code = 1 then
     Result := 'Osmium is in use and could not be closed, so nothing was changed. Close Osmium and every program ' +
-      'using its files for all signed-in users, then run this setup again.' + Left
+      'using its files for all signed-in users, then try again.' + Left
   else if Code <> 0 then
-    Result := 'Setup could not check whether Osmium is in use, so nothing was changed.' + Left;
+    Result := 'Osmium could not check whether its files are in use, so nothing was changed.' + Left;
+end;
+
+function CloseRunningCopies(): String;
+begin
+  Result := '';
+  if not DirExists(ExpandConstant('{app}')) then Exit;
+  ExtractTemporaryFile('close-running.ps1');
+  Result := CloseRunning(ExpandConstant('{tmp}\close-running.ps1'), '');
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
@@ -336,10 +344,29 @@ begin
   Result := IsAdminInstallMode or not IsAdmin or UacIsOff();
 end;
 
+{ An all-users uninstall closes Osmium the way an all-users upgrade does (CloseRunningCopies), with the copy of the script
+  the install keeps, and removes nothing while a file is still in use: it stops with exit code 1 and a log line naming
+  what is in use. The uninstaller's own files and the script are left out of the check: the uninstaller's first phase
+  runs from the folder until it is done. An install from before the script was kept closes Osmium as before. }
 function InitializeUninstall(): Boolean;
 var
   Code, I: Integer;
+  Problem: String;
 begin
+  Result := True;
+  if IsAdminInstallMode and FileExists(ExpandConstant('{app}\close-running.ps1')) then
+  begin
+    Problem := CloseRunning(ExpandConstant('{app}\close-running.ps1'), 'unins*,close-running.ps1');
+    if Problem <> '' then
+    begin
+      Log('Uninstall stopped: ' + Problem);
+      SuppressibleMsgBox(Problem, mbError, MB_OK, IDOK);
+      Result := False;
+    end
+    else if Closed <> '' then
+      Log('Osmium was closed for ' + Closed + ' to uninstall it.');
+    Exit;
+  end;
   if UninstallMayRunInstalledProgram() and CheckForMutexes('Osmium.App.Running') and FileExists(ExpandConstant('{app}\{#AppExe}')) then
   begin
     Exec(ExpandConstant('{app}\{#AppExe}'), '--quit', '', SW_HIDE, ewWaitUntilTerminated, Code);

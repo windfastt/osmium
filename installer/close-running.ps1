@@ -1,7 +1,7 @@
 <#
 .SYNOPSIS
-  Run by an all-users setup before it changes the installation folder: closes every Osmium started from the folder, in
-  any user's session, and says whether anything still holds a file there.
+  Run by an all-users setup before it changes the installation folder, and by its uninstaller before it removes it:
+  closes every Osmium started from the folder, in any user's session, and says whether anything still holds a file there.
 .DESCRIPTION
   Setup may run as SYSTEM (a managed deployment), where Windows' Restart Manager cannot close a program in a user's
   session. So each tray started from the folder is asked to quit as the user it runs for, through a one-time scheduled
@@ -9,7 +9,9 @@
   that their part files are removed. Nothing is ended by force.
 
   Then every file in the folder is opened for writing without sharing. A file that cannot be opened is in use, and
-  setup must not start replacing files: it would stop part way and leave two versions in the folder.
+  setup must not start replacing files: it would stop part way and leave two versions in the folder. Files directly in
+  the folder whose names match a pattern in -Skip (comma separated, wildcards allowed) are left out: the uninstaller
+  runs from the folder, and this script may too.
 
   Output lines: "closed: <user>" for each user whose Osmium was asked to quit and did; "in use: <file>" and
   "running: <program> (<id>) for <user> in session <n>" for what is left. Exit code 0: nothing holds a file in the
@@ -18,7 +20,8 @@
 param(
     [Parameter(Mandatory)] [string] $Folder,
     [string] $Tray = 'Osmium.App.exe',
-    [int] $WaitSeconds = 60
+    [int] $WaitSeconds = 60,
+    [string] $Skip = ''
 )
 $ErrorActionPreference = 'Stop'
 try {
@@ -62,7 +65,11 @@ try {
     foreach ($user in $asked) { if ($left -notcontains $user) { Write-Output "closed: $user" } }
 
     # 3. Is any file in the folder still in use? A few tries, as a virus scanner may hold a file for a moment.
-    $files = @(Get-ChildItem -LiteralPath $dir -File -Recurse -Force -ErrorAction SilentlyContinue)
+    $patterns = @($Skip -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $files = @(Get-ChildItem -LiteralPath $dir -File -Recurse -Force -ErrorAction SilentlyContinue | Where-Object {
+        $file = $_
+        -not ($file.DirectoryName.TrimEnd('\') + '\' -eq $dir -and @($patterns | Where-Object { $file.Name -like $_ }).Count -gt 0)
+    })
     $busy = @()
     for ($try = 1; $try -le 5; $try++) {
         $busy = @()

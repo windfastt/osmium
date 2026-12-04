@@ -212,9 +212,8 @@ public partial class InstallerSyncTests
         Assert.Contains("Source: \"close-running.ps1\"; Flags: dontcopy", iss, StringComparison.Ordinal);
         string prepare = Body(iss, "PrepareToInstall");
         Assert.Contains("if IsAdminInstallMode then Result := CloseRunningCopies() else StopRunning();", prepare, StringComparison.Ordinal);
-        string close = Body(iss, "CloseRunningCopies");
-        Assert.Contains("ExtractTemporaryFile('close-running.ps1');", close, StringComparison.Ordinal);
-        Assert.Contains("ExecAndCaptureOutput(", close, StringComparison.Ordinal);
+        Assert.Contains("ExtractTemporaryFile('close-running.ps1');", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("ExecAndCaptureOutput(", Body(iss, "CloseRunning"), StringComparison.Ordinal);
         Assert.Contains("Log('Osmium was closed for ' + Closed", Body(iss, "CurStepChanged"), StringComparison.Ordinal);
 
         string script = RepoFile("installer", "close-running.ps1");
@@ -224,5 +223,20 @@ public partial class InstallerSyncTests
         // Nothing is ended by force: a job cut off mid-write could leave a half archive behind.
         foreach (var kill in new[] { "Stop-Process", "taskkill", ".Kill(", "Stop-ScheduledTask" })
             Assert.DoesNotContain(kill, script, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void AnAllUsersUninstallClosesEveryUsersOsmiumOrDeletesNothing()
+    {
+        // The uninstaller holds no packed files, so an all-users install keeps the script in its own folder, which only
+        // administrators can change. The uninstaller's first phase runs from the folder until the end, so its files and
+        // the script itself are left out of the in-use check.
+        string iss = Script();
+        Assert.Contains("Source: \"close-running.ps1\"; DestDir: \"{app}\"; Flags: ignoreversion; Check: IsAdminInstallMode", iss, StringComparison.Ordinal);
+        string init = Body(iss, "InitializeUninstall");
+        Assert.Contains("CloseRunning(ExpandConstant('{app}\\close-running.ps1'), 'unins*,close-running.ps1')", init, StringComparison.Ordinal);
+        Assert.Contains("Result := False;", init, StringComparison.Ordinal);
+        Assert.Contains("CloseRunning(ExpandConstant('{tmp}\\close-running.ps1'), '')", Body(iss, "CloseRunningCopies"), StringComparison.Ordinal);
+        Assert.Contains("[string] $Skip = ''", RepoFile("installer", "close-running.ps1"), StringComparison.Ordinal);
     }
 }

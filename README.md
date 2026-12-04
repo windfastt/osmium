@@ -107,11 +107,12 @@ Windows*, the Explorer menu and the `.osa` association are ticked by default; a 
 installs only), adding `osmium` to PATH and a firewall rule for the cluster (all-users installs only) are not.
 Uninstalling removes Osmium's registrations and asks before deleting settings, rules, job history and logs.
 
-An all-users upgrade, also a silent one run as SYSTEM by a deployment tool, first asks every signed-in user's Osmium to
-quit, as Exit does: running jobs are canceled and their part files removed. If a file in the installation folder is
-still in use after that, setup changes nothing and exits with code 7; its log (`/LOG=<file>`) names what is in use.
-Setup cannot start Osmium again in another user's session, so an Osmium it closed starts again at that user's next
-sign-in if *Start with Windows* is on; the log names those users.
+An all-users upgrade or uninstall, also a silent one run as SYSTEM by a deployment tool, first asks every signed-in
+user's Osmium to quit, as Exit does: running jobs are canceled and their part files removed. If a file in the
+installation folder is still in use after that, nothing is changed: setup exits with code 7 and the uninstaller with
+code 1, and the log (`/LOG=<file>`) names what is in use. Setup cannot start Osmium again in another user's session, so
+an Osmium an upgrade closed starts again at that user's next sign-in if *Start with Windows* is on; the log names those
+users.
 
 **Testing.** Automated tests run on Linux and on GitHub's Windows Server x64 runners, not on Windows 10 or on a
 Windows 11 x64 PC. The ARM64 downloads of 0.1.1 were built on x64 and not run in CI; on `main`, CI also tests the
