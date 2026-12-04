@@ -387,8 +387,10 @@ public sealed class WatchFolderWatchers : IDisposable
             try { take(cfg, path); }
             catch (Exception e) when (e is not OutOfMemoryException)
             {
-                _host.Log($"watch folder {cfg.Path}: {Path.GetFileName(path)} is tried again: {e.Message}");
-                _engine.Untake(path);
+                // Each failure doubles the wait, so this line is written less and less often.
+                int failures = _engine.Untake(path);
+                _host.Log($"watch folder {cfg.Path}: no job could be made for {Path.GetFileName(path)} ({e.Message}); it is tried again "
+                    + $"in {WatchFolderEngine.JobRetryOf(cfg, failures).TotalMinutes:0.#} min");
                 continue;
             }
             if (_engine.Took(path) is { } version) Handled(cfg, path, version);

@@ -435,8 +435,8 @@ public sealed class WatchWatcherTests : IDisposable
             made.Add(Path.GetFileName(p));
         });
         Assert.Equal(["1.txt", "3.txt"], made.Order());
-        Assert.Equal(1, engine.PendingCount); // tried again after a settle time
-        _timers.Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(1, engine.PendingCount); // tried again after twice the settle time
+        _timers.Advance(TimeSpan.FromSeconds(21));
         watchers.Tick((_, p) => made.Add(Path.GetFileName(p)));
         Assert.Contains("2.txt", made);
     }
@@ -502,6 +502,28 @@ public sealed class WatchWatcherTests : IDisposable
     {
         yield return _files[cfg.Path].Single(f => f.Path == first);
         throw new IOException("The network name is no longer available");
+    }
+
+    [Fact]
+    public void AFileWhoseJobCanNeverBeMadeIsTriedLessAndLessOftenAndKeepsWaiting()
+    {
+        var a = Folder("a");
+        var (engine, watchers) = Start(a);
+        Live(a).Change(Add(a, "stuck.txt", _old));
+        var attempts = new List<DateTime>();
+        var start = _timers.Now;
+        for (int i = 0; i < 3 * 3600; i++)
+        {
+            _timers.Advance(TimeSpan.FromSeconds(1));
+            watchers.Tick((_, _) => { attempts.Add(_timers.Now); throw new IOException("Access to the output folder is denied"); });
+        }
+        var gaps = attempts.Zip(attempts.Skip(1), (x, y) => (y - x).TotalSeconds).ToList();
+        Assert.Equal([20, 40, 80, 160, 320, 640, 1280, 2560, 3600], gaps.Take(9));
+        Assert.All(gaps.Skip(8), g => Assert.Equal(3600, g));
+        Assert.Equal(attempts.Count, _log.Count(l => l.Contains("stuck.txt", StringComparison.Ordinal)));
+        Assert.True(attempts.Count <= 12);
+        Assert.Equal(1, engine.PendingCount); // still waiting
+        Assert.Equal(start.AddSeconds(10), attempts[0]);
     }
 
     [Fact]

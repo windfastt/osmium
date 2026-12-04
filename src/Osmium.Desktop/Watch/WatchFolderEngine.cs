@@ -35,7 +35,12 @@ public sealed class WatchFolderEngine
     /// <summary>The folder archives go to when a watch folder's output folder is not one plain relative name.</summary>
     public const string DefaultOutputSubfolder = "_osmium";
 
-    private sealed record PendingFile(WatchFolderConfig Config, string Path, DateTime LastChange, long Size, DateTime Mtime, bool Settled = false);
+    /// <summary>The longest a file whose job could not be made waits before it is tried again.</summary>
+    public static readonly TimeSpan LongestJobRetry = TimeSpan.FromHours(1);
+
+    /// <param name="Failures">How many times in a row no job could be made for this version.</param>
+    private sealed record PendingFile(WatchFolderConfig Config, string Path, DateTime LastChange, long Size, DateTime Mtime, bool Settled = false,
+        int Failures = 0);
 
     private readonly Func<DateTime> _now;
     private readonly Func<string, bool> _probe;
@@ -266,9 +271,11 @@ public sealed class WatchFolderEngine
                 _pending.Remove(path);
                 return;
             }
-            // Removed and added again, so the key keeps the latest casing of a renamed file.
+            // Removed and added again, so the key keeps the latest casing of a renamed file. The same version keeps
+            // its count of failed jobs.
+            int failures = _pending.TryGetValue(path, out var was) && was.Size == size && was.Mtime == mtime ? was.Failures : 0;
             _pending.Remove(path);
-            _pending[path] = new PendingFile(current, path, _now(), size, mtime);
+            _pending[path] = new PendingFile(current, path, _now(), size, mtime, Failures: failures);
         }
     }
 
@@ -288,15 +295,27 @@ public sealed class WatchFolderEngine
             return _taking.Remove(path, out var p) ? (p.Size, p.Mtime) : null;
     }
 
-    /// <summary>No job could be made for a file a tick held: it waits a whole settle time again.</summary>
-    public void Untake(string path)
+    /// <summary>No job could be made for a file a tick held: it waits again, twice as long as the time before
+    /// (from its settle time, at most <see cref="LongestJobRetry"/>). Returns how many times in a row that failed.</summary>
+    public int Untake(string path)
     {
         lock (_lock)
         {
-            if (!_taking.Remove(path, out var p)) return;
+            if (!_taking.Remove(path, out var p)) return 0;
             _done.Remove(path);
-            _pending[path] = p with { LastChange = _now(), Settled = false };
+            _pending[path] = p = p with { LastChange = _now(), Settled = false, Failures = p.Failures + 1 };
+            return p.Failures;
         }
+    }
+
+    private static TimeSpan WaitOf(PendingFile p) => p.Settled ? ProbeRetry : JobRetryOf(p.Config, p.Failures);
+
+    /// <summary>How long a file of <paramref name="c"/> waits after <paramref name="failures"/> failed jobs in a row (none:
+    /// its settle time).</summary>
+    public static TimeSpan JobRetryOf(WatchFolderConfig c, int failures)
+    {
+        double settle = SettleSecondsOf(c);
+        return TimeSpan.FromSeconds(Math.Min(settle * Math.Pow(2, Math.Clamp(failures, 0, 30)), Math.Max(settle, LongestJobRetry.TotalSeconds)));
     }
 
     /// <summary>Every pending file waits a full settle time again (after the PC woke from sleep).</summary>
@@ -337,7 +356,7 @@ public sealed class WatchFolderEngine
                 // A clock that stepped back counts as a fresh change, so the file still waits a whole settle time; so
                 // does a gap in the ticks (a sleep), for the files touched before it.
                 if (now < p.LastChange || p.LastChange <= gapFrom) { _pending[key] = p with { LastChange = now, Settled = false }; continue; }
-                var wait = p.Settled ? ProbeRetry : TimeSpan.FromSeconds(SettleSecondsOf(p.Config));
+                var wait = WaitOf(p);
                 if (now - p.LastChange < wait) continue;
                 due.Add(p);
             }
@@ -365,7 +384,7 @@ public sealed class WatchFolderEngine
                 if (_done.TryGetValue(p.Path, out var v) && v == st.Value) { _pending.Remove(p.Path); continue; }
                 if (st.Value.Size != p.Size || st.Value.Mtime != p.Mtime)                          // still changing
                 {
-                    _pending[p.Path] = p with { LastChange = now, Size = st.Value.Size, Mtime = st.Value.Mtime, Settled = false };
+                    _pending[p.Path] = p with { LastChange = now, Size = st.Value.Size, Mtime = st.Value.Mtime, Settled = false, Failures = 0 };
                     continue;
                 }
                 if (st.Value.Size < p.Config.MinSize) { _pending.Remove(p.Path); continue; }
