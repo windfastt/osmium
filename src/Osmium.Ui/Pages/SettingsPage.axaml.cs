@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
 using Osmium.Desktop.Text;
+using Osmium.Desktop.Watch;
 using Osmium.Ui.Controls;
 using Osmium.Ui.Host;
 using Osmium.Ui.Pages.Parts;
@@ -371,6 +372,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
             new OsmiumListColumn<WatchFolderConfig>("Profile", f => Humanize.Words(f.Profile.ToString()), (a, b) => a.Profile.CompareTo(b.Profile), ColumnClass.Text, 100),
             new OsmiumListColumn<WatchFolderConfig>("Settle (s)", f => f.SettleSeconds.ToString(System.Globalization.CultureInfo.CurrentCulture), (a, b) => a.SettleSeconds.CompareTo(b.SettleSeconds), ColumnClass.Number, 90),
             on,
+            new OsmiumListColumn<WatchFolderConfig>("State", WatchState, (a, b) => string.Compare(WatchState(a), WatchState(b), StringComparison.CurrentCulture), ColumnClass.Text, 160),
         ];
         var add = PageParts.Button("Add folder…", () => _ = AddWatchFolderAsync());
         _watchList.EmptyState = new EmptyState { Glyph = "Folder", Title = "No watched folders", Hint = "Files that appear in a watched folder are compressed once they stop changing.", ActionText = "Add folder…" };
@@ -408,9 +410,27 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
         MarkEdited(SettingsEdits.WatchFolders);
     }
 
+    /// <summary>What the tray says a watched folder is doing (watching, or why not); empty until it says.</summary>
+    internal string WatchState(WatchFolderConfig f) => Host.WatchFolders.StateOf(f.Path)?.Status ?? "";
+
     private async Task AddWatchFolderAsync()
     {
         if (await Ui.PickFolderAsync("Add a watched folder") is not { } folder) return;
+        await AddWatchFolderAsync(folder);
+    }
+
+    /// <summary>Adds <paramref name="folder"/> to the list: refused when it is listed already, and only after asking when
+    /// it lies inside a watched folder or one lies inside it.</summary>
+    internal async Task AddWatchFolderAsync(string folder)
+    {
+        var (refusal, warning) = WatchFolderEngine.CheckNew(_working.Watch.Folders, folder);
+        if (refusal is not null)
+        {
+            await Ui.ErrorAsync(refusal, "Folder not added");
+            return;
+        }
+        if (warning is not null && !await Ui.AskAsync(warning + "\n\nAdd it anyway?", "Add", "Cancel", "Folder inside a watched folder"))
+            return;
         _working.Watch.Folders.Add(new WatchFolderConfig { Path = folder, Profile = _working.Compression.Profile });
         FillWatch();
         MarkEdited(SettingsEdits.WatchFolders);

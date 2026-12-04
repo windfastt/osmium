@@ -297,6 +297,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         try { merged = SettingsEdits.Apply(Settings, change.Working, change.EditedKeys); }
         catch (ArgumentException e) { return new ApplySettingsReply(false, [e.Message]); }
         if (!change.EditedKeys.Contains("Cluster.ClusterKey", StringComparer.Ordinal)) merged.Cluster.ClusterKey = Settings.Cluster.ClusterKey;
+        if (change.EditedKeys.Contains(SettingsEdits.WatchFolders, StringComparer.Ordinal) && WatchFolderEngine.ListedTwice(merged.Watch.Folders) is { } twice)
+            return new ApplySettingsReply(false, [twice]);
         try { SaveSettings(merged); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

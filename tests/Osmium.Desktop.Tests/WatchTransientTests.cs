@@ -240,6 +240,29 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void ANewFolderInsideOrAroundAWatchedOneIsWarnedAboutAndAListedOneIsRefused()
+    {
+        var parent = Folder("p");
+        var child = Folder("p", "c");
+        var apart = WatchFolderEngine.CheckNew([parent], Path.Combine(Root, "p-other"));
+        Assert.Null(apart.Refusal);
+        Assert.Null(apart.Warning);
+        var inside = WatchFolderEngine.CheckNew([parent], child.Path);
+        Assert.Null(inside.Refusal);
+        Assert.Contains(parent.Path, inside.Warning, StringComparison.Ordinal);
+        Assert.Contains("inside", inside.Warning, StringComparison.Ordinal);
+        var around = WatchFolderEngine.CheckNew([child], parent.Path);
+        Assert.Null(around.Refusal);
+        Assert.Contains(child.Path, around.Warning, StringComparison.Ordinal);
+        parent.IncludeSubfolders = false; // its watcher does not look inside the child
+        Assert.Null(WatchFolderEngine.CheckNew([parent], child.Path).Warning);
+        var again = WatchFolderEngine.CheckNew([parent], parent.Path + Path.DirectorySeparatorChar);
+        Assert.Contains("already", again.Refusal, StringComparison.Ordinal);
+        Assert.Null(WatchFolderEngine.ListedTwice([parent, child]));
+        Assert.Contains(parent.Path, WatchFolderEngine.ListedTwice([parent, child, Folder("p")]), StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void AFolderRemovedFromTheSettingsDropsItsPendingFiles()
     {
         var c = Folder("w");

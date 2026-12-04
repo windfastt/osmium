@@ -194,6 +194,49 @@ public sealed class WatchFolderEngine
         return best;
     }
 
+    /// <summary>Whether <paramref name="inner"/> lies below <paramref name="outer"/> (both <see cref="FolderKey"/>s).</summary>
+    private static bool Below(string inner, string outer)
+    {
+        string prefix = Path.EndsInDirectorySeparator(outer) ? outer : outer + Path.DirectorySeparatorChar;
+        return inner.Length > prefix.Length && inner.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Whether <paramref name="folder"/> may be added to <paramref name="folders"/>: refused when it is listed
+    /// already; a warning when it lies inside a watched folder that includes its subfolders, or a watched folder lies
+    /// inside it (its files then go by the inner folder's settings).</summary>
+    public static (string? Refusal, string? Warning) CheckNew(IEnumerable<WatchFolderConfig> folders, string folder)
+    {
+        string key = Key(folder);
+        var listed = folders.Where(f => !string.IsNullOrWhiteSpace(f.Path)).ToList();
+        foreach (var f in listed)
+            if (string.Equals(Key(f.Path), key, StringComparison.OrdinalIgnoreCase))
+                return ($"{f.Path} is already a watched folder.", null);
+        foreach (var f in listed)
+        {
+            string other = Key(f.Path);
+            if (f.IncludeSubfolders && Below(key, other))
+                return (null, $"{folder} is inside {f.Path}, which is also watched. Its files will be compressed with the settings of {folder}, not those of {f.Path}.");
+            if (Below(other, key))
+                return (null, $"{f.Path}, which is also watched, is inside {folder}. Its files will still be compressed with the settings of {f.Path}.");
+        }
+        return (null, null);
+    }
+
+    private static string KeyOrPath(string folder)
+    {
+        try { return Key(folder); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return folder; }
+    }
+
+    /// <summary>Why <paramref name="folders"/> cannot be saved: a folder listed twice; null when none is.</summary>
+    public static string? ListedTwice(IEnumerable<WatchFolderConfig> folders)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var f in folders.Where(f => !string.IsNullOrWhiteSpace(f.Path)))
+            if (!seen.Add(KeyOrPath(f.Path))) return $"{f.Path} is listed twice as a watched folder. Remove one of them.";
+        return null;
+    }
+
     /// <summary>The folder's options in effect for an event about <paramref name="path"/> that the watcher of
     /// <paramref name="c"/> saw: the current settings' entry for that folder (the settings are replaced as a whole, so the
     /// watcher's own copy may be old), or null when the folder may not take it (a nested folder is more specific, the

@@ -183,6 +183,39 @@ public class SettingsPageTests
     });
 
     [Fact]
+    public Task AWatchedFolderShowsItsStateAndANestedOrRepeatedOneIsCaughtWhenAdded() => Headless.Run(async () =>
+    {
+        var messages = new List<string>();
+        var before = Ui.Unattended;
+        Ui.Unattended = messages.Add;
+        try
+        {
+            var w = PageShots.Open(PageNames.Settings);
+            var page = Page(w);
+            await page.ShowCategory("Watch folders");
+            string parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "osm-watched"));
+            string child = Path.Combine(parent, "inner");
+            await page.AddWatchFolderAsync(parent);
+            Assert.Empty(messages);
+            Assert.Single(page.WatchList.ItemsSource!.Cast<WatchFolderConfig>());
+
+            await page.AddWatchFolderAsync(child); // asked, and Cancel is the answer
+            Assert.Contains("is inside", Assert.Single(messages), StringComparison.Ordinal);
+            await page.AddWatchFolderAsync(parent + Path.DirectorySeparatorChar);
+            Assert.Contains("already a watched folder", messages[^1], StringComparison.Ordinal);
+            var listed = Assert.Single(page.WatchList.ItemsSource!.Cast<WatchFolderConfig>());
+
+            // The tray's word for the folder shows in its row.
+            Assert.Equal("", page.WatchState(listed));
+            page.Host.WatchList.Add(new Osmium.Desktop.Link.WatchFolderState(parent, "Not watching: Too many changes at once", null, null));
+            Assert.Equal("Not watching: Too many changes at once", page.WatchState(listed));
+            page.Revert();
+            w.Close();
+        }
+        finally { Ui.Unattended = before; }
+    });
+
+    [Fact]
     public Task SearchNamesCategoriesAndExplainsHiddenMatches() => Headless.Run(async () =>
     {
         var w = PageShots.Open(PageNames.Settings);

@@ -129,6 +129,23 @@ public class TrayUpkeepTests
     }
 
     [Fact]
+    public void AWatchFolderListedTwiceIsRefusedWhenTheListIsSaved()
+    {
+        string dir = Work.NewFolder();
+        using var rig = new TrayRig(window: new RecordingWindow());
+        var working = rig.Host.Settings.Clone();
+        working.Watch.Folders.Add(new WatchFolderConfig { Path = dir });
+        working.Watch.Folders.Add(new WatchFolderConfig { Path = dir + Path.DirectorySeparatorChar });
+        var reply = rig.Host.ApplySettings(new SettingsChange(working, [SettingsEdits.WatchFolders]));
+        Assert.False(reply.Saved);
+        Assert.Contains("listed twice", Assert.Single(reply.Errors), StringComparison.Ordinal);
+        Assert.Empty(rig.Host.Settings.Watch.Folders);
+        working.Watch.Folders.RemoveAt(1);
+        Assert.True(rig.Host.ApplySettings(new SettingsChange(working, [SettingsEdits.WatchFolders])).Saved);
+        Assert.Single(rig.Host.Settings.Watch.Folders);
+    }
+
+    [Fact]
     public void TheWatchFoldersItemCanBeTurnedOffEvenWithNoFolderListed()
     {
         using var rig = new TrayRig(s => s.Watch.Enabled = true, window: new RecordingWindow());
