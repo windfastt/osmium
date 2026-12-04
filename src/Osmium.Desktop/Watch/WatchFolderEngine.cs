@@ -305,7 +305,9 @@ public sealed class WatchFolderEngine
                 if (s is not null)
                 {
                     // The folder's options as they are now: a file waiting keeps no old ones.
-                    var current = !s.Watch.Enabled || PausedFor(s) ? null : Owner(s, p.Config, p.Path);
+                    // A nested folder added or removed meanwhile: the folder that owns the file now takes it over.
+                    var current = !s.Watch.Enabled || PausedFor(s) ? null
+                        : MostSpecific(s.Watch.Folders, p.Path) is { Enabled: true } owner ? owner : null;
                     if (current is null || !Accepts(current, p.Path)) { _pending.Remove(key); continue; }
                     if (!ReferenceEquals(current, p.Config)) _pending[key] = p = p with { Config = current };
                 }

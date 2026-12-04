@@ -263,6 +263,25 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void AWaitingFileMovesToTheFolderThatOwnsItWhenANestedFolderIsRemovedOrAdded()
+    {
+        var parent = Folder("p");
+        var child = Folder("p", "c");
+        child.Profile = ProfileName.Ultra;
+        var settings = Watching(parent, child);
+        var e = new WatchFolderEngine(() => _now, _ => true) { Settings = () => settings };
+        e.Touch(child, In(child, "x.docx"), 10, _mtime);
+        settings = Watching(parent); // the nested folder is removed
+        _now = _now.AddSeconds(11);
+        Assert.Same(parent, Assert.Single(e.Tick(_ => (10, _mtime))).Config);
+
+        e.Touch(parent, In(child, "y.docx"), 10, _mtime);
+        settings = Watching(parent, child); // and added again
+        _now = _now.AddSeconds(11);
+        Assert.Same(child, Assert.Single(e.Tick(_ => (10, _mtime))).Config);
+    }
+
+    [Fact]
     public void AFolderRemovedFromTheSettingsDropsItsPendingFiles()
     {
         var c = Folder("w");
