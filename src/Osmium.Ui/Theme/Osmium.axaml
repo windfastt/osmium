@@ -10,6 +10,7 @@
   <!-- body { background: var(page); color: var(ink); font: 400 14px var(font-body) } -->
   <Style Selector="Window">
     <Setter Property="Background" Value="{DynamicResource Page}" />
+    <Setter Property="TransparencyBackgroundFallback" Value="{DynamicResource Page}" />
     <Setter Property="Foreground" Value="{DynamicResource Text}" />
     <Setter Property="FontFamily" Value="{StaticResource FontBody}" />
     <Setter Property="FontSize" Value="{StaticResource SizeBody}" />
@@ -177,6 +178,16 @@
     <Setter Property="BorderBrush" Value="Transparent" />
   </Style>
 
+  <!-- A link: AccentInk words, underlined while pointed at; opens a page or file the user chose. -->
+  <Style Selector="Button.link">
+    <Setter Property="Foreground" Value="{DynamicResource AccentInk}" />
+    <Setter Property="MinHeight" Value="24" />
+    <Setter Property="VerticalContentAlignment" Value="Center" />
+  </Style>
+  <Style Selector="Button.link:pointerover /template/ ContentPresenter#content">
+    <Setter Property="TextBlock.TextDecorations" Value="Underline" />
+  </Style>
+
   <!-- ================================================================ inputs -->
   <Style Selector="TextBox, ComboBox, NumericUpDown">
     <Setter Property="MinHeight" Value="{StaticResource ControlHeight}" />
@@ -205,10 +216,11 @@
   </Style>
 
   <!-- ================================================================ lists, trees, menus, tips -->
-  <!-- Rows 30 high, no grid lines; hover Subtle; selected Accent at about an eighth over Card, text colour unchanged;
+  <!-- Rows 32 high (RowHeight 30 inside the row's 1-px border, which carries the focus outline), no grid lines; hover Subtle; selected Accent at about an eighth over Card, text colour unchanged;
        keyboard focus a 1-px Focus outline inside the row. -->
   <Style Selector="ListBox">
     <Setter Property="Background" Value="Transparent" />
+    <Setter Property="BorderBrush" Value="Transparent" />
     <Setter Property="BorderThickness" Value="0" />
   </Style>
   <Style Selector="ListBoxItem">
@@ -247,6 +259,30 @@
     <Setter Property="Background" Value="{DynamicResource Subtle}" />
   </Style>
 
+  <!-- Scroll bars: a quiet thumb in LineStrong (Text when pointed at) on no track of its own; thin until pointed at. -->
+  <Style Selector="ScrollBar">
+    <Setter Property="Background" Value="Transparent" />
+  </Style>
+  <Style Selector="ScrollBar /template/ Thumb">
+    <Setter Property="Background" Value="{DynamicResource LineStrong}" />
+  </Style>
+  <Style Selector="ScrollBar /template/ Thumb:pointerover">
+    <Setter Property="Background" Value="{DynamicResource TextSecondary}" />
+  </Style>
+  <Style Selector="ScrollBar /template/ Border#TrackRect, ScrollBar /template/ Rectangle#TrackRect">
+    <Setter Property="IsVisible" Value="False" />
+  </Style>
+
+  <!-- A log (a job's log, Osmium's log): read-only Mono on Code, long lines wrapped, so nothing is cut and no
+       horizontal scroll bar appears. -->
+  <Style Selector="TextBox.log">
+    <Setter Property="IsReadOnly" Value="True" />
+    <Setter Property="TextWrapping" Value="Wrap" />
+    <Setter Property="FontFamily" Value="{StaticResource FontMono}" />
+    <Setter Property="Background" Value="{DynamicResource Code}" />
+    <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Disabled" />
+  </Style>
+
   <Style Selector="ToolTip">
     <Setter Property="Background" Value="{DynamicResource Card}" />
     <Setter Property="BorderBrush" Value="{DynamicResource Line}" />
@@ -273,6 +309,13 @@
   <Style Selector="CheckBox, RadioButton">
     <Setter Property="Foreground" Value="{DynamicResource Text}" />
     <Setter Property="MinHeight" Value="{StaticResource MinHitTarget}" />
+  </Style>
+  <!-- The unchecked box in the tokens (LineStrong outline; window text in high contrast), its hidden glyph on Page. -->
+  <Style Selector="CheckBox /template/ Border#NormalRectangle">
+    <Setter Property="BorderBrush" Value="{DynamicResource LineStrong}" />
+  </Style>
+  <Style Selector="CheckBox /template/ Path#CheckGlyph">
+    <Setter Property="Fill" Value="{DynamicResource Page}" />
   </Style>
   <Style Selector="Slider">
     <Setter Property="Foreground" Value="{DynamicResource Mark}" />

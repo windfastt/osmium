@@ -27,10 +27,30 @@ public sealed class HostLink
     internal List<JobSnapshot> HistoryList { get; } = [];
     internal OsmiumSettings SettingsValue { get; set; } = new();
     internal bool KeySet { get; set; }
+    internal IReadOnlyList<string> SettingsWarnings { get; set; } = [];
     internal List<StagingItem> StagingList { get; } = [];
     internal List<WatchFolderState> WatchList { get; } = [];
     internal ClusterState ClusterValue { get; set; } = ClusterState.Off;
     internal List<LogEntry> LogList { get; } = [];
+    internal long LogReceived { get; private set; }
+    internal int LogConnection { get; private set; }
+
+    /// <summary>The most log entries the window keeps; older ones are dropped as new ones arrive.</summary>
+    internal const int LogKept = 5000;
+
+    /// <summary>Adds <paramref name="entries"/> to <paramref name="list"/> and drops the oldest past <see cref="LogKept"/>.</summary>
+    internal static void AppendLog(List<LogEntry> list, IReadOnlyList<LogEntry> entries)
+    {
+        if (entries.Count >= LogKept)
+        {
+            list.Clear();
+            list.AddRange(entries.Skip(entries.Count - LogKept));
+            return;
+        }
+        int over = list.Count + entries.Count - LogKept;
+        if (over > 0) list.RemoveRange(0, over);
+        list.AddRange(entries);
+    }
 
     private HostLink(ILinkTransport? transport)
     {
@@ -125,10 +145,16 @@ public sealed class HostLink
     internal Task SendWindowLogAsync(IReadOnlyList<LogEntry> entries) =>
         Connected ? SendAsync(new WindowLog(entries)) : Task.CompletedTask;
 
-    /// <summary>Keeps what this process put on the clipboard (copied files) after it exits.</summary>
+    /// <summary>Keeps what this process put on the clipboard (copied files or text) after it exits, also when no window
+    /// is open any more: the copy may have come from a dialog that has closed since.</summary>
     internal async Task FlushClipboardAsync()
     {
-        if (_main is { } w && TopLevel.GetTopLevel(w)?.Clipboard is { } clipboard) await clipboard.FlushAsync();
+        if (_main is { IsVisible: true } w && TopLevel.GetTopLevel(w)?.Clipboard is { } clipboard) { await clipboard.FlushAsync(); return; }
+        if (OperatingSystem.IsWindows())
+        {
+            int hr = ClipboardFlush.Flush();
+            if (hr < 0) Desktop.Link.AppLog.Info($"The clipboard could not be kept after exit (0x{hr:X8}).");
+        }
     }
 
     public IJobsView Jobs { get; }
@@ -199,6 +225,45 @@ public sealed class HostLink
 
     private int _windowsShown;
 
+    private readonly List<string> _operations = [];
+
+    /// <summary>
+    /// The window's own operation <paramref name="name"/> runs ("Lab run", "Recover files") until the returned object is
+    /// disposed: Exit names it, and the window process does not linger out while it runs. UI thread.
+    /// </summary>
+    public IDisposable BeginOperation(string name)
+    {
+        _operations.Add(name);
+        var hold = Linger?.Hold("operation");
+        return new Operation(this, name, hold);
+    }
+
+    /// <summary>The window's operations that run now.</summary>
+    public IReadOnlyList<string> RunningOperations => _operations.ToList();
+
+    private sealed class Operation(HostLink host, string name, IDisposable? hold) : IDisposable
+    {
+        private bool _done;
+        public void Dispose()
+        {
+            if (_done) return;
+            _done = true;
+            host._operations.Remove(name);
+            hold?.Dispose();
+        }
+    }
+
+    private Dialogs.AboutDialog? _about;
+
+    /// <summary>About Osmium (the tray menu, the Settings page); one at a time, over the main window when it is open.</summary>
+    public void ShowAbout()
+    {
+        if (_about is { IsVisible: true } open) { Foreground.Bring(open); return; }
+        _about = new Dialogs.AboutDialog(this);
+        _about.Closed += (_, _) => _about = null;
+        _ = _about.ShowModalAsync();
+    }
+
     /// <summary>The application icon (the same file as the executables').</summary>
     public WindowIcon AppIcon => _appIcon ??= LoadIcon();
 
@@ -232,8 +297,15 @@ public sealed class HostLink
     public void Notify(NotifyKind kind, string title, string body, string? tag) => _ = SendIfConnectedAsync(new NotifyRequest(kind, title, body, tag));
 
     /// <summary>The engine fingerprint (computed by the tray process when first asked).</summary>
-    public async Task<string> EngineFingerprintAsync() =>
-        Connected && await RequestAsync(new FingerprintRequest()) is TextReply r ? r.Text : Desktop.AboutInfo.EngineFingerprint();
+    public async Task<string> EngineFingerprintAsync()
+    {
+        try
+        {
+            if (Connected && await RequestAsync(new FingerprintRequest()) is TextReply r) return r.Text;
+        }
+        catch (Exception e) when (e is HostUnavailableException or IOException or ObjectDisposedException) { } // the tray went while asked
+        return Desktop.AboutInfo.EngineFingerprint();
+    }
 
     /// <summary>Asks the tray process to exit Osmium; with <paramref name="confirm"/> it asks first, naming the pages
     /// with unsaved changes.</summary>
@@ -307,13 +379,24 @@ public sealed class HostLink
                         BytesTotal = g.BytesTotal, Elapsed = g.Elapsed, Eta = g.Eta, Detail = g.Detail };
                 RaiseJobs();
                 break;
-            case SettingsState s: SettingsValue = s.Settings; KeySet = s.ClusterKeySet; ((SettingsView)Settings).Raise(); break;
+            case SettingsState s: SettingsValue = s.Settings; KeySet = s.ClusterKeySet; SettingsWarnings = s.Warnings; ((SettingsView)Settings).Raise(); break;
             case StagingPage p: if (p.Page == 0) StagingList.Clear(); StagingList.AddRange(p.Items); ((StagingView)Staging).Raise(); break;
             case WatchFoldersPage p: if (p.Page == 0) WatchList.Clear(); WatchList.AddRange(p.Folders); ((WatchView)WatchFolders).Raise(); break;
             case ClusterStateMessage c: ClusterValue = c.State; ((ClusterView)Cluster).Raise(); break;
             case StatusLine s: Status = s.Segments; break;
-            case LogPage p: if (p.Page == 0) LogList.Clear(); LogList.AddRange(p.Entries); ((LogView)Log).Raise(); break;
-            case LogAppended a: LogList.AddRange(a.Entries); ((LogView)Log).Raise(); break;
+            case LogPage p:
+                if (p.Page == 0)
+                {
+                    LogList.Clear();
+                    LogReceived = 0;
+                    LogConnection++;
+                }
+                AppendLog(LogList, p.Entries);
+                LogReceived += p.Entries.Count;
+                ((LogView)Log).Raise();
+                break;
+            case RulesChanged: ((RulesView)Rules).Raise(); break;
+            case LogAppended a: AppendLog(LogList, a.Entries); LogReceived += a.Entries.Count; ((LogView)Log).Raise(); break;
             default: Requests.Enqueue(m); break;
         }
     }
@@ -355,6 +438,7 @@ public sealed class HostLink
     {
         public OsmiumSettings Current => h.SettingsValue.Clone();
         public bool ClusterKeySet => h.KeySet;
+        public IReadOnlyList<string> Warnings => h.SettingsWarnings;
         public event Action? Changed;
         internal void Raise() => Changed?.Invoke();
         public async Task<ApplySettingsReply> ApplyAsync(SettingsChange change) =>
@@ -365,7 +449,14 @@ public sealed class HostLink
 
     private sealed class RulesView(HostLink h) : IRulesView
     {
-        public async Task<string> LoadAsync() => await h.RequestAsync(new LoadRules()) is RulesText t ? t.Json : new Core.Planning.RuleSet().ToJson();
+        public async Task<string> LoadAsync() => await h.RequestAsync(new LoadRules()) switch
+        {
+            RulesText t => t.Json,
+            Failed f => throw new HostRefusedException(f.Reason),
+            _ => new Core.Planning.RuleSet().ToJson(),
+        };
+        public event Action? Changed;
+        internal void Raise() => Changed?.Invoke();
         public async Task<string?> SaveAsync(string json) => await h.RequestAsync(new SaveRules(json)) is Failed f ? f.Reason : null;
     }
 
@@ -374,7 +465,10 @@ public sealed class HostLink
         public ClusterState State => h.ClusterValue;
         public event Action? Changed;
         internal void Raise() => Changed?.Invoke();
-        public async Task SaveKeyAsync(string key) => await h.RequestAsync(new SaveClusterKey(key));
+        public async Task SaveKeyAsync(string key)
+        {
+            if (await h.RequestAsync(new SaveClusterKey(key)) is Failed f) throw new HostRefusedException(f.Reason);
+        }
         public async Task<string> RevealKeyAsync() => await h.RequestAsync(new RevealClusterKey()) is ClusterKeyReply r ? r.Key : "";
         public async Task<IReadOnlyList<string>> FindWorkersAsync() => await h.RequestAsync(new FindWorkers()) is NamesReply r ? r.Names : [];
     }
@@ -398,6 +492,8 @@ public sealed class HostLink
     private sealed class LogView(HostLink h) : ILogView
     {
         public IReadOnlyList<LogEntry> Entries => h.LogList;
+        public long Received => h.LogReceived;
+        public int Connection => h.LogConnection;
         public event Action? Changed;
         internal void Raise() => Changed?.Invoke();
     }

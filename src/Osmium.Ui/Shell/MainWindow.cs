@@ -282,15 +282,28 @@ public sealed class MainWindow : Window
         return true;
     }
 
+    /// <summary>Closes the window without asking about unsaved edits, which are discarded (the self-test's close and
+    /// reopen cycles).</summary>
+    internal void CloseDiscarding()
+    {
+        _closeConfirmed = true;
+        Close();
+    }
+
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
         if (_closeConfirmed) return;
         var unsaved = PagesWithUnsavedChanges();
-        if (unsaved.Count > 0)
+        bool exits = Host.Connected && Host.Settings.Current.General.CloseButton == CloseAction.Exit;
+        // When the close exits Osmium, the tray's exit question names the running work; otherwise this one does.
+        IReadOnlyList<string> stopping = exits && unsaved.Count == 0 ? [] : OperationsStoppedByClosing();
+        if (unsaved.Count > 0 || stopping.Count > 0)
         {
             e.Cancel = true;
-            if (!await Ui.AskAsync(UnsavedQuestion(unsaved), "Discard changes", "Keep editing", "Osmium", yesIsDefault: false))
+            bool edits = unsaved.Count > 0;
+            if (!await Ui.AskAsync(CloseQuestion(unsaved, stopping), edits ? "Discard changes" : "Stop and close",
+                    edits ? "Keep editing" : "Keep running", "Osmium", yesIsDefault: false))
                 return;
             _closeConfirmed = true;
             Close();
@@ -301,6 +314,21 @@ public sealed class MainWindow : Window
             e.Cancel = true;
             Host.ExitApp(confirm: true);
         }
+    }
+
+    /// <summary>The names of the work on the created pages that closing the window stops ("The Lab run").</summary>
+    public IReadOnlyList<string> OperationsStoppedByClosing() =>
+        PageNames.All.Select(n => _pages.TryGetValue(n, out var p) && p is IStopsOnClose s ? s.RunningOperation : null).OfType<string>().ToList();
+
+    /// <summary>The closing question: the work that closing stops, then the pages whose edits it discards.</summary>
+    internal static string CloseQuestion(IReadOnlyList<string> unsavedPages, IReadOnlyList<string> operations)
+    {
+        var lines = new List<string>();
+        if (operations.Count > 0)
+            lines.Add(operations.Count == 1 ? $"{operations[0]} is still running. Closing the window stops it."
+                : $"{string.Join(", ", operations.Take(operations.Count - 1))} and {operations[^1]} are still running. Closing the window stops them.");
+        if (unsavedPages.Count > 0) lines.Add(UnsavedQuestion(unsavedPages));
+        return string.Join("\n", lines);
     }
 
     /// <summary>"Settings and Rules have changes that are not saved. Closing the window discards them."</summary>

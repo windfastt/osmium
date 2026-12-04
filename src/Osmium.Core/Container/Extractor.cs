@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO.Hashing;
+using System.Runtime.InteropServices;
 using Osmium.Core.Crypto;
 using Osmium.Core.Pipeline;
 
@@ -68,6 +69,9 @@ public sealed record ExtractOptions
     public bool KeepBroken { get; init; }
     public int MaxParallelBlocks { get; init; } = Math.Max(1, Environment.ProcessorCount);
     public long MemoryBudget { get; init; } = MemoryBudgets.Default();
+    /// <summary>While paused, no block is decoded and nothing is written: decoding stops at its next checkpoint, and
+    /// each block waits before it starts and before its pieces are written.</summary>
+    public PauseGate? Gate { get; init; }
     /// <summary>
     /// Maps an entry's archive path to its output path relative to the destination ("docs/a.txt" → "a.txt"); null
     /// leaves the entry out, and it is not counted anywhere. The result still goes through <see cref="PathSafety.Resolve"/>,
@@ -96,6 +100,14 @@ public sealed record ExtractOptions
     internal Action<long>? OnWritten { get; init; }
     /// <summary>Called with a block's frame number and the memory reserved for decoding it (tests).</summary>
     internal Action<int, long>? OnReserve { get; init; }
+    /// <summary>Test: called before each piece of a file verified afterwards is hashed, with the size of the block it
+    /// is in and the memory then counted (tests).</summary>
+    internal Action<long, long>? OnVerifyPiece { get; init; }
+    /// <summary>Test: the most bytes of file pieces held until the pieces before them are hashed; null: a quarter of
+    /// <see cref="MemoryBudget"/>. A file that would hold more is verified afterwards, one block at a time.</summary>
+    internal long? MaxPendingBytes { get; init; }
+    /// <summary>Test: called with the bytes held after each change (tests).</summary>
+    internal Action<long>? OnPending { get; init; }
 }
 
 /// <summary>
@@ -103,10 +115,12 @@ public sealed record ExtractOptions
 /// counts the output bytes written or checked; .osa archives always know their sizes, so for them BytesTotal is the
 /// selection's total and the last report has BytesDone equal to it. When a source does not know the total, BytesTotal
 /// and FilesTotal are 0 and BytesDone counts archive bytes read so far. An empty selection reports (0, 0) once.
-/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null).
+/// <see cref="CheckingPassword"/>: the password is being checked before anything is written (Current is then null); it
+/// is a phase of its own, with the totals unchanged, and <see cref="CheckDone"/> of <see cref="CheckTotal"/> bytes of
+/// the entry being checked (0 of 0 when that is not known).
 /// </summary>
 public sealed record ExtractProgress(long BytesDone, long BytesTotal, int FilesDone, int FilesTotal, string? Current,
-    bool CheckingPassword = false);
+    bool CheckingPassword = false, long CheckDone = 0, long CheckTotal = 0);
 
 /// <param name="FilesFailed">Files not written because of damage, an I/O error, a replacement that was refused or a
 /// name that was taken in <see cref="OverwriteMode.Fail"/>; unsafe paths are not among them (<see cref="SkippedUnsafe"/>).</param>
@@ -130,6 +144,10 @@ public sealed record ExtractResult(int FilesOk, int FilesFailed, int FilesSkippe
     /// <summary>Entries (files and folders) not extracted because their path is unsafe (<see cref="PathSafety"/>);
     /// each is also in <see cref="Errors"/>, and none is in <see cref="FilesFailed"/>.</summary>
     public int SkippedUnsafe { get; init; }
+    /// <summary>Test: files that could not be checked within the memory budget (pieces that change block more often than
+    /// the blocks kept in memory allow), which is not damage; each has a line in <see cref="Warnings"/>, and none is in
+    /// <see cref="FilesOk"/> or <see cref="FilesFailed"/>.</summary>
+    public int FilesNotChecked { get; init; }
     /// <summary>The files written and kept, in archive order, with the path each was written to (empty when testing).</summary>
     public IReadOnlyList<WrittenFile> Written { get; init; } = [];
 }
@@ -152,7 +170,7 @@ public static class MemoryBudgets
 }
 
 /// <summary>Extracts or tests archive contents. Blocks are decoded in parallel within a memory budget.</summary>
-public static class Extractor
+public static partial class Extractor
 {
     private sealed class FileState(ArchiveEntry entry, string? target)
     {
@@ -172,6 +190,8 @@ public static class Extractor
         public XxHash128? Running;                       // test mode: incremental hash in file order
         public int NextSeg;
         public Dictionary<int, byte[]>? Pending;           // test mode: segments that arrived early
+        public long PendingBytes;                          // test mode: their bytes
+        public bool Deferred;                              // test mode: verified afterwards, one block at a time
 
         private static long[] Offsets(ArchiveEntry e)
         {
@@ -196,8 +216,8 @@ public static class Extractor
     public static ExtractResult Test(OsaReader reader, Func<ArchiveEntry, bool>? selection, IProgress<ExtractProgress>? progress, CancellationToken ct) =>
         Test(reader, selection, new ExtractOptions(), progress, ct);
 
-    /// <summary>As the public overload, decoding within <paramref name="options"/>' memory budget and parallelism.</summary>
-    internal static ExtractResult Test(OsaReader reader, Func<ArchiveEntry, bool>? selection, ExtractOptions options,
+    /// <summary>As the overload without options, decoding within <paramref name="options"/>' memory budget and parallelism.</summary>
+    public static ExtractResult Test(OsaReader reader, Func<ArchiveEntry, bool>? selection, ExtractOptions options,
         IProgress<ExtractProgress>? progress, CancellationToken ct) =>
         Run(reader, null, selection, options, progress, ct, test: true);
 
@@ -297,7 +317,7 @@ public static class Extractor
         if (!test && options.Zone is null && reader.Zone.Warning is { } zoneWarning) warnings.Enqueue(zoneWarning);
         long total = files.Sum(f => f.Entry.Size);
         long done = 0;
-        int filesDone = 0, ok = 0, failed = 0;
+        int filesDone = 0, ok = 0, failed = 0, notChecked = 0;
         var byFrame = new Dictionary<int, List<(FileState F, int Seg)>>();
         foreach (var f in files)
         {
@@ -319,6 +339,8 @@ public static class Extractor
         var unauthenticated = new ConcurrentDictionary<int, bool>();
         int attempted = 0;
         bool finished = false;
+        var pending = test ? new PendingBudget(options.MaxPendingBytes ?? options.MemoryBudget / 4, options.OnPending) : null;
+        var deferred = new ConcurrentQueue<FileState>();
         void CompleteEmptyFiles()
         {
             foreach (var f in files.Where(f => f.Entry.Segments.Count == 0))
@@ -338,6 +360,7 @@ public static class Extractor
                     new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, options.MaxParallelBlocks), CancellationToken = ct },
                     frame =>
                     {
+                        options.Gate?.WaitIfPaused(ct);
                         Interlocked.Increment(ref attempted);
                         var info = reader.Blocks[frame];
                         // Every stage of the pipeline holds its whole output: reserve for the largest, which the descriptor
@@ -349,7 +372,7 @@ public static class Extractor
                         byte[]? raw = null;
                         try
                         {
-                            raw = reader.ReadBlock(frame, new CodecContext { Token = ct });
+                            raw = reader.ReadBlock(frame, new CodecContext { Token = ct, Gate = options.Gate });
                         }
                         catch (NewerVersionException ex)
                         {
@@ -365,6 +388,7 @@ public static class Extractor
                         {
                             errors.Enqueue($"block {frame}: {ex.Message}");
                         }
+                        options.Gate?.WaitIfPaused(ct);
                         foreach (var (f, segIdx) in byFrame[frame])
                         {
                             var seg = f.Entry.Segments[segIdx];
@@ -375,15 +399,19 @@ public static class Extractor
                                     // Once per file, by its path: the block's line above says why.
                                     if (!f.Failed) errors.Enqueue($"{f.Entry.Path}: not {(test ? "verified" : "extracted")}: {BlockProblem(frame)}");
                                     f.Failed = true;
+                                    f.Pending = null;
+                                    pending?.Release(f.PendingBytes);
+                                    f.PendingBytes = 0;
                                 }
                                 else if (!f.Failed)
                                 {
-                                    WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root);
+                                    WriteSegment(f, segIdx, raw.AsSpan((int)seg.Offset, (int)seg.Length), test, errors, root, pending);
                                     if (!test) options.OnWritten?.Invoke(seg.Length);
                                 }
                                 f.Remaining--;
                                 Interlocked.Add(ref done, seg.Length);
-                                if (f.Remaining == 0)
+                                if (f.Remaining == 0 && f.Deferred && !f.Failed) deferred.Enqueue(f); // verified afterwards
+                                else if (f.Remaining == 0)
                                 {
                                     bool good = Complete(f, null) && !f.Failed;
                                     if (good) Interlocked.Increment(ref ok); else Interlocked.Increment(ref failed);
@@ -403,6 +431,15 @@ public static class Extractor
                 System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(full); // the reserve must stay free: stop
             }
             if (encrypted && attempted > 0 && unauthenticated.Count == attempted) throw new ModifiedArchiveException();
+            // Files whose early pieces would have held too much: hashed in file order now, one block decoded at a time.
+            foreach (var f in deferred.OrderBy(f => f.Entry.Path, StringComparer.Ordinal))
+            {
+                bool? verified = VerifyInOrder(f);
+                if (verified is null) notChecked++;
+                else if (verified.Value && Complete(f, null)) ok++;
+                else failed++;
+                filesDone++;
+            }
             if (encrypted) CompleteEmptyFiles();
             if (!unauthenticated.IsEmpty)
             {
@@ -429,6 +466,7 @@ public static class Extractor
         return new ExtractResult(ok, failed + failedEarly, skipped, errors.ToList())
         {
             FoldersFailed = foldersFailed,
+            FilesNotChecked = notChecked,
             FilesNeedingNewerVersion = newerFrames.IsEmpty ? 0 : files.Count(f => f.Entry.Segments.Any(s => newerFrames.ContainsKey(s.Frame))),
             NewerVersionErrors = newerFrames.Count,
             // What the reader found when opening (a spare copy that stood in for the file list…) comes first, so that
@@ -441,6 +479,95 @@ public static class Extractor
         };
 
         string OutPath(ArchiveEntry e) => mapped.TryGetValue(e, out var p) ? p : e.Path;
+
+        // Hashes a deferred file's pieces in file order. The blocks it uses are kept, the most recently used first,
+        // within a quarter of the memory budget and found by number, so that pieces that change block decode each block
+        // once when they fit, and a change of block costs the same however many are kept. Whatever they do, a file
+        // decodes at most four times its size plus its blocks, or it is not checked (null): that is the memory limit's
+        // doing, not damage.
+        bool? VerifyInOrder(FileState f)
+        {
+            var hash = new XxHash128();
+            var kept = new LinkedList<(int Frame, byte[] Raw, MemoryGate.Lease Lease)>(); // most recently used first
+            var keptAt = new Dictionary<int, LinkedListNode<(int Frame, byte[] Raw, MemoryGate.Lease Lease)>>();
+            long keptBytes = 0, keepAtMost = options.MemoryBudget / 4;
+            long decoded = 0, mayDecode = 4 * (f.Entry.Size + f.Entry.Segments.Select(s => s.Frame).Distinct().Sum(k => reader.Blocks[k].RawSize));
+            int rawFrame = -1;
+            byte[]? raw = null;
+            MemoryGate.Lease? passing = null; // a block too large to keep, counted while its pieces are hashed
+            try
+            {
+                foreach (var seg in f.Entry.Segments)
+                {
+                    if (seg.Frame != rawFrame)
+                    {
+                        rawFrame = seg.Frame;
+                        // The block the pieces leave is no longer held, counted or not, while the next one decodes.
+                        raw = null;
+                        passing?.Dispose();
+                        passing = null;
+                        if (keptAt.TryGetValue(seg.Frame, out var hit))
+                        {
+                            kept.Remove(hit);
+                            kept.AddFirst(hit);
+                            raw = hit.Value.Raw;
+                        }
+                        else
+                        {
+                            var info = reader.Blocks[seg.Frame];
+                            if (decoded + info.RawSize > mayDecode)
+                            {
+                                warnings.Enqueue($"{f.Entry.Path}: not verified: its pieces change block too often to check within the memory limit; "
+                                    + "test it again with more memory. This is not damage.");
+                                return null;
+                            }
+                            decoded += info.RawSize;
+                            long need = Math.Min(options.MemoryBudget, SalvageRun.DecodeCharge(info.Descriptor, info.DecodeMemory + info.RawSize * 2));
+                            // Room for the decode: the blocks used longest ago are given back first.
+                            while (kept.Count > 0 && keptBytes + need > options.MemoryBudget) Drop(kept.Last!);
+                            options.OnReserve?.Invoke(seg.Frame, need);
+                            var lease = budget.Acquire(need, ct);
+                            try { raw = reader.ReadBlock(seg.Frame, new CodecContext { Token = ct }); }
+                            catch
+                            {
+                                lease.Dispose();
+                                throw;
+                            }
+                            if (raw.Length > keepAtMost) passing = lease.Keep(raw.Length);
+                            else
+                            {
+                                while (kept.Count > 0 && keptBytes + raw.Length > keepAtMost) Drop(kept.Last!);
+                                keptAt[seg.Frame] = kept.AddFirst((seg.Frame, raw, lease.Keep(raw.Length)));
+                                keptBytes += raw.Length;
+                            }
+                        }
+                    }
+                    options.OnVerifyPiece?.Invoke(raw!.Length, budget.Used);
+                    hash.Append(raw.AsSpan((int)seg.Offset, (int)seg.Length));
+                }
+            }
+            catch (Exception ex) when (ex is not ModifiedArchiveException && ex is CorruptDataException or InvalidDataException or IOException)
+            {
+                errors.Enqueue($"{f.Entry.Path}: not verified: block {(rawFrame < 0 ? f.Entry.Segments[0].Frame : rawFrame)}: {ex.Message}");
+                return false;
+            }
+            finally
+            {
+                passing?.Dispose();
+                while (kept.Count > 0) Drop(kept.First!);
+            }
+            f.Running = hash;
+            f.NextSeg = f.Entry.Segments.Count;
+            return true;
+
+            void Drop(LinkedListNode<(int Frame, byte[] Raw, MemoryGate.Lease Lease)> n)
+            {
+                keptBytes -= n.Value.Raw.Length;
+                n.Value.Lease.Dispose();
+                kept.Remove(n);
+                keptAt.Remove(n.Value.Frame);
+            }
+        }
 
         string BlockProblem(int frame) =>
             newerFrames.ContainsKey(frame) ? $"block {frame} needs a newer version of Osmium"
@@ -572,18 +699,63 @@ public static class Extractor
 
     /// <summary>Creates <paramref name="folder"/> and the folders above it that are missing, one level at a time,
     /// adding each one this call created to <paramref name="created"/> as soon as it is made, outermost first (so that
-    /// a failure part of the way still leaves the levels made before it on the list).</summary>
+    /// a failure part of the way still leaves the levels made before it on the list). A level another program made
+    /// meanwhile is not this run's and is never added.</summary>
     internal static void CreateFolder(string folder, List<string> created)
     {
         var missing = new List<string>();
         for (string? d = folder; d is not null && !Directory.Exists(d); d = Path.GetDirectoryName(d)) missing.Add(d);
         for (int i = missing.Count - 1; i >= 0; i--)
-        {
-            if (Directory.Exists(missing[i])) continue; // made by someone else meanwhile: not this run's
-            Directory.CreateDirectory(missing[i]);
-            created.Add(missing[i]);
-        }
+            if (MakeFolder(missing[i])) created.Add(missing[i]);
     }
+
+    private static readonly AsyncLocal<Action<string>?> BeforeFolderSeam = new();
+
+    /// <summary>For tests (this async flow only): called with each folder just before <see cref="MakeFolder"/> makes it,
+    /// as another program could make it then.</summary>
+    internal static Action<string>? BeforeFolderOverride { get => BeforeFolderSeam.Value; set => BeforeFolderSeam.Value = value; }
+
+    /// <summary>
+    /// Makes the one folder <paramref name="path"/>, whose parent exists. True when this call made it; false when a
+    /// folder was there already (someone else's, never to be removed as this run's). A file in the way, or any other
+    /// failure, throws as <see cref="Directory.CreateDirectory(string)"/> does.
+    /// </summary>
+    internal static bool MakeFolder(string path)
+    {
+        BeforeFolderOverride?.Invoke(path);
+        bool made;
+        int error;
+        if (OperatingSystem.IsWindows())
+        {
+            const int AlreadyExists = 183;
+            string full = Path.GetFullPath(path);
+            if (full.Length >= 248 && !full.StartsWith(@"\\?\", StringComparison.Ordinal))
+                full = full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+            made = CreateDirectoryW(full, 0);
+            error = made ? 0 : Marshal.GetLastPInvokeError();
+            if (error == AlreadyExists && Directory.Exists(path)) return false;
+        }
+        else
+        {
+            const int AlreadyExists = 17; // EEXIST on Linux and macOS
+            made = mkdir(path, 0x1FF) == 0; // 0777, less the umask, as Directory.CreateDirectory does
+            error = made ? 0 : Marshal.GetLastPInvokeError();
+            if (error == AlreadyExists && Directory.Exists(path)) return false;
+        }
+        if (made) return true;
+        // Not made: the system's own call gives the error in its usual words. Should it succeed after all, the folder
+        // may be another program's, so it is not counted as this run's.
+        Directory.CreateDirectory(path);
+        return false;
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CreateDirectoryW(string path, nint security);
+
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int mkdir(string path, uint mode);
 
     /// <summary>Deletes the folders this run created that are empty, deepest first.</summary>
     internal static void RemoveEmptyFolders(List<string> created)
@@ -617,16 +789,50 @@ public static class Extractor
         }
     }
 
-    private static void WriteSegment(FileState f, int segIdx, ReadOnlySpan<byte> data, bool test, ConcurrentQueue<string> errors, string? root)
+    /// <summary>Test: the bytes of file pieces held until the pieces before them are hashed, across all files.</summary>
+    private sealed class PendingBudget(long cap, Action<long>? report)
+    {
+        private long _held;
+
+        /// <summary>Holds <paramref name="bytes"/> more, unless that would pass the cap.</summary>
+        public bool TryHold(long bytes)
+        {
+            long held = Interlocked.Add(ref _held, bytes);
+            if (held > cap)
+            {
+                Interlocked.Add(ref _held, -bytes);
+                return false;
+            }
+            report?.Invoke(held);
+            return true;
+        }
+
+        public void Release(long bytes) => report?.Invoke(Interlocked.Add(ref _held, -bytes));
+    }
+
+    private static void WriteSegment(FileState f, int segIdx, ReadOnlySpan<byte> data, bool test, ConcurrentQueue<string> errors, string? root,
+        PendingBudget? pending)
     {
         if (test)
         {
             // Blocks decode in parallel, so segments can arrive out of file order: hash in order and park
-            // early arrivals until their predecessors have been hashed.
+            // early arrivals until their predecessors have been hashed. A file whose early pieces would pass the
+            // bound lets go of them and is verified afterwards, one block at a time.
+            if (f.Deferred) return;
             f.Running ??= new XxHash128();
             if (segIdx != f.NextSeg)
             {
+                if (!pending!.TryHold(data.Length))
+                {
+                    f.Deferred = true;
+                    f.Running = null;
+                    f.Pending = null;
+                    pending.Release(f.PendingBytes);
+                    f.PendingBytes = 0;
+                    return;
+                }
                 (f.Pending ??= [])[segIdx] = data.ToArray();
+                f.PendingBytes += data.Length;
                 return;
             }
             f.Running.Append(data);
@@ -635,6 +841,8 @@ public static class Extractor
             {
                 f.Running.Append(early);
                 f.NextSeg++;
+                f.PendingBytes -= early.Length;
+                pending!.Release(early.Length);
             }
             return;
         }
@@ -658,7 +866,8 @@ public static class Extractor
     /// <summary>
     /// The temporary name a file is written under next to <paramref name="target"/>: its name, <paramref name="marker"/>
     /// and <paramref name="randomBytes"/> random bytes in hex. The name is cut short (whole characters) where the whole
-    /// would pass 255 characters, so that a file whose own name has 237 to 255 characters, which is legal, still gets one.
+    /// would pass 255 characters, so that a file whose own name has 237 to 255 characters, which is legal, still gets one;
+    /// its extension is kept, so that a pattern such as "*.osa.partial-*" still matches.
     /// </summary>
     internal static string PartName(string target, string marker = ".osmium-part-", int randomBytes = 3) =>
         PartPrefix(target, marker, randomBytes * 2)
@@ -668,10 +877,15 @@ public static class Extractor
     /// <paramref name="hexDigits"/> random digits starts with.</summary>
     internal static string PartPrefix(string target, string marker, int hexDigits)
     {
-        string file = Path.GetFileName(target);
+        string file = Path.GetFileName(target), dir = target[..(target.Length - file.Length)];
         int keep = Math.Clamp(MaxNameLength - marker.Length - hexDigits, 1, file.Length);
-        if (keep < file.Length && keep > 1 && char.IsHighSurrogate(file[keep - 1])) keep--; // never half a character
-        return target[..(target.Length - file.Length + keep)] + marker;
+        if (keep == file.Length) return target + marker;
+        // Cut before the extension when the extension leaves room for some of the name.
+        string extension = Path.GetExtension(file);
+        int stem = keep - extension.Length;
+        if (extension.Length == 0 || stem < 1) (stem, extension) = (keep, "");
+        if (stem > 1 && char.IsHighSurrogate(file[stem - 1])) stem--; // never half a character
+        return dir + file[..stem] + extension + marker;
     }
 
 

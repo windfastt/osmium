@@ -40,6 +40,24 @@ public class WindowHostTests
         Assert.True(done());
     }
 
+    /// <summary>A link whose tray end has gone: every send fails as a broken or closed pipe does.</summary>
+    private sealed class BrokenLink(Exception failure) : ILinkTransport
+    {
+        public Task SendAsync(LinkMessage message, CancellationToken ct = default) => Task.FromException(failure);
+        public async Task<LinkMessage?> ReceiveAsync(CancellationToken ct = default) { await Task.Delay(Timeout.Infinite, ct); return null; }
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    [Theory]
+    [InlineData("io")]
+    [InlineData("disposed")]
+    public async Task AboutShowsThisProcesssFingerprintWhenTheTrayGoesWhileAsked(string how)
+    {
+        Exception failure = how == "io" ? new IOException("Pipe is broken.") : new ObjectDisposedException("pipe");
+        var host = HostLink.Connect(new BrokenLink(failure));
+        Assert.Equal(Desktop.AboutInfo.EngineFingerprint(), await host.EngineFingerprintAsync());
+    }
+
     [Fact]
     public void TheWindowTakesTheLinksNameAndNothingElse()
     {
@@ -49,7 +67,38 @@ public class WindowHostTests
         Assert.Null(WindowArgs.Parse([]).Link);
         Assert.Equal(new WindowArgs(null, false, true, "out.log"), WindowArgs.Parse(["--smoke-alone", "out.log"]));
         Assert.Equal(new WindowArgs(null, false, true, null), WindowArgs.Parse(["--smoke-alone"]));
+        var run = WindowArgs.Parse(["--link", "x.link", "--selftest-window", "--selftest-out", "out", "--selftest-dark"]);
+        Assert.Equal(("out", true), (run.SelfTestOut, run.SelfTestDark));
+        // Without the self-test switch, the run's folder and theme are not taken.
+        var plain = WindowArgs.Parse(["--link", "x.link", "--selftest-out", "out", "--selftest-dark"]);
+        Assert.Equal((null, false), (plain.SelfTestOut, plain.SelfTestDark));
+        Assert.Equal("shell", WindowArgs.Parse(["--selftest-window", "--selftest-out", "o", "--selftest-probe", "shell"]).SelfTestProbe);
+        Assert.Null(WindowArgs.Parse(["--selftest-probe", "shell"]).SelfTestProbe);
     }
+
+    [Fact]
+    public void AWindowKeptBehindIsAnnouncedWithWhatIsWaiting()
+    {
+        Assert.Equal("Osmium is waiting for you: Password for photos.osa. Its taskbar button is flashing.",
+            Foreground.Announcement("Password for photos.osa"));
+        Assert.Equal("Osmium is waiting for you. Its taskbar button is flashing.", Foreground.Announcement("Osmium"));
+        Assert.Equal("Osmium is waiting for you. Its taskbar button is flashing.", Foreground.Announcement(null));
+    }
+
+    [Fact]
+    public Task TheClipboardIsKeptOnExitAlsoAfterTheWindowClosed() => Headless.Run(async () =>
+    {
+        var (tray, window) = InMemoryLinkTransport.CreatePair();
+        var fake = new FakeTray(tray);
+        var host = HostLink.Connect(window);
+        var main = host.EnsureMain();
+        main.Show();
+        Dispatcher.UIThread.RunJobs();
+        main.Close();
+        Dispatcher.UIThread.RunJobs();
+        await host.FlushClipboardAsync(); // no window: the thread's clipboard is flushed instead, without throwing
+        await fake.StopAsync();
+    });
 
     [Fact]
     public Task TheLingerAsksFirstAndExitsOnlyOnYes() => Headless.Run(async () =>

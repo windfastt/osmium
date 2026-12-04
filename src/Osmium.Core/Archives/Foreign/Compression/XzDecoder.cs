@@ -79,6 +79,9 @@ internal sealed class XzDecoder : ReadOnlyStream
         foreach (var s in _streams)
             foreach (var b in s.Blocks) _blocks.Add((s, b));
         UncompressedSize = _blocks.Aggregate(0L, (sum, b) => LimitGuard.Add(sum, b.Block.UncompressedSize));
+        // Every block header is read and checked (its filters, its memory) before the first byte is decoded, so a
+        // block Osmium cannot read is refused when the file is opened, not halfway through writing it.
+        foreach (var (stream, block) in _blocks) ReadBlockHeader(input, block, stream.CheckType, limits, name);
         Unchecked = _streams.Any(s => s.CheckType is not (1 or 4 or 10) && s.Blocks.Count > 0);
     }
 
@@ -229,8 +232,11 @@ internal sealed class XzDecoder : ReadOnlyStream
         return declared;
     }
 
-    /// <summary>Opens one block's filter chain; the result yields the block's uncompressed bytes.</summary>
-    private static Stream OpenBlock(Stream input, Block block, int checkType, ImportLimits limits, string name, out long compressedSize, out SubStream slice, long shrinkTo = -1)
+    /// <summary>A block header, checked: its filters are all known and in a valid order, and the LZMA2 dictionary fits
+    /// the memory budget.</summary>
+    private sealed record BlockHeader(List<(long Id, byte[] Props)> Filters, long CompressedSize, long OutSize, long Dict, byte Prop);
+
+    private static BlockHeader ReadBlockHeader(Stream input, Block block, int checkType, ImportLimits limits, string name, long shrinkTo = -1)
     {
         input.Position = block.Start;
         int sizeByte = input.ReadByte();
@@ -257,6 +263,7 @@ internal sealed class XzDecoder : ReadOnlyStream
         }
         for (; p < headerSize - 4; p++)
             if (h[p] != 0) throw Corrupt("damaged block header");
+        long compressedSize;
         if (block.UnpaddedSize >= 0)
         {
             compressedSize = block.UnpaddedSize - headerSize - CheckSize(checkType);
@@ -269,29 +276,50 @@ internal sealed class XzDecoder : ReadOnlyStream
         if (filters[^1].Id != 0x21) throw new NotSupportedException("This xz file uses a filter Osmium cannot read.");
         var lzma2Props = filters[^1].Props;
         if (lzma2Props.Length != 1 || lzma2Props[0] > 40) throw Corrupt("damaged block header");
-        long dict = Lzma2DictSize(lzma2Props[0]);
-        byte prop = ShrinkLzma2Prop(lzma2Props[0], shrinkTo >= 0 ? shrinkTo : outSize);
-        LimitGuard.CheckMemory(name, Math.Min(dict, Lzma2DictSize(prop)) + (1 << 20), limits);
-
-        slice = new SubStream(input, input.Position, compressedSize);
-        Stream s;
-        try { s = new LzmaStream([prop], new EndGuardStream(slice, allowedEndReads: 0), compressedSize, outSize, null, isLzma2: true); }
-        catch (OutOfMemoryException) { throw LimitGuard.MemoryRefusal(name, dict); }
-        for (int i = filters.Count - 2; i >= 0; i--)
+        for (int i = 0; i < filters.Count - 1; i++)
         {
             var (id, props) = filters[i];
             if (id == 0x21) throw Corrupt("damaged block header");
-            s = id switch
+            if (id is not (0x03 or 0x04 or 0x05 or 0x07 or 0x08 or 0x09 or 0x0A)) throw new NotSupportedException("This xz file uses a filter Osmium cannot read.");
+            if (id == 0x03 ? props.Length != 1 : props.Length is not (0 or 4)) throw Corrupt("damaged block header");
+        }
+        long dict = Lzma2DictSize(lzma2Props[0]);
+        byte prop = ShrinkLzma2Prop(lzma2Props[0], shrinkTo >= 0 ? shrinkTo : outSize);
+        LimitGuard.CheckMemory(name, Math.Min(dict, Lzma2DictSize(prop)) + (1 << 20), limits);
+        return new BlockHeader(filters, compressedSize, outSize, dict, prop);
+    }
+
+    /// <summary>Opens one block's filter chain; the result yields the block's uncompressed bytes.</summary>
+    private static Stream OpenBlock(Stream input, Block block, int checkType, ImportLimits limits, string name, out long compressedSize, out SubStream slice, long shrinkTo = -1)
+    {
+        var h = ReadBlockHeader(input, block, checkType, limits, name, shrinkTo);
+        compressedSize = h.CompressedSize;
+        slice = new SubStream(input, input.Position, h.CompressedSize);
+        Stream s;
+        try { s = new LzmaStream([h.Prop], new EndGuardStream(slice, allowedEndReads: 0), h.CompressedSize, h.OutSize, null, isLzma2: true); }
+        catch (OutOfMemoryException) { throw LimitGuard.MemoryRefusal(name, h.Dict); }
+        for (int i = h.Filters.Count - 2; i >= 0; i--)
+        {
+            var (id, props) = h.Filters[i];
+            var inner = s;
+            try
             {
-                0x03 when props.Length == 1 => new DeltaFilterStream(s, props[0] + 1),
-                0x04 => new BranchFilterStream(s, BranchConverter.X86(), StartOffset(props)),
-                0x05 => new BranchFilterStream(s, BranchConverter.PowerPc(), StartOffset(props)),
-                0x07 => new BranchFilterStream(s, BranchConverter.Arm(), StartOffset(props)),
-                0x08 => new BranchFilterStream(s, BranchConverter.ArmThumb(), StartOffset(props)),
-                0x09 => new BranchFilterStream(s, BranchConverter.Sparc(), StartOffset(props)),
-                0x0A => new BranchFilterStream(s, BranchConverter.Arm64(), StartOffset(props)),
-                _ => throw new NotSupportedException("This xz file uses a filter Osmium cannot read."),
-            };
+                s = id switch
+                {
+                    0x03 => new DeltaFilterStream(s, props[0] + 1),
+                    0x04 => new BranchFilterStream(s, BranchConverter.X86(), StartOffset(props)),
+                    0x05 => new BranchFilterStream(s, BranchConverter.PowerPc(), StartOffset(props)),
+                    0x07 => new BranchFilterStream(s, BranchConverter.Arm(), StartOffset(props)),
+                    0x08 => new BranchFilterStream(s, BranchConverter.ArmThumb(), StartOffset(props)),
+                    0x09 => new BranchFilterStream(s, BranchConverter.Sparc(), StartOffset(props)),
+                    _ => new BranchFilterStream(s, BranchConverter.Arm64(), StartOffset(props)),
+                };
+            }
+            catch
+            {
+                inner.Dispose();
+                throw;
+            }
         }
         return s;
     }

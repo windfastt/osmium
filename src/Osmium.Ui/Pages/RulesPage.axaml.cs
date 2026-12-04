@@ -334,7 +334,7 @@ public partial class RulesPage : UserControl, IUnsavedChanges, IPage
             var mine = rs.Rules.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
             var added = Ids(disk).Where(id => !_loadedIds.Contains(id) && !mine.Contains(id)).ToList();
             if (added.Count > 0 && !await Ui.ConfirmAsync(
-                    "rules.json gained these rules since it was loaded here: " + string.Join(", ", added.Select(DisplayText.Escape))
+                    "rules.json gained these rules since it was loaded here: " + string.Join(", ", added.Select(s => DisplayText.Escape(s)))
                     + ".\n\nSaving writes the editor's rules and drops them. Save anyway?", "Rules changed elsewhere"))
                 return;
         }
@@ -382,6 +382,6 @@ public partial class RulesPage : UserControl, IUnsavedChanges, IPage
         var e = all.Resolve(path.Replace('\\', '/'), long.MaxValue / 2, null, MethodRegistry.Default);
         _testResult.Text = e.Provenance.Count == 0 && !e.Any
             ? "No rule matches (kind-based rules need file analysis and are not shown here)."
-            : DisplayText.Escape(string.Join("  ·  ", e.Provenance.Concat(e.ForbidCodecs.Select(c => "forbid " + c)).Concat(e.ForbidFilters.Select(f => "forbid " + f))));
+            : DisplayText.Message(string.Join("  ·  ", e.Provenance.Concat(e.ForbidCodecs.Select(c => "forbid " + c)).Concat(e.ForbidFilters.Select(f => "forbid " + f))));
     }
 }

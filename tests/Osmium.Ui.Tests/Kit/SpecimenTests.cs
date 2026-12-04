@@ -39,6 +39,7 @@ public class SpecimenTests
             Render.Shoot(w, $"kit-specimen-{(part == 1 ? "a" : "b")}");
             Clean(w);
             Render.AssertToken(Render.Frame(w), w, new Point(1040 - 4, 4), ColorToken.Page, "the page behind the specimen");
+            if (theme == "hc") Render.AssertHighContrast(w);
             w.Close();
         }
     });
@@ -77,7 +78,7 @@ public class SpecimenTests
         {
             var data = new TheoryData<string, string>();
             foreach (var id in new[] { "dialog-message-info", "dialog-message-error", "dialog-message-confirm", "dialog-message-ask" })
-                foreach (var theme in new[] { "light", "dark" }) data.Add(id, theme);
+                foreach (var theme in new[] { "light", "dark", "hc" }) data.Add(id, theme);
             return data;
         }
     }
@@ -94,6 +95,7 @@ public class SpecimenTests
             if (scale == 1.0) Render.Shoot(d, id);
             Clean(d);
             if (scale == 1.0) Render.AssertToken(Render.Frame(d), d, new Point(4, 4), ColorToken.Page, "the dialog's page");
+            if (theme == "hc") Render.AssertHighContrast(d);
             Assert.True(d.Bounds.Width <= 480 + 24 * 2 + 24 + 16 + 2, $"{id} is {d.Bounds.Width} wide: the text wraps at 480");
             switch (id)
             {
@@ -111,6 +113,31 @@ public class SpecimenTests
             }
             var tree = Render.Automation(d);
             foreach (var b in d.Buttons) Assert.Contains((AutomationControlType.Button, (string)b.Content!), tree);
+            d.Close();
+        }
+    });
+
+    [Theory]
+    [MemberData(nameof(AllThemes))]
+    public Task AboutShowsTheVersionTheEngineAndTheLicenceAsBefore(string theme) => Headless.Run(async () =>
+    {
+        foreach (var scale in new[] { 1.0, 2.0 })
+        {
+            var d = new AboutDialog(HostLink.Offline()) { RequestedThemeVariant = Render.Variant(theme) };
+            Render.Show(d, scale);
+            for (int i = 0; i < 100 && d.Fingerprint is null; i++) { await Task.Delay(10); Avalonia.Threading.Dispatcher.UIThread.RunJobs(); }
+            Assert.Equal(Osmium.Desktop.AboutInfo.EngineFingerprint(), d.Fingerprint);
+            if (scale == 1.0) Render.Shoot(d, "dialog-about");
+            Clean(d);
+            var texts = d.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
+            Assert.Contains(AboutDialog.LicenseText, texts);
+            Assert.Contains("MIT License — provided as is, without warranty of any kind.", texts); // word for word
+            Assert.Contains(texts, t => t == $"VERSION {d.Version.ToUpperInvariant()} · ENGINE {d.Fingerprint}");
+            Assert.Equal($"Osmium {d.Version} (engine {d.Fingerprint})", d.CopyText);
+            Assert.Equal(["Copy", "License", "Third-party notices", "Close"], d.Buttons.Select(b => b.Content));
+            var close = d.Buttons[^1];
+            Assert.True(close.IsDefault && close.IsCancel);
+            Assert.True(LayoutAudit.IsStrict(typeof(AboutDialog)));
             d.Close();
         }
     });

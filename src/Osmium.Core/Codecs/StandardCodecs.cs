@@ -153,8 +153,22 @@ public sealed class BrotliCodec : MethodBase
         using var dec = new BrotliDecoder();
         // An empty output buffer makes the decoder report DestinationTooSmall even for a valid empty stream,
         // so give it a 1-byte scratch buffer in that case and require that nothing is written.
-        Span<byte> dst = outputLength == 0 ? stackalloc byte[1] : outBuf;
-        var status = dec.Decompress(input.Span, dst, out int consumed, out int written);
+        // Decoded in steps of at most a MiB of output, with a checkpoint after each, so Pause and Cancel reach a large
+        // block. The decoder keeps its state between steps, so the output is the same as in one call.
+        Span<byte> scratch = stackalloc byte[1];
+        var src = input.Span;
+        int read = 0, written = 0;
+        System.Buffers.OperationStatus status;
+        while (true)
+        {
+            Span<byte> dst = outputLength == 0 ? scratch : outBuf.AsSpan(written, Math.Min(CodecIo.Chunk, outputLength - written));
+            status = dec.Decompress(src[read..], dst, out int consumed, out int w);
+            read += consumed;
+            written += w;
+            if (status != System.Buffers.OperationStatus.DestinationTooSmall || written >= outputLength
+                || (consumed == 0 && w == 0)) break;
+            ctx.Checkpoint(written);
+        }
         if (status != System.Buffers.OperationStatus.Done || written != outputLength)
             throw new InvalidDataException($"Brotli stream is corrupt ({status}, {written}/{outputLength} bytes).");
         ctx.Checkpoint(outputLength);
@@ -326,7 +340,7 @@ public sealed class LzmaCodec : MethodBase
     {
         var b = new byte[5];
         b[0] = (byte)((pb * 5 + lp) * 9 + lc);
-        BitConverter.TryWriteBytes(b.AsSpan(1), dict);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(b.AsSpan(1), dict);
         return b;
     }
 
@@ -377,13 +391,15 @@ public sealed class LzmaCodec : MethodBase
         var os = new MemoryStream(outBuf, 0, outputLength, writable: true);
         try
         {
-            dec.Code(CodecIo.ReadOnlyStream(input), os, input.Length, outputLength, new Progress(ctx));
+            // The decoder never reports progress: its input checkpoints every MiB it consumes instead.
+            dec.Code(new CheckpointedInput(CodecIo.ReadOnlyStream(input), ctx), os, input.Length, outputLength, new Progress(ctx));
         }
         catch (Exception e) when (e is not OperationCanceledException and not OutOfMemoryException)
         {
             throw new InvalidDataException("LZMA stream is corrupt.", e);
         }
         if (os.Position != outputLength) throw new InvalidDataException("LZMA stream ended early.");
+        ctx.Checkpoint(input.Length);
         return outBuf;
     }
 }
@@ -415,7 +431,7 @@ public sealed class BZip2Codec : MethodBase
             using var bz = new BZip2Stream(CodecIo.ReadOnlyStream(input), SharpMode.Decompress, false);
             return CodecIo.ReadExact(bz, outputLength, ctx);
         }
-        catch (Exception e) when (e is not InvalidDataException and not OperationCanceledException)
+        catch (Exception e) when (e is not InvalidDataException and not OperationCanceledException and not OutOfMemoryException)
         {
             throw new InvalidDataException("BZip2 stream is corrupt.", e);
         }
@@ -457,11 +473,55 @@ public sealed class PpmdCodec : MethodBase
             using var s = new PpmdStream(Props(p), CodecIo.ReadOnlyStream(input), false);
             return CodecIo.ReadExact(s, outputLength, ctx);
         }
-        catch (Exception e) when (e is not InvalidDataException and not OperationCanceledException)
+        catch (Exception e) when (e is not InvalidDataException and not OperationCanceledException and not OutOfMemoryException)
         {
             throw new InvalidDataException("PPMd stream is corrupt.", e);
         }
     }
+}
+
+/// <summary>A decoder's input that calls <see cref="CodecContext.Checkpoint"/> with the bytes consumed every MiB, so
+/// pause and cancel reach a decoder that has no progress of its own.</summary>
+internal sealed class CheckpointedInput(Stream inner, CodecContext ctx) : Stream
+{
+    private long _read, _next = CodecIo.Chunk;
+
+    private void Count(int n)
+    {
+        if (n <= 0) return;
+        _read += n;
+        if (_read < _next) return;
+        _next = _read + CodecIo.Chunk;
+        ctx.Checkpoint(_read);
+    }
+
+    public override bool CanRead => true;
+    public override bool CanSeek => false;
+    public override bool CanWrite => false;
+    public override long Length => inner.Length;
+    public override long Position { get => inner.Position; set => throw new NotSupportedException(); }
+    public override void Flush() { }
+    public override int ReadByte()
+    {
+        int b = inner.ReadByte();
+        if (b >= 0) Count(1);
+        return b;
+    }
+    public override int Read(byte[] buffer, int offset, int count)
+    {
+        int n = inner.Read(buffer, offset, count);
+        Count(n);
+        return n;
+    }
+    public override int Read(Span<byte> buffer)
+    {
+        int n = inner.Read(buffer);
+        Count(n);
+        return n;
+    }
+    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override void SetLength(long value) => throw new NotSupportedException();
+    public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 }
 
 /// <summary>Wraps a stream so that disposing a compressor does not close the underlying MemoryStream.</summary>

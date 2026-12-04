@@ -6,7 +6,8 @@ namespace Osmium.Core.Container;
 /// depend on it: an archive of container 1.1 may or may not have them.</summary>
 public enum SpareCopyPolicy
 {
-    /// <summary>Where they cost little: the block frames total at least 1 MiB and the index frame is at most 2 % of them.</summary>
+    /// <summary>Where they cost little: the block frames total at least 1 MiB, and one index frame holding the file list
+    /// uncompressed would be at most 2 % of them (<see cref="SpareCopies.IndexFrameEstimate"/>).</summary>
     Auto,
     /// <summary>Whenever the archive has at least one block.</summary>
     Always,
@@ -38,8 +39,19 @@ public static class SpareCopies
 {
     /// <summary><see cref="SpareCopyPolicy.Auto"/>: block frames of at least this many bytes in total …</summary>
     public const long Threshold = 1 << 20;
-    /// <summary>… and an index frame of at most 1/<see cref="MaxIndexShare"/> (2 %) of them.</summary>
+    /// <summary>… and one index frame holding the file list uncompressed (<see cref="IndexFrameEstimate"/>) of at most
+    /// 1/<see cref="MaxIndexShare"/> (2 %) of them.</summary>
     public const int MaxIndexShare = 50;
+
+    /// <summary>
+    /// What <see cref="SpareCopyPolicy.Auto"/> weighs against the block frames: the length of one index frame whose body
+    /// held the file list of <paramref name="rawLength"/> bytes (with the spares key) as it is, without compressing it
+    /// first: its frame header, the file list (padded to its Padmé length when <paramref name="padded"/>) and, when
+    /// <paramref name="encrypted"/>, the tag. Known before the file list is compressed, so it is compressed and sealed
+    /// once either way (FORMAT §4.1).
+    /// </summary>
+    public static long IndexFrameEstimate(long rawLength, bool encrypted, bool padded) =>
+        Osa.FrameHeaderSize + (padded ? BlockBody.PaddedLength(rawLength) : rawLength) + (encrypted ? 16 : 0);
     /// <summary>H is at least this long, so that B ends at least 4 KiB before A starts.</summary>
     public const int MinHeaderCopyLength = 4096;
     public const int TrailerSize = 32;

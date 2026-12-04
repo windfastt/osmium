@@ -96,6 +96,48 @@ public class ToolPagesTests
         Assert.False(lab.Running);
     });
 
+    [Fact]
+    public Task ClosingTheWindowDuringALabRunSaysTheRunStops() => Headless.Run(async () =>
+    {
+        var asked = new List<string>();
+        var before = Ui.Unattended;
+        Ui.Unattended = asked.Add; // answers Keep running, the default
+        try
+        {
+            var w = PageShots.Open(PageNames.Lab);
+            var lab = w.Page<LabPage>(PageNames.Lab);
+            lab.SetFile(Tone);
+            lab.SelectProfile("insane");
+            var run = lab.RunAsync();
+            Assert.Equal(["The Lab run"], w.Host.RunningOperations); // the tray's exit question names it too
+            Assert.Equal(["The Lab run"], w.OperationsStoppedByClosing());
+            w.Close();
+            PageShots.Pump();
+            Assert.Equal(["The Lab run is still running. Closing the window stops it."], asked);
+            Assert.True(w.IsVisible); // kept, and the run goes on
+            Assert.True(lab.Running || run.IsCompleted);
+
+            // The self-test's close asks nothing and still stops the run.
+            asked.Clear();
+            w.CloseDiscarding();
+            await PageShots.Until(() => run.IsCompleted, 60_000);
+            Assert.Empty(asked);
+            Assert.False(w.IsVisible);
+            Assert.False(lab.Running);
+            Assert.Empty(w.Host.RunningOperations);
+        }
+        finally { Ui.Unattended = before; }
+    });
+
+    [Fact]
+    public void TheClosingQuestionNamesTheRunningWorkThenTheUnsavedPages()
+    {
+        Assert.Equal("The Lab run is still running. Closing the window stops it.\nSettings has changes that are not saved. Closing the window discards them.",
+            MainWindow.CloseQuestion(["Settings"], ["The Lab run"]));
+        Assert.Equal("The Lab run and The tune are still running. Closing the window stops them.", MainWindow.CloseQuestion([], ["The Lab run", "The tune"]));
+        Assert.Equal(MainWindow.UnsavedQuestion(["Rules", "Settings"]), MainWindow.CloseQuestion(["Rules", "Settings"], []));
+    }
+
     // ------------------------------------------------------------------ rules
 
     [Fact]

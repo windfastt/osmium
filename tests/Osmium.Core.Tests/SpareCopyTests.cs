@@ -275,7 +275,7 @@ public class SpareCopyTests
         Assert.Null(SpareArchives.TailOf(SpareArchives.Write(t.Sub("never.osa"), big, new OsaWriterOptions { SpareCopies = SpareCopyPolicy.Never })).Trailer);
         Assert.NotNull(SpareArchives.TailOf(SpareArchives.Write(t.Sub("always.osa"), SpareArchives.Files(1, 10), Low())).Trailer);
         using var w = new OsaWriter(t.Sub("empty.osa"), Low());
-        w.Finish([new ArchiveEntry { Path = "only-a-folder", Kind = EntryKind.Directory }]);
+        w.Finish([new ArchiveEntry { Path = "only-a-folder", Kind = EntryKind.Directory }], ct: TestContext.Current.CancellationToken);
         Assert.False(w.HasSpareCopies); // no block: nothing to keep a spare file list for
     }
 
@@ -310,9 +310,14 @@ public class SpareCopyTests
         var (auto, files) = await ManySmallFiles(t, "auto", new Planning.BuildOptions { OutputPath = "" });
         var tail = SpareArchives.TailOf(auto);
         Assert.True(tail.IndexOffset - tail.HeaderLength >= 1 << 20, "the fixture should have at least 1 MiB of blocks");
-        Assert.True(tail.IndexLength * 50 > tail.IndexOffset - tail.HeaderLength, "the fixture should have a file list over 2 % of its blocks");
         Assert.Null(tail.Trailer);
-        using (var r = OsaReader.Open(auto)) Assert.False(r.HasSpareCopies || r.Index.Metadata.ContainsKey(ArchiveIndex.SparesKey));
+        using (var r = OsaReader.Open(auto))
+        {
+            Assert.False(r.HasSpareCopies || r.Index.Metadata.ContainsKey(ArchiveIndex.SparesKey));
+            // The rule of FORMAT §4.1: one index frame holding the file list (with the 16 bytes of the spares key) uncompressed.
+            long estimate = SpareCopies.IndexFrameEstimate(r.Index.Serialize().Length + 16, encrypted: false, padded: false);
+            Assert.True(estimate * SpareCopies.MaxIndexShare > r.Blocks.Sum(b => b.FrameLength), "the fixture should have a file list over 2 % of its blocks");
+        }
 
         var (always, alwaysFiles) = await ManySmallFiles(t, "always", new Planning.BuildOptions { OutputPath = "", SpareCopies = SpareCopyPolicy.Always });
         Assert.NotNull(SpareArchives.TailOf(always).Trailer);
@@ -363,7 +368,7 @@ public class SpareCopyTests
             var data = new byte[5000];
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "x", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "x", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             Assert.True(w.HasSpareCopies);
             Assert.True(File.Exists(w.TempPath));
             Assert.False(File.Exists(path));
@@ -841,7 +846,7 @@ public class SpareCopyTests
 
     /// <summary>The same archive with <paramref name="extra"/> more bytes of padding in its header copy (as a writer that
     /// aligns the index frame might write it): the index frame moves, the footer follows.</summary>
-    private static string WithMorePadding(string path, string output, int extra)
+    internal static string WithMorePadding(string path, string output, int extra)
     {
         var b = File.ReadAllBytes(path);
         var tail = SpareArchives.TailOf(path);

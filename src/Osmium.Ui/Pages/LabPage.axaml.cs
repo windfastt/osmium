@@ -25,7 +25,7 @@ namespace Osmium.Ui.Pages;
 /// part of what the shell, the host and the self-test call; each completes once the page shows the result.
 /// </summary>
 [LayoutStrict]
-public partial class LabPage : UserControl, IPage
+public partial class LabPage : UserControl, IPage, IStopsOnClose
 {
     internal const string Lede = "Benchmark: compress and decompress a sample with each candidate, verify the round trip, and compare size against speed.";
     /// <summary>The largest sample, in MiB: it is held in memory twice (the data and its round trip).</summary>
@@ -129,6 +129,12 @@ public partial class LabPage : UserControl, IPage
     public HostLink Host { get; }
 
     internal bool Running => _busy;
+
+    /// <summary>Closing the window stops a run, so the closing question names it.</summary>
+    public string? RunningOperation => _busy ? OperationName : null;
+
+    /// <summary>The run's name, in the closing question and in the tray's exit question.</summary>
+    internal const string OperationName = "The Lab run";
     internal IReadOnlyList<LabRow> Results => _rows;
     internal OsmiumList List => _list;
     internal StatTile SmallestTile => _smallest;
@@ -225,7 +231,7 @@ public partial class LabPage : UserControl, IPage
         _cts = cts;
         var ct = cts.Token;
         int run = ++_runId;
-        using var hold = Host.Linger?.Hold("operation");
+        using var operation = Host.BeginOperation(OperationName); // Exit names it; the window process does not linger out
         _rows.Clear();
         _resultsFile = null;
         ShowResults();
@@ -279,7 +285,7 @@ public partial class LabPage : UserControl, IPage
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or ArgumentException or NotSupportedException)
         {
-            if (run == _runId) await Ui.ErrorAsync(DisplayText.Escape(e.Message), "Lab");
+            if (run == _runId) await Ui.ErrorAsync(DisplayText.Message(e.Message), "Lab");
         }
         finally
         {

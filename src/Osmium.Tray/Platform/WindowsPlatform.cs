@@ -46,7 +46,7 @@ internal sealed class WindowsPlatform(TrayWindow window) : ITrayPlatform
 
     public void SetBusy(bool busy, PriorityLevel priority, bool keepAwake)
     {
-        if (keepAwake) Native.SetThreadExecutionState(busy ? Native.EsContinuous | Native.EsSystemRequired : Native.EsContinuous);
+        Native.SetThreadExecutionState(KeepAwake.ExecutionState(busy, keepAwake));
         try
         {
             Process.GetCurrentProcess().PriorityClass = busy
@@ -61,4 +61,13 @@ internal sealed class WindowsPlatform(TrayWindow window) : ITrayPlatform
     public void ApplyMenuTheme() => DarkMenus.Apply();
 
     public void ShowError(string text) => Native.MessageBox(0, text, "Osmium", Native.MbOk | Native.MbIconError | Native.MbSetForeground);
+}
+
+/// <summary>The keep-awake request as data, the same on every system (only <see cref="WindowsPlatform"/> sends it).</summary>
+internal static class KeepAwake
+{
+    /// <summary>The execution state to ask Windows for: the system stays awake only while busy with Keep awake on;
+    /// every other call clears that request (the queue emptied, or Keep awake was turned off during a job).</summary>
+    internal static uint ExecutionState(bool busy, bool keepAwake) =>
+        busy && keepAwake ? Native.EsContinuous | Native.EsSystemRequired : Native.EsContinuous;
 }

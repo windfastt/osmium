@@ -67,6 +67,48 @@ public class DetectionTests
         Assert.Equal(expected, ArchiveSources.Detect(renamed));
     }
 
+    /// <summary>A Zstandard skippable frame holding <paramref name="size"/> bytes, as pzstd writes before each frame.</summary>
+    private static byte[] Skippable(int size, uint magic = 0x184D2A50)
+    {
+        var f = new byte[8 + size];
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(f, magic);
+        System.Buffers.Binary.BinaryPrimitives.WriteUInt32LittleEndian(f.AsSpan(4), (uint)size);
+        return f;
+    }
+
+    [Fact]
+    public void AZstdFileThatStartsWithSkippableFramesOpens()
+    {
+        using var t = new TempDir();
+        var text = ForeignData.Text(5000);
+        string zst = ForeignData.Write(t, "a.zst", [.. Skippable(4), .. Skippable(0, 0x184D2A5F), .. ForeignData.Zstd(text)]);
+        Assert.Equal(ArchiveKind.Zstd, ArchiveSources.Detect(zst));
+        using (var s = ArchiveSources.Open(zst, null, CancellationToken.None))
+        {
+            var r = s.Extract(t.Sub("zst"), new ArchiveExtractRequest(), null, CancellationToken.None);
+            Assert.Equal(1, r.FilesOk);
+            Assert.Equal(text, File.ReadAllBytes(Directory.GetFiles(t.Sub("zst")).Single()));
+        }
+
+        string tarZst = ForeignData.Write(t, "a.tar.zst", [.. Skippable(4), .. ForeignData.Zstd(ForeignData.Tar(Tree))]);
+        Assert.Equal(ArchiveKind.Tar, ArchiveSources.Detect(tarZst));
+        using (var s = ArchiveSources.Open(tarZst, null, CancellationToken.None))
+        {
+            var r = s.Extract(t.Sub("tar"), new ArchiveExtractRequest(), null, CancellationToken.None);
+            Assert.Equal(2, r.FilesOk);
+            Assert.Equal(Tree[0].Item2, File.ReadAllBytes(Path.Combine(t.Sub("tar"), "a", "one.txt")));
+        }
+    }
+
+    [Fact]
+    public void SkippableFramesWithNoZstdFrameAreNoArchive()
+    {
+        using var t = new TempDir();
+        Assert.Null(ArchiveSources.Detect(ForeignData.Write(t, "only.zst", [.. Skippable(4), .. Skippable(10)])));
+        // A skippable frame that claims more than the file holds.
+        Assert.Null(ArchiveSources.Detect(ForeignData.Write(t, "short.zst", [.. Skippable(4)[..8], 1, 2])));
+    }
+
     [Fact]
     public void RandomDataAndEmptyFilesAreNoArchive()
     {
@@ -124,7 +166,7 @@ public class DetectionTests
         {
             var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), data, CodecContext.None);
             int frame = w.WriteBlock(desc, BlockBody.Hash128(data), payload, data.Length);
-            w.Finish([new ArchiveEntry { Path = "a.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }]);
+            w.Finish([new ArchiveEntry { Path = "a.txt", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data) }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
         var bytes = File.ReadAllBytes(path);
@@ -134,6 +176,19 @@ public class DetectionTests
         // With the footer gone too, nothing says it is one.
         File.WriteAllBytes(path, bytes[..^32]);
         Assert.Null(ArchiveSources.Detect(path));
+    }
+
+    public static TheoryData<string> OtherHeads() => ["zip", "tar", "tar.gz", "gz", "7z"];
+
+    [Theory]
+    [MemberData(nameof(OtherHeads))]
+    public void AnotherFormatFollowedByAnOsaIsTheOtherFormat(string kind)
+    {
+        using var t = new TempDir();
+        string osa = SpareArchives.Write(t.Sub("a.osa"), SpareArchives.Files(2, 500));
+        byte[] head = kind == "7z" ? File.ReadAllBytes(ForeignData.Fixture("7z", "copy.7z")) : Make(kind);
+        string path = ForeignData.Write(t, "joined.bin", [.. head, .. File.ReadAllBytes(osa)]);
+        Assert.NotEqual(ArchiveKind.Osa, ArchiveSources.Detect(path));
     }
 
     [Theory]

@@ -28,10 +28,17 @@ public static class ArchiveSources
 
     /// <summary>The kind of archive the file holds, judged by its content; null when it is none Osmium reads. A TAR
     /// inside gzip, bzip2, xz or Zstandard is <see cref="ArchiveKind.Tar"/>; an .osa with a damaged header is still an
-    /// .osa when its footer is valid; the name only breaks one tie (an old-style TAR without the "ustar" mark).</summary>
+    /// .osa when its footer is valid and its head is no other format; the name only breaks one tie (an old-style TAR
+    /// without the "ustar" mark).</summary>
     /// <exception cref="IOException">The file cannot be read (also <see cref="UnauthorizedAccessException"/>).</exception>
     /// <exception cref="NotSupportedException">A RAR or multi-volume ZIP archive, which this version cannot read.</exception>
     public static ArchiveKind? Detect(string path) => FormatSniffer.Sniff(path, ImportLimits.Default)?.Kind;
+
+    private static readonly AsyncLocal<Action<string>?> OpenedSeam = new();
+
+    /// <summary>For tests (this async flow only): called with the archive's path as soon as a source has opened it, as
+    /// another program could move it away and put another file in its place then.</summary>
+    internal static Action<string>? OpenedOverride { get => OpenedSeam.Value; set => OpenedSeam.Value = value; }
 
     /// <summary>Opens an archive for listing, testing and extracting.</summary>
     /// <exception cref="NotSupportedException">The file is not an archive Osmium can read.</exception>

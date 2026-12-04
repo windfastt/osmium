@@ -8,7 +8,7 @@ namespace Osmium.Cli.Tests;
 [Collection(ConsoleCollection.Name)]
 public sealed class PasswordOptionTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-cli-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-cli-");
 
     public PasswordOptionTests()
     {
@@ -19,7 +19,7 @@ public sealed class PasswordOptionTests : IDisposable
     public void Dispose()
     {
         Cli.StandardInputOverride = null;
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);

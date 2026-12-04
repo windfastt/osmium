@@ -71,7 +71,7 @@ public class SampleFilesTests
     [Fact]
     public void OsmiumDetectsWhatEachFileIs()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "osm-sample-" + Guid.NewGuid().ToString("N")[..6]);
+        var dir = TestFolder.Create("osm-sample-");
         try
         {
             var paths = SampleFiles.Write(dir, "MIT License");
@@ -90,6 +90,6 @@ public class SampleFilesTests
             Assert.Equal(CompatClass.Text, Sniffer.Analyze(Path.Combine(dir, SampleFiles.Notes)).Class);
             Assert.Contains(Sniffer.Analyze(Path.Combine(dir, SampleFiles.Measurements)).Class, new[] { CompatClass.Text, CompatClass.Structured });
         }
-        finally { Directory.Delete(dir, recursive: true); }
+        finally { TestFolder.Delete(dir); }
     }
 }

@@ -9,6 +9,7 @@ using Avalonia.Threading;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
 using Osmium.Desktop.Text;
+using Osmium.Desktop.Watch;
 using Osmium.Ui.Controls;
 using Osmium.Ui.Host;
 using Osmium.Ui.Pages.Parts;
@@ -44,6 +45,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
     private readonly TextBlock _applyBlocked = PageParts.Caption();
     private readonly DispatcherTimer _searchDelay = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private readonly DispatcherTimer _savedTimer = new() { Interval = TimeSpan.FromSeconds(4) };
+    private readonly Banner _loadProblems = new() { Kind = BannerKind.Warning, Live = true, IsVisible = false, Margin = new Thickness(0, 0, 12, 16) };
     private readonly Card _watchCard;
     private readonly OsmiumList _watchList = new() { ListName = "Watched folders", MinHeight = 160, Height = 200 };
 
@@ -141,8 +143,10 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
 
         var right = new DockPanel();
         DockPanel.SetDock(top, Dock.Top);
+        DockPanel.SetDock(_loadProblems, Dock.Top);
         DockPanel.SetDock(_unsavedBar, Dock.Bottom);
         right.Children.Add(top);
+        right.Children.Add(_loadProblems);
         right.Children.Add(_unsavedBar);
         right.Children.Add(_scroll);
 
@@ -174,6 +178,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
         host.WatchFolders.Changed += FillWatch;
         DetachedFromVisualTree += (_, _) => { _searchDelay.Stop(); _savedTimer.Stop(); };
         _categories.SelectedIndex = 0;
+        ShowLoadProblems();
         UpdateUnsaved();
     }
 
@@ -263,6 +268,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
     /// </summary>
     private void OnSettingsChanged()
     {
+        ShowLoadProblems();
         var current = Host.Settings.Current;
         var before = SettingReflector.Describe(_saved).ToDictionary(d => d.Key, StringComparer.Ordinal);
         var changed = SettingReflector.Describe(current).Where(d => !before.TryGetValue(d.Key, out var b) || !Same(b.Get(), d.Get()))
@@ -280,6 +286,31 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
     }
 
     private bool _keySetSeen, _rendered;
+
+    /// <summary>What the last load of settings.json repaired or could not use (a damaged or unreadable file, a value
+    /// that could not be read, one out of range), in a warning banner at the top of the settings; hidden when nothing.
+    /// It is a live region, so a screen reader announces it when it appears, and its name is the whole text.</summary>
+    private void ShowLoadProblems()
+    {
+        var warnings = Host.Settings.Warnings;
+        string text = LoadProblemsText(warnings);
+        if (_loadProblems.Text != text) _loadProblems.Text = text;
+        _loadProblems.IsVisible = warnings.Count > 0;
+    }
+
+    /// <summary>The banner's text: a lead line, then each warning on a line of its own, at most 20 of them.</summary>
+    internal static string LoadProblemsText(IReadOnlyList<string> warnings)
+    {
+        if (warnings.Count == 0) return "";
+        const int Most = 20;
+        var lines = new List<string> { warnings.Count == 1 ? "When the settings were loaded:" : $"When the settings were loaded ({warnings.Count} notes):" };
+        lines.AddRange(warnings.Take(Most).Select(w => "• " + Core.Text.DisplayText.Message(w)));
+        if (warnings.Count > Most) lines.Add($"… and {warnings.Count - Most} more; the log has them all.");
+        return string.Join("\n", lines);
+    }
+
+    /// <summary>The banner with the load problems; for tests and the self-test.</summary>
+    internal Banner LoadProblems => _loadProblems;
 
     private static bool SameValue(string key, OsmiumSettings a, OsmiumSettings b)
     {
@@ -341,6 +372,7 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
             new OsmiumListColumn<WatchFolderConfig>("Profile", f => Humanize.Words(f.Profile.ToString()), (a, b) => a.Profile.CompareTo(b.Profile), ColumnClass.Text, 100),
             new OsmiumListColumn<WatchFolderConfig>("Settle (s)", f => f.SettleSeconds.ToString(System.Globalization.CultureInfo.CurrentCulture), (a, b) => a.SettleSeconds.CompareTo(b.SettleSeconds), ColumnClass.Number, 90),
             on,
+            new OsmiumListColumn<WatchFolderConfig>("State", WatchState, (a, b) => string.Compare(WatchState(a), WatchState(b), StringComparison.CurrentCulture), ColumnClass.Text, 160),
         ];
         var add = PageParts.Button("Add folder…", () => _ = AddWatchFolderAsync());
         _watchList.EmptyState = new EmptyState { Glyph = "Folder", Title = "No watched folders", Hint = "Files that appear in a watched folder are compressed once they stop changing.", ActionText = "Add folder…" };
@@ -378,9 +410,27 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
         MarkEdited(SettingsEdits.WatchFolders);
     }
 
+    /// <summary>What the tray says a watched folder is doing (watching, or why not); empty until it says.</summary>
+    internal string WatchState(WatchFolderConfig f) => Host.WatchFolders.StateOf(f.Path)?.Status ?? "";
+
     private async Task AddWatchFolderAsync()
     {
         if (await Ui.PickFolderAsync("Add a watched folder") is not { } folder) return;
+        await AddWatchFolderAsync(folder);
+    }
+
+    /// <summary>Adds <paramref name="folder"/> to the list: refused when it is listed already, and only after asking when
+    /// it lies inside a watched folder or one lies inside it.</summary>
+    internal async Task AddWatchFolderAsync(string folder)
+    {
+        var (refusal, warning) = WatchFolderEngine.CheckNew(_working.Watch.Folders, folder);
+        if (refusal is not null)
+        {
+            await Ui.ErrorAsync(refusal, "Folder not added");
+            return;
+        }
+        if (warning is not null && !await Ui.AskAsync(warning + "\n\nAdd it anyway?", "Add", "Cancel", "Folder inside a watched folder"))
+            return;
         _working.Watch.Folders.Add(new WatchFolderConfig { Path = folder, Profile = _working.Compression.Profile });
         FillWatch();
         MarkEdited(SettingsEdits.WatchFolders);
