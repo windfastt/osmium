@@ -4,9 +4,10 @@ Osmium is licensed under the MIT License (see `LICENSE`). Its own code — the O
 filters, the `.osa` container, the planner, the cluster protocol, the command-line tool and the Windows app — is
 original. Osmium CM uses techniques from the PAQ/lpaq family of compressors but contains no code from them.
 
-The Osmium downloads also contain the third-party software listed below, used unmodified. Each entry gives the
-version that ships, where it comes from, its license, and the license text. Every distribution (installer, portable
-ZIP, command-line executable) carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
+The Osmium downloads also contain the third-party software listed below. The libraries, runtimes and Inno Setup are
+used unmodified; the fonts are modified versions (see "Fonts"). Each entry gives the version that ships, where it
+comes from, its license, and the license text. Every distribution (installer, portable ZIP, command-line executable)
+carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
 
 | Component | Version | Used for | License |
 |---|---|---|---|
@@ -16,7 +17,7 @@ ZIP, command-line executable) carries this file as `THIRD-PARTY-NOTICES.txt`, an
 | System.IO.Hashing | 10.0.15 | XXH3, XXH128 and CRC-32 checksums | MIT |
 | .NET runtime (Microsoft.NETCore.App) | 10.0.15 | Runtime, Brotli, Deflate, AES-GCM, ECDH, HKDF | MIT, plus the notices in `dotnet-THIRD-PARTY-NOTICES.txt` |
 | .NET Windows Desktop runtime (Microsoft.WindowsDesktop.App) | 10.0.15 | Windows Forms user interface | MIT, plus the Windows Forms notices below |
-| Inno Setup | 6 (installer only) | Builds and runs the setup program | Inno Setup License |
+| Inno Setup | 6.7.1 (installer only) | Builds and runs the setup program | Inno Setup License |
 | Avalonia (Avalonia, .Win32, .Skia, .HarfBuzz, .Themes.Fluent, .Remote.Protocol) | 12.2.0 | The window (`Osmium.Window.exe`): controls, layout, Windows platform, drawing and text shaping | MIT |
 | MicroCom.Runtime | 0.11.7 | COM interop used by Avalonia's Windows platform | MIT |
 | SkiaSharp (with `libSkiaSharp.dll`) | 3.119.4 | Drawing in the window | MIT; the native library contains Skia and further components under their own licenses, including the Adobe DNG SDK (see its section) |
@@ -606,11 +607,18 @@ SharpCompress source, applies to all of it. Osmium does not use this code to cre
 
 ### SharpCompress: PPMd (`Compressors/PPMd/I1/`, `Compressors/PPMd/H/`)
 
-`I1/Model.cs`: "This is a port of Dmitry Shkarin's PPMd Variant I Revision 1. Ported by Michael Bone
-(mjbone03@yahoo.com.au)." This is the PPMd codec Osmium uses for 7z/Zip PPMd. `H/` (PPMd variant H, used inside RAR) is
-Dmitry Shkarin's PPMd, through junrar and UnRAR as described in the previous section; UnRAR's acknowledgments
-describe the RAR text algorithm as "based on Dmitry Shkarin PPMII and Dmitry Subbotin carryless rangecoder public domain
-source code". Shkarin's PPMd source is public domain.
+SharpCompress has two PPMd implementations, and Osmium uses both:
+
+- Variant I revision 1 (`I1/`) serves Osmium's own `.osa` method `ppmd` (compressing and decompressing) and PPMd in
+  ZIP archives (method 98, decompressing). `I1/Model.cs` says: "This is a port of Dmitry Shkarin's PPMd Variant I
+  Revision 1. Ported by Michael Bone (mjbone03@yahoo.com.au)." That is the only statement about its origin: no file in
+  `I1/` carries a copyright notice or a license of its own. The port ships inside SharpCompress, under SharpCompress's
+  MIT license above, and Osmium has no other license for it.
+- Variant H (`H/`) serves PPMd in 7z archives (decompressing): SharpCompress reads 7z's five-byte PPMd properties as
+  variant H with 7-Zip's range decoder. The same code decodes RAR's text compression in SharpCompress's RAR reader,
+  which Osmium does not use. It comes through junrar and UnRAR as described in the previous section; its files carry
+  no notice of their own. UnRAR's acknowledgments (`reference/unrar/acknow.txt`) say: "RAR text compression algorithm
+  is based on Dmitry Shkarin PPMII and Dmitry Subbotin carryless rangecoder public domain source code."
 
 ### SharpCompress: LZW (`Compressors/Lzw/LzwStream.cs`)
 
@@ -795,10 +803,11 @@ ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-## Inno Setup (installer only)
+## Inno Setup 6.7.1 (installer only)
 
-https://jrsoftware.org/isinfo.php — the Windows installer is built with Inno Setup, and the setup program contains
-Inno Setup's runtime code.
+https://jrsoftware.org/isinfo.php — the Windows installer is built with Inno Setup 6.7.1, and the setup program
+contains Inno Setup's runtime code. The license below is `license.txt` of Inno Setup 6.7.1 (tag `is-6_7_1` of
+https://github.com/jrsoftware/issrc).
 
 ```
 Inno Setup License
@@ -845,8 +854,8 @@ RAR and 7-Zip are trademarks of their respective owners; Deflate64 and ZIP64 are
 is not affiliated with or endorsed by them. Osmium cannot create RAR archives.
 
 The fonts used on the project website (Anybody, Instrument Sans, Martian Mono) are licensed under the SIL Open Font
-License 1.1, with their license files next to them in `docs/fonts/`. The window ships static subsets of them; see
-"Fonts".
+License 1.1, with their license files next to them in `docs/fonts/`. The window ships modified versions of them
+(static instances, subset to Latin); see "Fonts".
 
 ## Avalonia 12.2.0
 
@@ -4327,10 +4336,13 @@ THE SOFTWARE.
 
 ## Fonts
 
-The window shows Osmium's own words in static, Latin-only subsets of three typefaces from the product page, built by
-`tools/fonts` from the google/fonts repository (the commit and hashes are in `tools/fonts/fonts.json`). They are
-modified versions under the SIL Open Font License 1.1 (no Reserved Font Names); each file keeps its copyright notice,
-and its license text ships next to it.
+The window shows Osmium's own words in static, Latin-only versions of three typefaces from the product page, built by
+`tools/fonts` from the variable fonts in the google/fonts repository (the commit and hashes are in
+`tools/fonts/fonts.json`). Each file is a Modified Version in the license's sense: `tools/fonts` made a static
+instance of the variable font at fixed axis coordinates, subset it to the characters the window's own words use, and
+gave it a family name of its own (for example "Anybody Title"). They are distributed under the SIL Open Font License
+1.1 (the fonts have no Reserved Font Names); each file keeps its copyright notice, and its license text ships next to
+it.
 
 ### Anybody (`AnybodyTitle.ttf`, `AnybodyHeading.ttf`)
 
