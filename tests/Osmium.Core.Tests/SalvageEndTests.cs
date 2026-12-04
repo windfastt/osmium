@@ -83,4 +83,32 @@ public sealed class SalvageEndTests
         Assert.Equal(0, res.UnrecognizedBytes);
         Assert.True(res.Complete);
     }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ANewerWritersHeaderCopyIsFoundAfterTheSpareIndexWhenTheIndexIsDamaged(bool paddingUsed)
+    {
+        using var t = new TempDir();
+        var files = SpareArchives.Files(3, 2500);
+        string path = SpareArchives.Write(t.Sub("a.osa"), files, new OsaWriterOptions { SpareCopies = SpareCopyPolicy.Always });
+        var tail = SpareArchives.TailOf(path);
+        // The index frame is damaged, so the header copy can only be found after the spare copy of the index frame.
+        string damaged = SpareArchives.Damage(path, t.Sub("damaged.osa"), b => b[tail.IndexOffset + 40] ^= 1);
+        string newer = SpareArchives.Damage(damaged, t.Sub("newer.osa"), b =>
+        {
+            var trailer = SpareTrailer.Read(b.AsSpan((int)tail.TrailerOffset, SpareCopies.TrailerSize))!.Value;
+            (trailer with { Flags = 1 }).Write(b.AsSpan((int)tail.TrailerOffset, SpareCopies.TrailerSize));
+            // A newer writer may put something in the padding.
+            if (paddingUsed) b[tail.TrailerOffset - 1] = 0x5A;
+        });
+
+        var expected = Salvage.Run(damaged, t.Sub("out1"), null, null, Ct);
+        var res = Salvage.Run(newer, t.Sub("out2"), null, null, Ct);
+        Assert.True(res.IndexRecovered);
+        Assert.Equal(files.Count, res.FilesRecovered);
+        Assert.True(expected.UnrecognizedBytes > 0);
+        Assert.Equal(expected.UnrecognizedBytes, res.UnrecognizedBytes);
+        Assert.Equal(expected.UnrecognizedRanges, res.UnrecognizedRanges);
+    }
 }

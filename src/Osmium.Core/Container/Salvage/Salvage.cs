@@ -1357,7 +1357,7 @@ internal sealed class SalvageRun : IDisposable
     /// <summary>The intact header copies on either side of the index frame at <paramref name="offset"/>: where each
     /// starts, and its trailer.</summary>
     /// <param name="newerToo">Also a copy whose trailer a newer writer made (a flag or reserved bit set): it is never used
-    /// for its header, but it is part of the archive, not unrecognized data. Its padding is not checked.</param>
+    /// for its header, but it is part of the archive, not unrecognized data. Its padding is not checked, on either side.</param>
     private List<(long Start, SpareTrailer Trailer)> HeaderCopiesBeside(long offset, long frameLength, bool newerToo = false)
     {
         var found = new List<(long Start, SpareTrailer Trailer)>();
@@ -1375,9 +1375,22 @@ internal sealed class SalvageRun : IDisposable
         var window = _src.Read(start + headerLength, (int)Math.Min(SpareCopies.MaxPadding + SpareCopies.TrailerSize, _src.Length - start - headerLength));
         int padding = window.AsSpan().IndexOfAnyExcept((byte)0);
         if (padding < 0 || padding + SpareCopies.TrailerSize > window.Length) return found;
-        if (SpareTrailer.Read(window.AsSpan(padding, SpareCopies.TrailerSize)) is { Newer: false } after
+        if (SpareTrailer.Read(window.AsSpan(padding, SpareCopies.TrailerSize)) is { } after && (!after.Newer || newerToo)
             && after.HeaderLength == headerLength && after.PaddingLength == padding && IsHeaderCopy(start, after))
             found.Add((start, after));
+        else if (newerToo)
+            // A newer writer may use the padding: its trailer is where its padding length says, at a magic.
+            for (int at = padding; at + SpareCopies.TrailerSize <= window.Length; at++)
+            {
+                int next = window.AsSpan(at).IndexOf(SpareCopies.TrailerMagic);
+                if (next < 0 || (at += next) + SpareCopies.TrailerSize > window.Length) break;
+                if (SpareTrailer.Read(window.AsSpan(at, SpareCopies.TrailerSize)) is { Newer: true } newer
+                    && newer.HeaderLength == headerLength && newer.PaddingLength == at && IsHeaderCopy(start, newer))
+                {
+                    found.Add((start, newer));
+                    break;
+                }
+            }
         return found;
     }
 
