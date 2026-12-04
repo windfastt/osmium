@@ -234,21 +234,26 @@ internal sealed class TarSource : ForeignSource
         }
     }
 
-    /// <summary>Selected hard links whose file is not selected are read by one more pass over the archive, up to the
-    /// furthest such file.</summary>
-    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted)
+    /// <summary>Selected hard links whose file this run does not write (not selected, refused, or left alone as already
+    /// there) are read by one more pass over the archive, up to the furthest such file; one whose file it writes is a
+    /// copy of that file, its size again.</summary>
+    protected override long DecodedBeyond(List<ForeignEntry> chosen, ISet<int> counted, IReadOnlySet<int> notWritten)
     {
         var selected = chosen.Select(e => e.Index).ToHashSet();
         var files = new Dictionary<string, int>(StringComparer.Ordinal);
         int furthest = -1;
+        long copies = 0;
         foreach (var e in Entries)
         {
             if (e.HasData && EntryNames.Normalize(e.Path, int.MaxValue, out var own) is null) files[own!] = e.Index;
-            else if (e.Type == EntryType.HardLink && selected.Contains(e.Index) && e.LinkTarget is { } lt
-                && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && files.TryGetValue(target!, out int t) && !selected.Contains(t))
-                furthest = Math.Max(furthest, t);
+            else if (e.Type == EntryType.HardLink && selected.Contains(e.Index) && !notWritten.Contains(e.Index) && e.LinkTarget is { } lt
+                && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && files.TryGetValue(target!, out int t))
+            {
+                if (!selected.Contains(t) || notWritten.Contains(t)) furthest = Math.Max(furthest, t);
+                else copies = LimitGuard.Add(copies, Math.Max(0, Entries[t].Size ?? 0));
+            }
         }
-        long work = 0;
+        long work = copies;
         for (int i = 0; i <= furthest; i++)
             if (Entries[i].HasData) work = LimitGuard.Add(work, Math.Max(0, Entries[i].Size ?? 0));
         return work;

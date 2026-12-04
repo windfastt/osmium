@@ -337,6 +337,31 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void ATarHardLinkToASkippedFileCountsTheSecondPassBeforeTheStart()
+    {
+        // The link's file is already there, so the link is written from a second pass up to that file: twice its
+        // size is decoded, which the rule refuses before anything is written.
+        using var t = new TempDir();
+        const int Size = 4 << 20;
+        string path = P(t, "a.tar.gz");
+        File.WriteAllBytes(path, ForeignData.GZip([
+            .. RawTar.Entry(RawTar.Header("ok.txt", size: 2), Data("ok")),
+            .. RawTar.Entry(RawTar.Header("big.bin", size: Size), new byte[Size]),
+            .. RawTar.Entry(RawTar.Header("hl", '1', link: "big.bin"), []),
+            .. RawTar.End]));
+        long length = new FileInfo(path).Length;
+        // Room for the file once and a half, not twice.
+        var limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 1.5 / length };
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "big.bin"), "already there");
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        Assert.Equal(3, s.Items.Count);
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip, Limits = limits }, null, Ct));
+        Assert.Equal(["big.bin"], Directory.GetFileSystemEntries(dest).Select(Path.GetFileName));
+    }
+
+    [Fact]
     public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
     {
         // With Skip, a file already there is left out of the checks, but never the archive being read: an entry of its
