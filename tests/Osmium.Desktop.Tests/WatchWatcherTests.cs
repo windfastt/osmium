@@ -84,8 +84,9 @@ public sealed class WatchWatcherTests : IDisposable
         return path;
     }
 
+    /// <summary>A file's size and time by its full path, as the file system finds it under any spelling.</summary>
     private (long Size, DateTime Mtime)? Stat(string path) =>
-        _files.Values.SelectMany(l => l).Where(f => f.Path == path).Select(f => ((long Size, DateTime Mtime)?)(f.Size, f.Mtime)).FirstOrDefault();
+        _files.Values.SelectMany(l => l).Where(f => f.Path == Path.GetFullPath(path)).Select(f => ((long Size, DateTime Mtime)?)(f.Size, f.Mtime)).FirstOrDefault();
 
     private (WatchFolderEngine Engine, WatchFolderWatchers Watchers) Start(params WatchFolderConfig[] folders) => Start(null, folders);
 
@@ -952,6 +953,24 @@ public sealed class WatchWatcherTests : IDisposable
         Live(r).Fail("overflow");
         _timers.Advance(TimeSpan.FromSeconds(10));
         Assert.Equal([f], engine.PendingIn(WatchFolderEngine.FolderKey(r.Path)));
+    }
+
+    [Fact]
+    public void AFileDroppedAsGoneUnderAnotherSpellingOfItsPathIsLookedAtAgain()
+    {
+        var a = Folder("a");
+        var f = Add(a, "x.txt", _old);
+        var (engine, _) = Start(a); // f is in the first listing
+        Live(a).Change(Path.Combine(a.Path, "sub", "..", "x.txt")); // the event names it by another spelling
+        Assert.Equal(1, engine.PendingCount);
+        var there = _files[a.Path].ToList();
+        _files[a.Path].Clear();
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        Assert.Empty(engine.Tick(Stat)); // gone
+        _files[a.Path].AddRange(there); // back as it was, and its event is lost
+        Live(a).Fail("overflow");
+        _timers.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal([f], engine.PendingIn(WatchFolderEngine.FolderKey(a.Path)));
     }
 
     [Theory]

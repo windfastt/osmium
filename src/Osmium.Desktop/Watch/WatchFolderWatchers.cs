@@ -149,11 +149,15 @@ public sealed class WatchFolderWatchers : IDisposable
     /// next listing after a failure counts it as new.</summary>
     private void OnVanished(string path) => _host.Post(() =>
     {
+        // The listing names files by their full paths; an event may have used another spelling.
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return; }
         foreach (var f in _folders.Values)
         {
-            if (!WatchFolderEngine.IsBelow(path, f.Key)) continue;
-            if (f.Listing) f.VanishedWhileListing.Add(path);
-            else f.Snapshot?.Remove(path);
+            if (!WatchFolderEngine.IsBelow(full, f.Key)) continue;
+            if (f.Listing) f.VanishedWhileListing.Add(full);
+            else f.Snapshot?.Remove(full);
         }
     });
 
