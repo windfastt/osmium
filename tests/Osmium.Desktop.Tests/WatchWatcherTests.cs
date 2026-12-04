@@ -788,6 +788,59 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void ANewerVersionOfAKeptFileStaysKeptWhenTheOlderOneIsHandedOver()
+    {
+        var a = Folder("a");
+        var b = Folder("b");
+        a.SettleSeconds = 2;
+        b.SettleSeconds = 60;
+        var records = new WatchRecords(RecordsFile, null, () => _timers.Now, WatchRecords.MaxFiles, waitingCap: 2);
+        var (_, watchers) = Start(records, a, b);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        Live(b).Change(Add(b, "x.txt", _old));
+        var f = Add(a, "f.txt", _old);
+        Live(a).Change(f);
+        _timers.Advance(TimeSpan.FromSeconds(30)); // x and f are kept as waiting
+        _posted = [];
+        var taken = new List<string>();
+        watchers.Tick((_, p) => taken.Add(p)); // the first version of f is ready; its job is made a little later
+        Live(b).Change(Add(b, "g.txt", _old));
+        Add(a, "f.txt", _old.AddMinutes(1)); // meanwhile f changes again
+        Live(a).Change(f);
+        _timers.Advance(TimeSpan.FromSeconds(30)); // f is still kept, so the first folder's time moves on
+        var posted = _posted;
+        _posted = null;
+        foreach (var work in posted) work();
+        Assert.Equal([f], taken);
+        _timers.Advance(TimeSpan.FromSeconds(2)); // the records are written soon after
+        watchers.Dispose();
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        var (next, again) = Start(new WatchRecords(RecordsFile), a, b);
+        Assert.Contains(f, next.PendingIn(WatchFolderEngine.FolderKey(a.Path)));
+        _timers.Advance(TimeSpan.FromSeconds(3));
+        again.Tick((_, p) => taken.Add(p));
+        Assert.Equal([f, f], taken); // the newer version, taken once
+    }
+
+    [Fact]
+    public void AWaitingFileWhoseVersionWasHandledIsNotTakenAtStartButANewerOneIs()
+    {
+        var a = Folder("a");
+        var f = Add(a, "f.txt", _old);
+        var records = new WatchRecords(RecordsFile, null, () => _timers.Now);
+        records.Handled(new WatchHandled(f, 100, _old, _timers.Now));
+        records.SetWaiting([f]); // still listed when the records were written
+        records.Save();
+        var (same, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(0, same.PendingCount);
+
+        Add(a, "f.txt", _old.AddMinutes(1));
+        var (newer, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal([f], newer.PendingIn(WatchFolderEngine.FolderKey(a.Path)));
+    }
+
+    [Fact]
     public void AHostileRecordsFileIsCheckedBeforeUse()
     {
         File.WriteAllText(RecordsFile, "{ not json");

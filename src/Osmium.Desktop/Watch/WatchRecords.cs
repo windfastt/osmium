@@ -155,7 +155,9 @@ public sealed class WatchRecords
                 _dirty |= _records.Remove(key);
     }
 
-    /// <summary>A version of a file was handed to a job: it no longer waits.</summary>
+    /// <summary>A version of a file was handed to a job. The file keeps its place among the waiting files until the
+    /// next <see cref="SetWaiting"/> (a newer version of it may still wait); a start-up that finds it listed there
+    /// takes it only when its version differs.</summary>
     public void Handled(WatchHandled version)
     {
         lock (_lock)
@@ -163,7 +165,6 @@ public sealed class WatchRecords
             _handled.Remove(version.Path);
             _handled[version.Path] = version;
             if (_handled.Count > _handledCap) Trim();
-            _waiting.RemoveAll(w => string.Equals(w, version.Path, StringComparison.OrdinalIgnoreCase));
             _dirty = true;
         }
     }
