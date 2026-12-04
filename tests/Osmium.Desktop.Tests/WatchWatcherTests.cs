@@ -368,6 +368,31 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public async Task AnOlderSaveThatFinishesLastDoesNotReplaceANewerOne()
+    {
+        var a = Folder("a");
+        string key = WatchFolderEngine.FolderKey(a.Path);
+        var records = new WatchRecords(RecordsFile);
+        records.Begin(key, _timers.Now);
+        using var serialized = new ManualResetEventSlim();
+        using var go = new ManualResetEventSlim();
+        int calls = 0;
+        records.BeforeWrite = () =>
+        {
+            if (Interlocked.Increment(ref calls) != 1) return;
+            serialized.Set();
+            Assert.True(go.Wait(TimeSpan.FromSeconds(30)));
+        };
+        var older = Task.Run(() => records.Save(), TestContext.Current.CancellationToken); // a background save holds the older state
+        Assert.True(serialized.Wait(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+        records.Handled(key, new WatchHandled(Path.Combine(a.Path, "y.txt"), 1, _old, _timers.Now));
+        records.Save(); // the newer state is written first
+        go.Set();
+        await older.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken);
+        Assert.Single(new WatchRecords(RecordsFile).Get(key)!.Handled);
+    }
+
+    [Fact]
     public void AHostileRecordsFileIsCheckedBeforeUse()
     {
         File.WriteAllText(RecordsFile, "{ not json");

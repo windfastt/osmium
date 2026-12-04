@@ -40,6 +40,8 @@ public sealed class WatchRecords
     private readonly object _lock = new();
     private readonly Dictionary<string, WatchFolderRecord> _records = new(StringComparer.OrdinalIgnoreCase);
     private bool _dirty;
+    private readonly object _writeLock = new();
+    private long _copies, _written;
 
     /// <param name="file">The records' file (<see cref="DefaultFile"/>); null keeps them in memory only.</param>
     /// <param name="log">Receives a line for each failure to read or write, and for each record set right.</param>
@@ -142,21 +144,46 @@ public sealed class WatchRecords
         }
     }
 
-    /// <summary>Writes the records when they changed.</summary>
-    public void Save()
+    /// <summary>Tests: runs after a save took its copy of the records and before it writes it.</summary>
+    internal Action? BeforeWrite { get; set; }
+
+    /// <summary>Writes the records when they changed. Saves are written one at a time, and a save whose copy is older
+    /// than the one already written writes nothing, so the file always ends with the newest records. With
+    /// <paramref name="wait"/>, gives up (and logs it) when another save still writes after that long.</summary>
+    public void Save(TimeSpan? wait = null)
     {
         string json;
+        long version;
         lock (_lock)
         {
             if (!_dirty || _file is null) return;
             _dirty = false;
             json = JsonSerializer.Serialize(_records.Values.ToList(), WatchJson.Default.ListWatchFolderRecord);
+            version = ++_copies;
         }
-        try { AtomicFile.WriteAllText(_file, json); }
+        BeforeWrite?.Invoke();
+        bool entered = false;
+        try
+        {
+            Monitor.TryEnter(_writeLock, wait ?? Timeout.InfiniteTimeSpan, ref entered);
+            if (!entered)
+            {
+                lock (_lock) _dirty = true;
+                _log?.Invoke("watch.json was not written: another save still runs.");
+                return;
+            }
+            if (version <= _written) return;
+            AtomicFile.WriteAllText(_file, json);
+            _written = version;
+        }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             lock (_lock) _dirty = true;
             _log?.Invoke("watch.json could not be written: " + e.Message);
+        }
+        finally
+        {
+            if (entered) Monitor.Exit(_writeLock);
         }
     }
 

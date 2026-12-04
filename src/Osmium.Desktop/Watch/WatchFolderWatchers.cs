@@ -74,6 +74,9 @@ public sealed class WatchFolderWatchers : IDisposable
     /// on their way when it stopped, and clocks that differ slightly).</summary>
     public static readonly TimeSpan Margin = TimeSpan.FromSeconds(10);
 
+    /// <summary>How long stopping waits for a save of the records that still runs.</summary>
+    public static readonly TimeSpan SaveWait = TimeSpan.FromSeconds(5);
+
     private sealed class Folder(string key, WatchFolderConfig config)
     {
         public string Key { get; } = key;
@@ -380,7 +383,7 @@ public sealed class WatchFolderWatchers : IDisposable
         {
             _saveSoon = null;
             var records = _records;
-            _host.Background(records.Save);
+            _host.Background(() => records.Save());
         }));
     }
 
@@ -390,7 +393,7 @@ public sealed class WatchFolderWatchers : IDisposable
         if (_disposed) return;
         Checkpoint();
         var records = _records!;
-        _host.Background(records.Save);
+        _host.Background(() => records.Save());
         _checkpoint = _host.After(CheckpointEvery, CheckpointTick);
     }
 
@@ -412,7 +415,7 @@ public sealed class WatchFolderWatchers : IDisposable
     {
         if (_disposed) return;
         Checkpoint();
-        _records?.Save();
+        _records?.Save(SaveWait); // after any save still running
         _checkpoint?.Dispose();
         _saveSoon?.Dispose();
         foreach (var f in _folders.Values.ToList()) Stop(f);
