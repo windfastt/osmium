@@ -23,9 +23,13 @@ internal static class FreeMemory
 
     /// <summary>
     /// <see cref="Now"/> on Linux, reading files through <paramref name="read"/> (null for a file that cannot be read):
-    /// MemAvailable from /proc/meminfo, and for each cgroup from the process's own up to the root, memory.max minus
-    /// memory.current (cgroup v2) or memory.limit_in_bytes minus memory.usage_in_bytes (v1); "max", or v1's
-    /// page-rounded largest number, is no limit. A cgroup over its limit has 0 left.
+    /// MemAvailable from /proc/meminfo, and for each cgroup from the process's own up to the root, its limit minus its
+    /// working set: memory.max minus memory.current (cgroup v2) or memory.limit_in_bytes minus memory.usage_in_bytes
+    /// (v1), less the inactive file cache in memory.stat (inactive_file, v1's total_inactive_file), as kubelet, docker
+    /// stats and the .NET runtime count it. The usage counts page cache, which a test suite that writes archives fills
+    /// up to the limit; the inactive part is what the kernel reclaims first. Active file pages are not counted as free:
+    /// they may be in use, dirty or mapped, so counting all of "file" would overstate it. "max", or v1's page-rounded
+    /// largest number, is no limit. A cgroup over its limit has 0 left.
     /// </summary>
     public static long? Linux(Func<string, string?> read)
     {
@@ -45,18 +49,28 @@ internal static class FreeMemory
             if (!v2 && !v1) continue;
             string root = v2 ? "/sys/fs/cgroup" : "/sys/fs/cgroup/memory";
             string limitFile = v2 ? "memory.max" : "memory.limit_in_bytes", usageFile = v2 ? "memory.current" : "memory.usage_in_bytes";
+            string inactiveKey = v2 ? "inactive_file" : "total_inactive_file";
             for (string path = parts[2].TrimEnd('/'); ; path = path[..path.LastIndexOf('/')])
             {
                 if (Number(read(root + path + "/" + limitFile)) is { } limit && limit < 1L << 62
                     && Number(read(root + path + "/" + usageFile)) is { } usage)
                 {
-                    long left = Math.Max(0, limit - usage);
+                    long working = Math.Max(0, usage - (Stat(read(root + path + "/memory.stat"), inactiveKey) ?? 0));
+                    long left = Math.Max(0, limit - working);
                     free = free is { } f ? Math.Min(f, left) : left;
                 }
                 if (path.Length == 0) break;
             }
         }
         return free;
+    }
+
+    /// <summary>The value of <paramref name="key"/> in a memory.stat file ("key value" lines), or null.</summary>
+    private static long? Stat(string? text, string key)
+    {
+        foreach (var line in Lines(text))
+            if (line.Split(' ', StringSplitOptions.RemoveEmptyEntries) is [var k, var v] && k == key) return Number(v);
+        return null;
     }
 
     private static string[] Lines(string? text) => text?.Split('\n', StringSplitOptions.RemoveEmptyEntries) ?? [];

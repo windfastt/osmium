@@ -46,4 +46,23 @@ public class FreeMemoryTests
     public void ACgroupLimitAppliesWithoutMemInfo() =>
         Assert.Equal(1L << 20, FreeMemory.Linux(Files(("/proc/self/cgroup", "0::/\n"),
             ("/sys/fs/cgroup/memory.max", "2097152\n"), ("/sys/fs/cgroup/memory.current", "1048576\n"))));
+
+    [Fact]
+    public void InactiveFileCacheInACgroupV2CountsAsFree() =>
+        // 3 GiB used of a 4 GiB limit, but 2 GiB of that is inactive file cache the kernel reclaims: 3 GiB are free.
+        Assert.Equal(3L << 30, FreeMemory.Linux(Files(("/proc/meminfo", MemInfo), ("/proc/self/cgroup", "0::/box\n"),
+            ("/sys/fs/cgroup/box/memory.max", "4294967296\n"), ("/sys/fs/cgroup/box/memory.current", "3221225472\n"),
+            ("/sys/fs/cgroup/box/memory.stat", "anon 1073741824\nfile 2147483648\nactive_file 0\ninactive_file 2147483648\n"))));
+
+    [Fact]
+    public void InactiveFileCacheInACgroupV1CountsAsFree() =>
+        Assert.Equal(3L << 30, FreeMemory.Linux(Files(("/proc/meminfo", MemInfo), ("/proc/self/cgroup", "4:memory:/box\n"),
+            ("/sys/fs/cgroup/memory/box/memory.limit_in_bytes", "4294967296\n"), ("/sys/fs/cgroup/memory/box/memory.usage_in_bytes", "3221225472\n"),
+            ("/sys/fs/cgroup/memory/box/memory.stat", "cache 2147483648\ninactive_file 1\ntotal_cache 2147483648\ntotal_inactive_file 2147483648\n"))));
+
+    [Fact]
+    public void MoreInactiveFileCacheThanUsageLeavesTheWholeLimit() =>
+        Assert.Equal(1L << 30, FreeMemory.Linux(Files(("/proc/self/cgroup", "0::/\n"),
+            ("/sys/fs/cgroup/memory.max", "1073741824\n"), ("/sys/fs/cgroup/memory.current", "1000\n"),
+            ("/sys/fs/cgroup/memory.stat", "inactive_file 5000\n"))));
 }
