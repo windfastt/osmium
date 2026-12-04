@@ -116,6 +116,30 @@ public sealed class TestPendingTests
     }
 
     [Fact]
+    public void ABlockTooLargeToKeepIsCountedWhileItsPiecesAreHashed()
+    {
+        using var t = new TempDir();
+        string path = Alternating(t);
+        int pieces = 0;
+        var uncounted = new List<(long Block, long Used)>();
+        using var r = OsaReader.Open(path);
+        // A quarter of the budget holds no block: each is used, then given back, one at a time.
+        Extractor.Test(r, null, new ExtractOptions
+        {
+            MaxParallelBlocks = 1,
+            MaxPendingBytes = 1,
+            MemoryBudget = 3 * BlockSize,
+            OnVerifyPiece = (block, used) =>
+            {
+                pieces++;
+                if (used < block) uncounted.Add((block, used));
+            },
+        }, null, TestContext.Current.CancellationToken);
+        Assert.True(pieces > 2, $"{pieces} pieces hashed");
+        Assert.Empty(uncounted);
+    }
+
+    [Fact]
     public void AFileVerifiedAfterwardsStillFailsOnADamagedBlock()
     {
         using var t = new TempDir();

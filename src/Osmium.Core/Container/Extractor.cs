@@ -99,6 +99,9 @@ public sealed record ExtractOptions
     internal Action<long>? OnWritten { get; init; }
     /// <summary>Called with a block's frame number and the memory reserved for decoding it (tests).</summary>
     internal Action<int, long>? OnReserve { get; init; }
+    /// <summary>Test: called before each piece of a file verified afterwards is hashed, with the size of the block it
+    /// is in and the memory then counted (tests).</summary>
+    internal Action<long, long>? OnVerifyPiece { get; init; }
     /// <summary>Test: the most bytes of file pieces held until the pieces before them are hashed; null: a quarter of
     /// <see cref="MemoryBudget"/>. A file that would hold more is verified afterwards, one block at a time.</summary>
     internal long? MaxPendingBytes { get; init; }
@@ -482,6 +485,7 @@ public static class Extractor
             long decoded = 0, mayDecode = 4 * (f.Entry.Size + f.Entry.Segments.Select(s => s.Frame).Distinct().Sum(k => reader.Blocks[k].RawSize));
             int rawFrame = -1;
             byte[]? raw = null;
+            MemoryGate.Lease? passing = null; // a block too large to keep, counted while its pieces are hashed
             try
             {
                 foreach (var seg in f.Entry.Segments)
@@ -489,6 +493,10 @@ public static class Extractor
                     if (seg.Frame != rawFrame)
                     {
                         rawFrame = seg.Frame;
+                        // The block the pieces leave is no longer held, counted or not, while the next one decodes.
+                        raw = null;
+                        passing?.Dispose();
+                        passing = null;
                         if (keptAt.TryGetValue(seg.Frame, out var hit))
                         {
                             kept.Remove(hit);
@@ -512,7 +520,7 @@ public static class Extractor
                                 lease.Dispose();
                                 throw;
                             }
-                            if (raw.Length > keepAtMost) lease.Dispose();
+                            if (raw.Length > keepAtMost) passing = lease.Keep(raw.Length);
                             else
                             {
                                 while (kept.Count > 0 && keptBytes + raw.Length > keepAtMost) Drop(kept.Last!);
@@ -521,6 +529,7 @@ public static class Extractor
                             }
                         }
                     }
+                    options.OnVerifyPiece?.Invoke(raw!.Length, budget.Used);
                     hash.Append(raw.AsSpan((int)seg.Offset, (int)seg.Length));
                 }
             }
@@ -531,6 +540,7 @@ public static class Extractor
             }
             finally
             {
+                passing?.Dispose();
                 while (kept.Count > 0) Drop(kept.First!);
             }
             f.Running = hash;
