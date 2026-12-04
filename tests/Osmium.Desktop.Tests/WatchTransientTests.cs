@@ -195,6 +195,34 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void ChangedFolderOptionsApplyToWaitingFilesAndToTheRunningWatcher()
+    {
+        // The watcher was made with the folder's old options; the settings are then replaced as a whole.
+        var old = Folder("w");
+        var settings = Watching(old);
+        var e = new WatchFolderEngine(() => _now, _ => true) { Settings = () => settings };
+        e.Touch(old, In(old, "a.txt"), 10, _mtime);
+        e.Touch(old, In(old, "b.log"), 10, _mtime);
+        var current = Folder("w");
+        current.SettleSeconds = 30;
+        current.Exclude = "*.log";
+        current.Profile = ProfileName.Ultra;
+        current.OutputSubfolder = "archives";
+        settings = Watching(current);
+
+        _now = _now.AddSeconds(11);
+        Assert.Empty(e.Tick(_ => (10, _mtime))); // the new settle time
+        _now = _now.AddSeconds(20);
+        var ready = Assert.Single(e.Tick(_ => (10, _mtime)));
+        Assert.Equal(In(current, "a.txt"), ready.Path);
+        Assert.Same(current, ready.Config); // its profile and output folder are the new ones
+        Assert.Equal(0, e.PendingCount);    // b.log is excluded now
+
+        e.Touch(old, In(old, "c.log"), 10, _mtime); // the running watcher's event
+        Assert.Equal(0, e.PendingCount);
+    }
+
+    [Fact]
     public void AFolderRemovedFromTheSettingsDropsItsPendingFiles()
     {
         var c = Folder("w");

@@ -186,13 +186,16 @@ public sealed class WatchFolderEngine
         return best;
     }
 
-    /// <summary>The folder <paramref name="c"/>'s watcher may take an event about <paramref name="path"/> (no nested
-    /// folder is more specific), and that folder runs now.</summary>
-    private bool Owns(WatchFolderConfig c, string path)
+    /// <summary>The folder's options in effect for an event about <paramref name="path"/> that the watcher of
+    /// <paramref name="c"/> saw: the current settings' entry for that folder (the settings are replaced as a whole, so the
+    /// watcher's own copy may be old), or null when the folder may not take it (a nested folder is more specific, the
+    /// folder is off or gone, or watching is off or paused).</summary>
+    private WatchFolderConfig? Current(WatchFolderConfig c, string path)
     {
         var s = Settings?.Invoke();
-        if (s is null) return c.Enabled;
-        return s.Watch.Enabled && !PausedFor(s) && StillConfigured(s, c, path);
+        if (s is null) return c.Enabled ? c : null;
+        if (!s.Watch.Enabled || PausedFor(s)) return null;
+        return Owner(s, c, path);
     }
 
     private static bool SameFolder(WatchFolderConfig a, WatchFolderConfig b) => string.Equals(Key(a.Path), Key(b.Path), StringComparison.OrdinalIgnoreCase);
@@ -200,9 +203,8 @@ public sealed class WatchFolderEngine
     /// <summary>Called for every file-system event (created/changed/renamed).</summary>
     public void Touch(WatchFolderConfig c, string path, long size, DateTime mtime)
     {
-        if (!c.Enabled || !Accepts(c, path)) return;
         if (Settings?.Invoke() is { } st && st.Watch.Enabled && PausedFor(st)) { Announce(c.Path); return; }
-        if (!Owns(c, path)) return;
+        if (Current(c, path) is not { } current || !Accepts(current, path)) return;
         if (IsBusy?.Invoke(path) == true) return;
         lock (_lock)
         {
@@ -214,7 +216,7 @@ public sealed class WatchFolderEngine
             }
             // Removed and added again, so the key keeps the latest casing of a renamed file.
             _pending.Remove(path);
-            _pending[path] = new PendingFile(c, path, _now(), size, mtime);
+            _pending[path] = new PendingFile(current, path, _now(), size, mtime);
         }
     }
 
@@ -237,12 +239,15 @@ public sealed class WatchFolderEngine
         lock (_lock)
         {
             var now = _now();
-            foreach (var (key, p) in _pending.ToList())
+            foreach (var (key, entry) in _pending.ToList())
             {
-                if (s is not null && (!s.Watch.Enabled || PausedFor(s) || !StillConfigured(s, p.Config, p.Path)))
+                var p = entry;
+                if (s is not null)
                 {
-                    _pending.Remove(key);
-                    continue;
+                    // The folder's options as they are now: a file waiting keeps no old ones.
+                    var current = !s.Watch.Enabled || PausedFor(s) ? null : Owner(s, p.Config, p.Path);
+                    if (current is null || !Accepts(current, p.Path)) { _pending.Remove(key); continue; }
+                    if (!ReferenceEquals(current, p.Config)) _pending[key] = p = p with { Config = current };
                 }
                 // A clock that stepped back counts as a fresh change, so the file still waits a whole settle time.
                 if (now < p.LastChange) { _pending[key] = p with { LastChange = now }; continue; }
@@ -287,10 +292,12 @@ public sealed class WatchFolderEngine
         return ready;
     }
 
-    private static bool StillConfigured(OsmiumSettings s, WatchFolderConfig c, string path)
+    /// <summary>The current entry of <paramref name="c"/>'s folder when it is the most specific configured folder of
+    /// <paramref name="path"/> and on; otherwise null.</summary>
+    private static WatchFolderConfig? Owner(OsmiumSettings s, WatchFolderConfig c, string path)
     {
         var owner = MostSpecific(s.Watch.Folders, path);
-        return owner is not null && owner.Enabled && (ReferenceEquals(owner, c) || SameFolder(owner, c));
+        return owner is not null && owner.Enabled && (ReferenceEquals(owner, c) || SameFolder(owner, c)) ? owner : null;
     }
 
     private void Remember(string path, (long, DateTime) version)
