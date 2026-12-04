@@ -186,6 +186,21 @@ public sealed class StagingRecoveryTests : IDisposable
     }
 
     [Fact]
+    public void APathIsInsideADriveRootButNotInsideAPrefixTwin()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(_root))!; // "/" here, such as "C:\" on Windows
+        string staging = Path.Combine(root, ExtractTarget.NewStagingName());
+        Assert.True(StagingRecords.IsInside(staging, root));
+        Assert.True(StagingRecords.IsInside(Path.Combine(root, "x", "a.txt"), root));
+        Assert.False(StagingRecords.IsInside(root, root));
+        string x = Path.Combine(root, "x");
+        Assert.True(StagingRecords.IsInside(Path.Combine(x, "a.txt"), x));
+        Assert.False(StagingRecords.IsInside(Path.Combine(root, "x-y", "a.txt"), x));
+        Assert.False(StagingRecords.IsInside(Path.Combine(root, "x-y"), x));
+        Assert.Null(StagingRecords.Problem(new StagingRecord("r", staging, Path.Combine(root, "a.osa"), root, Guid.NewGuid(), DateTime.UtcNow)));
+    }
+
+    [Fact]
     public void AStagingFolderThatIsALinkIsDropped()
     {
         string target = Path.Combine(_root, "Target");

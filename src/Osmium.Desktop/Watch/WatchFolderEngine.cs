@@ -265,13 +265,7 @@ public sealed class WatchFolderEngine
 
     /// <summary>Whether <paramref name="inner"/> lies below <paramref name="outer"/> (full paths; <paramref name="outer"/>
     /// may end in a separator, as a drive's root does).</summary>
-    public static bool IsBelow(string inner, string outer) => Below(inner, outer);
-
-    private static bool Below(string inner, string outer)
-    {
-        string prefix = Path.EndsInDirectorySeparator(outer) ? outer : outer + Path.DirectorySeparatorChar;
-        return inner.Length > prefix.Length && inner.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsBelow(string inner, string outer) => Archives.PathContainment.IsBelowByName(outer, inner);
 
     /// <summary>Whether <paramref name="folder"/> may be added to <paramref name="folders"/>: refused when it is listed
     /// already; a warning when it lies inside a watched folder that includes its subfolders, or a watched folder lies
@@ -286,9 +280,9 @@ public sealed class WatchFolderEngine
         foreach (var f in listed)
         {
             string other = Key(f.Path);
-            if (f.IncludeSubfolders && Below(key, other))
+            if (f.IncludeSubfolders && IsBelow(key, other))
                 return (null, $"{folder} is inside {f.Path}, which is also watched. Its files will be compressed with the settings of {folder}, not those of {f.Path}.");
-            if (Below(other, key))
+            if (IsBelow(other, key))
                 return (null, $"{f.Path}, which is also watched, is inside {folder}. Its files will still be compressed with the settings of {f.Path}.");
         }
         return (null, null);
