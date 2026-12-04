@@ -190,7 +190,7 @@ public sealed class WatchRecords
     }
 
     /// <summary>The files that wait to be taken now: those listed already keep their place, in their order, and the
-    /// others follow while there is room (at most <see cref="MaxFiles"/> are kept). Returns the files kept.</summary>
+    /// others follow in ordinal order while there is room (at most <see cref="MaxFiles"/> are kept). Returns the files kept.</summary>
     public IReadOnlySet<string> SetWaiting(IEnumerable<string> waiting)
     {
         var live = new HashSet<string>(waiting, StringComparer.OrdinalIgnoreCase);
@@ -198,7 +198,7 @@ public sealed class WatchRecords
         {
             var now = _waiting.Where(live.Contains).ToList();
             var kept = new HashSet<string>(now, StringComparer.OrdinalIgnoreCase);
-            foreach (var path in live)
+            foreach (var path in live.Where(p => !kept.Contains(p)).OrderBy(p => p, StringComparer.Ordinal))
             {
                 if (now.Count >= _waitingCap) break;
                 if (kept.Add(path)) now.Add(path);

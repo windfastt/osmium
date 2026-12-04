@@ -791,7 +791,7 @@ public sealed class WatchWatcherTests : IDisposable
     public void ANewerVersionOfAKeptFileStaysKeptWhenTheOlderOneIsHandedOver()
     {
         var a = Folder("a");
-        var b = Folder("b");
+        var b = Folder("0"); // its files' paths sort before f's: new waiting files are kept in that order
         a.SettleSeconds = 2;
         b.SettleSeconds = 60;
         var records = new WatchRecords(RecordsFile, null, () => _timers.Now, WatchRecords.MaxFiles, waitingCap: 2);
