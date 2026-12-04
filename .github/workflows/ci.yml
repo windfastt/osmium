@@ -298,6 +298,14 @@ jobs:
         shell: pwsh
         run: ./build/publish.ps1 -Arch $env:ARCH -Version $env:VER
 
+      # The setup program on this runner: per user, for all users (refused outside Program Files, replacing a per-user
+      # copy, firewall rules on and off) and silently as SYSTEM while Osmium runs; then uninstalled.
+      - name: Installer tests
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        timeout-minutes: 20
+        run: ./build/installer-tests.ps1 -Setup (Get-Item "artifacts/installer/Osmium-$env:VER-win-x64-setup.exe").FullName
+
       # Every executable says the version of this run, and THIRD-PARTY-NOTICES.md names the .NET runtime the downloads
       # ship (a warning on ordinary runs, an error when releasing).
       - name: The build carries its version and the notices name its runtime

@@ -164,3 +164,5 @@ Get-Process -Name 'Osmium.App' -ErrorAction SilentlyContinue | Stop-Process -For
 
 if ($failures.Count -gt 0) { throw "$($failures.Count) installer check(s) failed:`n$($failures -join "`n")" }
 Write-Host 'All installer checks passed.'
+# The step's result is the checks above, not the exit code of the last program a check ran on purpose.
+exit 0
