@@ -139,7 +139,16 @@ public sealed class WatchFolderWatchers : IDisposable
         _list = list ?? ListFolder;
         _stat = stat ?? Eligible;
         if (records is not null) _carried.UnionWith(records.Waiting);
+        _engine.Vanished += OnVanished;
     }
+
+    /// <summary>A file that waited is gone (any thread): should it come back unchanged while its event is lost, the
+    /// next listing after a failure counts it as new.</summary>
+    private void OnVanished(string path) => _host.Post(() =>
+    {
+        foreach (var f in _folders.Values)
+            if (path.StartsWith(f.Key + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) f.Snapshot?.Remove(path);
+    });
 
     /// <summary>How many folders have a running watcher.</summary>
     public int Running => _folders.Values.Count(f => f.Watcher is not null);
@@ -224,23 +233,31 @@ public sealed class WatchFolderWatchers : IDisposable
         _host.Background(() =>
         {
             var gone = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var away = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (var path in mine)
             {
-                if (_stat(path) is not { } st || records?.WasHandled(path, st.Size, st.Mtime) == true) { gone.Add(path); continue; }
+                if (_stat(path) is not { } st)
+                {
+                    // Not found: gone, unless the folder cannot be reached now; then it is offered again later.
+                    (_engine.CanReach(cfg) ? gone : away).Add(path);
+                    continue;
+                }
+                if (records?.WasHandled(path, st.Size, st.Mtime) == true) { gone.Add(path); continue; }
                 _engine.Touch(cfg, path, st.Size, st.Mtime);
             }
             // Until now the files were listed as waiting by the records; from now on the engine lists those it took.
-            _host.Post(() => Offered(f, mine, gone));
+            _host.Post(() => Offered(f, mine, gone, away));
         });
     }
 
-    private void Offered(Folder f, List<string> offered, HashSet<string> gone)
+    private void Offered(Folder f, List<string> offered, HashSet<string> gone, HashSet<string> away)
     {
         var s = _settings();
         bool again = false;
         foreach (var path in offered)
         {
             _offered.Remove(path);
+            if (away.Contains(path)) continue; // still carried: offered when the folder's watcher starts again
             if (!gone.Contains(path) && !_engine.Holds(path) && OwnerKey(s, path) is { } owner
                 && !string.Equals(owner, f.Key, StringComparison.OrdinalIgnoreCase))
             {
@@ -251,7 +268,7 @@ public sealed class WatchFolderWatchers : IDisposable
             _carried.Remove(path);
         }
         if (again) Offer();
-        if (offered.Count > gone.Count) _host.Wake();
+        if (offered.Count > gone.Count + away.Count) _host.Wake();
     }
 
     private void Stop(Folder f)
@@ -511,6 +528,7 @@ public sealed class WatchFolderWatchers : IDisposable
         Checkpoint();
         var records = _records!;
         _host.Background(() => records.Save());
+        Offer(); // waiting files of a folder that was away are tried again
         _checkpoint = _host.After(CheckpointEvery, CheckpointTick);
     }
 
@@ -557,6 +575,7 @@ public sealed class WatchFolderWatchers : IDisposable
         _checkpoint?.Dispose();
         _saveSoon?.Dispose();
         foreach (var f in _folders.Values.ToList()) Stop(f);
+        _engine.Vanished -= OnVanished;
         _disposed = true;
     }
 

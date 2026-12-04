@@ -68,6 +68,22 @@ public sealed class WatchFolderEngine
     /// <summary>True for paths a running job writes (and for a while after it ended): never taken.</summary>
     public Func<string, bool>? IsBusy { get; init; }
 
+    /// <summary>Whether a watch folder can be reached now (a network folder may be away for a while); by default whether
+    /// it exists.</summary>
+    public Func<string, bool>? FolderReachable { get; init; }
+
+    /// <summary>Whether <paramref name="c"/>'s folder can be reached now: a file that cannot be found there is not
+    /// known to be gone.</summary>
+    public bool CanReach(WatchFolderConfig c)
+    {
+        try { return FolderReachable?.Invoke(c.Path) ?? Directory.Exists(c.Path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return false; }
+    }
+
+    /// <summary>A file that waited was dropped because it is gone from a folder that can be reached (raised on the
+    /// thread that ticks).</summary>
+    public event Action<string>? Vanished;
+
     /// <summary>Raised once per folder per session when it first pauses because encryption is on (the tray logs it and
     /// shows one balloon); with the folder and the state text.</summary>
     public event Action<string, string>? Paused;
@@ -396,24 +412,29 @@ public sealed class WatchFolderEngine
         }
 
         // The file system is asked outside the lock: watcher events go on meanwhile.
-        var checkedFiles = new List<(PendingFile File, (long Size, DateTime Mtime)? Stat, bool Free, bool Busy)>();
+        var checkedFiles = new List<(PendingFile File, (long Size, DateTime Mtime)? Stat, bool Free, bool Busy, bool Away)>();
         foreach (var p in due)
         {
             var st = stat(p.Path);
             bool busy = st is not null && IsBusy?.Invoke(p.Path) == true;
             bool free = st is not null && !busy && st.Value.Size == p.Size && st.Value.Mtime == p.Mtime && st.Value.Size >= p.Config.MinSize && _probe(p.Path);
-            checkedFiles.Add((p, st, free, busy));
+            // Not found: gone, unless its folder cannot be reached now (a network folder that is away for a while).
+            bool away = st is null && !CanReach(p.Config);
+            checkedFiles.Add((p, st, free, busy, away));
         }
 
         var ready = new List<(WatchFolderConfig, string)>();
+        var vanished = new List<string>();
         lock (_lock)
         {
             var now = _now();
-            foreach (var (p, st, free, busy) in checkedFiles)
+            foreach (var (p, st, free, busy, away) in checkedFiles)
             {
                 // Changed meanwhile by a newer event: that one decides.
                 if (!_pending.TryGetValue(p.Path, out var current) || !ReferenceEquals(current, p)) continue;
-                if (st is null || busy) { _pending.Remove(p.Path); continue; }                     // gone, not eligible, or Osmium's own
+                if (away) { _pending[p.Path] = p with { LastChange = now, Settled = false }; continue; } // looked at again later
+                if (st is null) { _pending.Remove(p.Path); vanished.Add(p.Path); continue; }       // gone, or not eligible
+                if (busy) { _pending.Remove(p.Path); continue; }                                    // Osmium's own
                 if (_done.TryGetValue(p.Path, out var v) && v == st.Value) { _pending.Remove(p.Path); continue; }
                 if (st.Value.Size != p.Size || st.Value.Mtime != p.Mtime)                          // still changing
                 {
@@ -428,6 +449,7 @@ public sealed class WatchFolderEngine
                 ready.Add((p.Config, p.Path));
             }
         }
+        foreach (var path in vanished) Vanished?.Invoke(path);
         return ready;
     }
 

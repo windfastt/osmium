@@ -19,6 +19,7 @@ public sealed class WatchWatcherTests : IDisposable
     private bool _keepLister;
     private Func<WatchFolderConfig, Exception?> _startFails = _ => null;
     private OsmiumSettings _settings = new();
+    private Func<string, bool> _reachable = _ => true;
 
     public void Dispose() => TestFolder.Delete(_root);
 
@@ -93,7 +94,7 @@ public sealed class WatchWatcherTests : IDisposable
         _settings = new OsmiumSettings();
         _settings.Watch.Enabled = true;
         _settings.Watch.Folders.AddRange(folders);
-        var engine = new WatchFolderEngine(() => _timers.Now, _ => { _probes++; return true; }) { Settings = () => _settings };
+        var engine = new WatchFolderEngine(() => _timers.Now, _ => { _probes++; return true; }) { Settings = () => _settings, FolderReachable = f => _reachable(f) };
         var host = new WatchHostParts
         {
             Clock = () => _timers.Now, After = _timers.After, Log = _log.Add,
@@ -860,6 +861,71 @@ public sealed class WatchWatcherTests : IDisposable
         _timers.Advance(WatchFolderWatchers.CheckpointEvery); // the records are brought up to date before p is offered
         offer();
         Assert.Equal(0, engine.PendingCount);
+    }
+
+    // ------------------------------------------------------------------ a folder that is away for a while
+
+    [Fact]
+    public void AWaitingFileOfAFolderThatIsAwayForAWhileKeepsWaiting()
+    {
+        var a = Folder("a");
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), a);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var f = Add(a, "f.txt", _old);
+        Live(a).Change(f);
+        var there = _files[a.Path].ToList();
+        _files[a.Path].Clear(); // the network folder is away
+        _reachable = _ => false;
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        var taken = new List<string>();
+        watchers.Tick((_, p) => taken.Add(p));
+        Assert.Empty(taken);
+        Assert.Equal(1, engine.PendingCount);
+        _files[a.Path].AddRange(there); // and back
+        _reachable = _ => true;
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        watchers.Tick((_, p) => taken.Add(p));
+        Assert.Equal([f], taken);
+    }
+
+    [Fact]
+    public void AFileDroppedAsGoneIsLookedAtAgainWhenTheFolderIsListedAfterAFailure()
+    {
+        var a = Folder("a");
+        var f = Add(a, "f.txt", _old);
+        var (engine, watchers) = Start(a); // f is in the first listing
+        Live(a).Change(f);
+        var there = _files[a.Path].ToList();
+        _files[a.Path].Clear();
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        watchers.Tick((_, _) => { });
+        Assert.Equal(0, engine.PendingCount); // the folder is there, so f is gone
+        _files[a.Path].AddRange(there); // f comes back as it was, and its event is lost
+        Live(a).Fail("overflow");
+        _timers.Advance(WatchFolderWatchers.FirstRetry);
+        Assert.Equal([f], engine.PendingIn(WatchFolderEngine.FolderKey(a.Path)));
+    }
+
+    [Fact]
+    public void AWaitingFileOfAFolderThatIsAwayAtStartIsOfferedAgainLater()
+    {
+        var a = Folder("a");
+        var p = Add(a, "p.txt", _old);
+        var records = new WatchRecords(RecordsFile, null, () => _timers.Now);
+        records.Begin(WatchFolderEngine.FolderKey(a.Path), _timers.Now);
+        records.SetWaiting([p]);
+        records.Save();
+        _timers.Advance(TimeSpan.FromHours(1));
+        var there = _files[a.Path].ToList();
+        _files[a.Path].Clear();
+        _reachable = _ => false;
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), a);
+        watchers.Dispose();
+        _files[a.Path].AddRange(there);
+        _reachable = _ => true;
+
+        var (next, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal([p], next.PendingIn(WatchFolderEngine.FolderKey(a.Path)));
     }
 
     [Fact]

@@ -150,7 +150,8 @@ public sealed class WatchSequenceTests
                 if (pick < 25 && _busy) WriteMany();
                 else if (pick < 25) Write(_files[_rng.Next(_files.Length)]);
                 else if (pick < 30) Delete(_files[_rng.Next(_files.Length)]);
-                else if (pick < 50) Advance(TimeSpan.FromMilliseconds(_rng.Next(200, 40_000)));
+                else if (pick < 48) Advance(TimeSpan.FromMilliseconds(_rng.Next(200, 40_000)));
+                else if (pick < 50) { if (!_busy) GoAwayOrComeBack(); }
                 else if (pick < 63) { Steps.Add("tick"); _w.Tick(Take); }
                 else if (pick < 85) RunOneInBackground(drain: _rng.Next(3) != 0);
                 else if (pick < 89) FailAWatcher();
@@ -209,7 +210,7 @@ public sealed class WatchSequenceTests
         {
             Steps.Add("start");
             var records = new WatchRecords(_recordsFile, l => Steps.Add("log: " + l), () => _now, _busy ? HandledCap : WatchRecords.MaxFiles);
-            _engine = new WatchFolderEngine(() => _now, p => p != _locked) { Settings = () => _settings };
+            _engine = new WatchFolderEngine(() => _now, p => p != _locked) { Settings = () => _settings, FolderReachable = f => !Away(f) };
             var host = new WatchHostParts
             {
                 Clock = () => _now, After = After, Post = _posted.Enqueue, Background = _background.Add,
@@ -219,8 +220,24 @@ public sealed class WatchSequenceTests
             Drain();
         }
 
+        // Top folders that are away for a while, as a network folder can be: nothing below them can be reached.
+        private readonly HashSet<string> _away = new(StringComparer.OrdinalIgnoreCase);
+
+        private bool Away(string path) =>
+            _away.Any(a => string.Equals(path, a, StringComparison.OrdinalIgnoreCase) || path.StartsWith(a + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase));
+
+        private void GoAwayOrComeBack()
+        {
+            var top = _rng.Next(2) == 0 ? _folders[0] : _folders[3];
+            if (_away.Remove(top)) { Steps.Add($"{Name(top)} is back"); return; }
+            _away.Add(top);
+            Steps.Add($"{Name(top)} is away");
+            foreach (var w in _watchers.Where(w => !w.Disposed && Away(w.Folder.Path)).ToList()) w.Fail("The network name is no longer available");
+        }
+
         private IDisposable Watch(WatchFolderConfig cfg, Action<string> changed, Action<string> failed)
         {
+            if (Away(cfg.Path)) throw new IOException("The network path was not found");
             if (_faults && _rng.Next(15) == 0) throw new IOException("The folder cannot be watched now");
             var w = new FakeWatcher(cfg, changed, failed);
             _watchers.Add(w);
@@ -229,6 +246,7 @@ public sealed class WatchSequenceTests
 
         private IEnumerable<WatchedFile> List(WatchFolderConfig cfg)
         {
+            if (Away(cfg.Path)) throw new IOException("The network path was not found");
             int failAfter = _faults && _rng.Next(4) == 0 ? _rng.Next(0, 4) : -1;
             var files = _fs.Where(f => Covers(cfg, f.Key)).OrderBy(f => f.Key, StringComparer.Ordinal)
                 .Select(f => new WatchedFile(f.Key, f.Value.Size, f.Value.Mtime, f.Value.Ctime)).ToList();
@@ -245,7 +263,7 @@ public sealed class WatchSequenceTests
             if (failAfter >= files.Count) throw new IOException("The network name is no longer available");
         }
 
-        private (long Size, DateTime Mtime)? Stat(string path) => _fs.TryGetValue(path, out var f) ? (f.Size, f.Mtime) : null;
+        private (long Size, DateTime Mtime)? Stat(string path) => !Away(path) && _fs.TryGetValue(path, out var f) ? (f.Size, f.Mtime) : null;
 
         private static bool Covers(WatchFolderConfig cfg, string path)
         {
@@ -258,6 +276,7 @@ public sealed class WatchSequenceTests
 
         private void Write(string path)
         {
+            if (Away(path)) return;
             var ctime = _fs.TryGetValue(path, out var was) ? was.Ctime : _now;
             _fs[path] = (++_size, _now, ctime);
             Steps.Add($"write {Name(path)} as {_size}");
@@ -276,6 +295,7 @@ public sealed class WatchSequenceTests
 
         private void Delete(string path)
         {
+            if (Away(path)) return;
             if (!_fs.Remove(path)) return;
             Steps.Add($"delete {Name(path)}");
             _owed.Remove(path);
@@ -352,6 +372,7 @@ public sealed class WatchSequenceTests
         private void Heal()
         {
             _faults = false;
+            _away.Clear();
             for (int i = 0; i < 900; i++)
             {
                 Advance(TimeSpan.FromSeconds(1));
