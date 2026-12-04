@@ -331,6 +331,7 @@ public sealed class RuleSet
         foreach (var kv in r.Actions.Params ?? [])
         {
             try { ParamValues.ParseNumber(kv.Value); }
+            catch (ValueOutOfRangeException) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is out of range"); }
             catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
             if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
         }
