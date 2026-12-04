@@ -98,6 +98,86 @@ public class ExtractNamesAndMetadataTests
     }
 
     [Fact]
+    public void AReplaceThatThePermissionsDenyFailsAtOnce()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows permissions (access control lists) are needed to deny a replace.");
+        using var t = new TempDir();
+        string source = P(t, "source.txt");
+        File.WriteAllText(source, "new");
+        string folder = P(t, "locked");
+        Directory.CreateDirectory(folder);
+        string target = Path.Combine(folder, "f.txt");
+        File.WriteAllText(target, "old");
+        // Neither the file may be deleted nor the folder delete what it holds: replacing it is denied for good.
+        var everyone = new System.Security.Principal.SecurityIdentifier(System.Security.Principal.WellKnownSidType.WorldSid, null);
+        var fileRule = new System.Security.AccessControl.FileSystemAccessRule(everyone, System.Security.AccessControl.FileSystemRights.Delete,
+            System.Security.AccessControl.AccessControlType.Deny);
+        var folderRule = new System.Security.AccessControl.FileSystemAccessRule(everyone, System.Security.AccessControl.FileSystemRights.DeleteSubdirectoriesAndFiles,
+            System.Security.AccessControl.AccessControlType.Deny);
+        var fileAcl = new FileInfo(target).GetAccessControl();
+        fileAcl.AddAccessRule(fileRule);
+        new FileInfo(target).SetAccessControl(fileAcl);
+        var folderAcl = new DirectoryInfo(folder).GetAccessControl();
+        folderAcl.AddAccessRule(folderRule);
+        new DirectoryInfo(folder).SetAccessControl(folderAcl);
+        try
+        {
+            var sw = Stopwatch.StartNew();
+            var e = Record.Exception(() => Osmium.Core.IO.FileRetry.Move(source, target, overwrite: true, Ct));
+            Assert.True(e is IOException or UnauthorizedAccessException, e?.ToString() ?? "no exception");
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(1), $"took {sw.Elapsed.TotalSeconds:F1} s");
+            Assert.Equal("old", File.ReadAllText(target));
+            Assert.True(File.Exists(source));
+        }
+        finally
+        {
+            folderAcl.RemoveAccessRule(folderRule);
+            new DirectoryInfo(folder).SetAccessControl(folderAcl);
+            fileAcl.RemoveAccessRule(fileRule);
+            new FileInfo(target).SetAccessControl(fileAcl);
+        }
+    }
+
+    [Fact]
+    public void AReplaceOfAFileAnotherProgramHoldsWaitsForItAndStopsOnCancel()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to replace a file another program has open.");
+        using var t = new TempDir();
+        string source = P(t, "source.txt");
+        File.WriteAllText(source, "new");
+        string target = P(t, "f.txt");
+        File.WriteAllText(target, "old");
+        // Held as a scanner holds it: readable by others, never deleted. A cancel ends the wait well before its end.
+        using (var held = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+            // Cancelled from a thread of its own: a timer of the busy thread pool can fire seconds late.
+            var canceller = new Thread(() => { Thread.Sleep(300); cts.Cancel(); }) { IsBackground = true };
+            var sw = Stopwatch.StartNew();
+            canceller.Start();
+            var e = Record.Exception(() => Osmium.Core.IO.FileRetry.Move(source, target, overwrite: true, cts.Token));
+            Assert.True(e is IOException or UnauthorizedAccessException, e?.ToString() ?? "no exception");
+            Assert.True(sw.Elapsed >= TimeSpan.FromMilliseconds(250), $"gave up after {sw.Elapsed.TotalMilliseconds:F0} ms, before the cancel");
+            Assert.True(sw.Elapsed < TimeSpan.FromSeconds(2), $"took {sw.Elapsed.TotalSeconds:F1} s");
+        }
+        Assert.Equal("old", File.ReadAllText(target));
+        // Let go while the replace waits: it goes through.
+        var holder = new FileStream(target, FileMode.Open, FileAccess.Read, FileShare.Read);
+        var release = new Thread(() => { Thread.Sleep(300); holder.Dispose(); }) { IsBackground = true };
+        try
+        {
+            release.Start();
+            Osmium.Core.IO.FileRetry.Move(source, target, overwrite: true, Ct);
+        }
+        finally
+        {
+            release.Join();
+            holder.Dispose();
+        }
+        Assert.Equal("new", File.ReadAllText(target));
+    }
+
+    [Fact]
     public void SystemIsNeverRestoredOnAFile()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "File attributes such as System exist on Windows only.");
