@@ -221,14 +221,17 @@ public sealed class WatchRecords
 
     /// <summary>Forgets the handled versions no look at start-up can find again: each folder that holds the file was seen
     /// in full past its time by <paramref name="margin"/>; for a file in no recorded folder, <paramref name="floor"/>
-    /// (no folder recorded from now on can start before it) is.</summary>
+    /// (no folder recorded from now on can start before it) is. A file still listed as waiting keeps its handled version
+    /// whatever the times: the offer of the waiting files at start must not take that version again.</summary>
     public void Forget(TimeSpan margin, DateTime floor)
     {
         lock (_lock)
         {
             var gone = new List<string>();
+            var waiting = new HashSet<string>(_waiting, StringComparer.OrdinalIgnoreCase);
             foreach (var h in _handled.Values)
             {
+                if (waiting.Contains(h.Path)) continue;
                 var seen = floor;
                 for (var dir = Path.GetDirectoryName(h.Path); !string.IsNullOrEmpty(dir); dir = Path.GetDirectoryName(dir))
                     if (_records.TryGetValue(Path.TrimEndingDirectorySeparator(dir), out var r) && r.Through < seen) seen = r.Through;

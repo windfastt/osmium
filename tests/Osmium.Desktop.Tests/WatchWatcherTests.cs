@@ -841,6 +841,28 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AHandledVersionStillListedAsWaitingIsRememberedUntilItIsOffered()
+    {
+        var a = Folder("a");
+        var p = Add(a, "p.txt", _old);
+        var records = new WatchRecords(RecordsFile, null, () => _timers.Now);
+        records.Begin(WatchFolderEngine.FolderKey(a.Path), _timers.Now);
+        records.Handled(new WatchHandled(p, 100, _old, _timers.Now));
+        records.SetWaiting([p]); // written before the waiting files were brought up to date
+        records.Save();
+        _timers.Advance(TimeSpan.FromHours(1));
+
+        _deferred = [];
+        var (engine, _) = Start(new WatchRecords(RecordsFile), a);
+        var (look, offer) = (_deferred[0], _deferred[1]); // the folder's look and the offer of p, in that order
+        _deferred = null;
+        look();
+        _timers.Advance(WatchFolderWatchers.CheckpointEvery); // the records are brought up to date before p is offered
+        offer();
+        Assert.Equal(0, engine.PendingCount);
+    }
+
+    [Fact]
     public void AHostileRecordsFileIsCheckedBeforeUse()
     {
         File.WriteAllText(RecordsFile, "{ not json");
