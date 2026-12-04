@@ -30,6 +30,7 @@ internal sealed class FakeArchive
     public Action? WhileRunning { get; init; }
     public int Unverified { get; init; }
     public int NotChecked { get; init; }
+    public int NeedNewerVersion { get; init; }
 
     public List<ArchiveOpenOptions> Opens { get; } = [];
     public int PasswordCalls;
@@ -128,7 +129,8 @@ internal sealed class FakeArchive
             if (a.Entries.Any(e => e.Bomb) && !options.Limits.AllowLargeExpansion) throw new ExpansionLimitException(options.Limits.MaxExpansionRatio, output);
             return new ArchiveExtractResult
             {
-                FilesOk = a.Entries.Count - a.NotChecked, Unverified = a.Unverified, NotChecked = a.NotChecked,
+                FilesOk = a.Entries.Count - a.NotChecked - a.NeedNewerVersion, Unverified = a.Unverified, NotChecked = a.NotChecked,
+                NeedNewerVersion = a.NeedNewerVersion,
                 Warnings = a.NotChecked > 0 ? ["big.bin: not verified: it could not be checked within the memory limit"] : [],
             };
         }

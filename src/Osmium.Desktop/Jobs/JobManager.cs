@@ -1088,8 +1088,11 @@ public sealed class JobManager : IDisposable
         {
             int newer = res.NeedNewerVersion, damaged = res.FilesFailed;
             bool onlyNewer = damaged == 0 && res.SkippedUnsafe + res.SkippedLinks + res.SkippedUnsupported == 0 && res.Unverified == 0;
-            if (newer > 0 && onlyNewer)
+            if (newer > 0 && onlyNewer && res.NotChecked == 0)
                 throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium; every other file verified.");
+            if (newer > 0 && onlyNewer)
+                throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium, {res.NotChecked} could not be checked within the memory limit; "
+                    + "none was found damaged. Raise the memory limit in Settings and test again.");
             throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}"
                 + $"{(res.NotChecked > 0 ? $", {res.NotChecked} could not be checked within the memory limit" : "")}; {res.Errors.Count} error(s).");
         }

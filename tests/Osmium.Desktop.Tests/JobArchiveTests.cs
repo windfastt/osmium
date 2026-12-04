@@ -189,6 +189,23 @@ public sealed class JobArchiveTests : IDisposable
     }
 
     [Fact]
+    public async Task ATestWithAFileNeedingANewerOsmiumAndAFileNotCheckedNamesBothAndClaimsNothingVerified()
+    {
+        var a = new FakeArchive
+        {
+            Path = Path.Combine(_root, "mixed.osa"), Entries = [new("a.txt", "a"), new("big.bin", "b"), new("new.bin", "c")],
+            NotChecked = 1, NeedNewerVersion = 1,
+        };
+        using var jm = Manager(a);
+        var j = await Run(jm, new JobRequest { Kind = JobKind.Test, Inputs = [a.Path] });
+        Assert.Equal(JobState.Failed, j.State);
+        Assert.Contains("need a newer version of Osmium", j.Error);
+        Assert.Contains("1 could not be checked within the memory limit", j.Error);
+        Assert.DoesNotContain("every other file verified", j.Error);
+        Assert.DoesNotContain("failed verification", j.Error);
+    }
+
+    [Fact]
     public async Task ATestJobsExtractAnywayOpensAgainWithTheLimitLifted()
     {
         var a = Fake(new FakeEntry("bomb.bin", "bomb", Bomb: true));
