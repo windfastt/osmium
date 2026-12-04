@@ -83,7 +83,7 @@ public sealed class CompressionSettings
     public bool BuiltInEncodersOnly { get; set; }
     [Setting("Spare copy of the file list",
         Description = "A second copy of an .osa archive's file list and header at its end, so that the archive still opens in full when one of them is damaged. "
-            + "Automatic adds it when it costs little: 1 MiB of data or more, and a file list of at most 2 % of that. Always adds it to every archive that holds data.",
+            + "Automatic adds it when it costs little: the archive's compressed data is 1 MiB or more, and the file list is at most 2 % of that. Always adds it to every archive that holds data.",
         Order = 10, Keywords = "spare copy backup index file list header damage recovery")]
     public SpareCopySetting SpareCopies { get; set; } = SpareCopySetting.Automatic;
 

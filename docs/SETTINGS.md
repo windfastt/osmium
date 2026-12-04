@@ -37,7 +37,7 @@ Defaults for new archives.
 | **Include hidden files**<br> | on |  |  |
 | **After a verified compression, move the originals to the Recycle Bin**<br>Needs Verify every block. Only files and folders the archive holds completely and unchanged move, and only on drives with a Recycle Bin; the job's log says why anything stays. When the Recycle Bin is full, Windows makes room by removing its oldest items, as it does for every delete. | off |  | **caution** |
 | **Use only the built-in encoders**<br>Compress LZMA and Zstandard with Osmium's own encoders instead of the faster native ones. Archives open the same either way. Osmium chooses when it first compresses after starting; a change after that applies from the next start. | off |  |  |
-| **Spare copy of the file list**<br>A second copy of an .osa archive's file list and header at its end, so that the archive still opens in full when one of them is damaged. Automatic adds it when it costs little: 1 MiB of data or more, and a file list of at most 2 % of that. Always adds it to every archive that holds data. | Automatic | Automatic · Always · Never |  |
+| **Spare copy of the file list**<br>A second copy of an .osa archive's file list and header at its end, so that the archive still opens in full when one of them is damaged. Automatic adds it when it costs little: the archive's compressed data is 1 MiB or more, and the file list is at most 2 % of that. Always adds it to every archive that holds data. | Automatic | Automatic · Always · Never |  |
 
 ## Codecs
 
