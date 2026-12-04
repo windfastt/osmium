@@ -126,33 +126,59 @@ $code = Install 'All-users upgrade with the firewall task turned off' @('/ALLUSE
 Check ($code -eq 0) 'the all-users upgrade succeeds'
 Check ((FirewallRules 'Osmium cluster worker').Count + (FirewallRules 'Osmium cluster discovery').Count -eq 0) 'no Osmium firewall rule is left'
 
-# 6. Silently as SYSTEM (as a deployment tool installs), while the user's Osmium runs.
+# Runs setup silently as SYSTEM through a scheduled task, as a deployment tool does, and returns its exit code.
+function SystemInstall([string] $label, [string] $log) {
+    $name = 'OsmiumInstallerTest-' + [guid]::NewGuid().ToString('N')
+    $action = New-ScheduledTaskAction -Execute $setupExe -Argument "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /TASKS=contextmenu,assoc /LOG=`"$log`""
+    $principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+    Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+    try {
+        Write-Host "== $label"
+        Start-ScheduledTask -TaskName $name
+        $deadline = (Get-Date).AddMinutes(10)
+        do {
+            Start-Sleep -Seconds 2
+            $info = Get-ScheduledTaskInfo -TaskName $name
+            $state = (Get-ScheduledTask -TaskName $name).State
+        } while (($state -eq 'Running' -or $info.LastTaskResult -eq 0x41303 -or $info.LastTaskResult -eq 0x41301) -and (Get-Date) -lt $deadline)
+        Write-Host "  setup as SYSTEM exited with $($info.LastTaskResult)"
+        if (Test-Path $log) {
+            Get-Content $log | Where-Object { $_ -match 'Closing Osmium|Osmium was closed|PrepareToInstall|RestartManager|in use' } | ForEach-Object { Write-Host "    $_" }
+            Get-Content $log -Tail 15 | ForEach-Object { Write-Host "    $_" }
+        }
+        $info.LastTaskResult
+    } finally {
+        Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    }
+}
+
+# 6. Silently as SYSTEM while the user's Osmium runs: setup asks it to quit as the user, then upgrades.
 $tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
 Start-Sleep -Seconds 5
-$name = 'OsmiumInstallerTest-' + [guid]::NewGuid().ToString('N')
 $log = Join-Path $work 'setup-system.log'
-$action = New-ScheduledTaskAction -Execute $setupExe -Argument "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /ALLUSERS /TASKS=contextmenu,assoc /LOG=$log"
-$principal = New-ScheduledTaskPrincipal -UserId 'NT AUTHORITY\SYSTEM' -LogonType ServiceAccount -RunLevel Highest
-Register-ScheduledTask -TaskName $name -Action $action -Principal $principal | Out-Null
+$code = SystemInstall 'All-users upgrade, silently as SYSTEM, while Osmium runs' $log
+Check ($code -eq 0) 'the silent install as SYSTEM succeeds'
+Check (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')) 'the program is in Program Files'
+$system = @(Get-CimInstance Win32_Process -Filter "Name = 'Osmium.App.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq 'SYSTEM' })
+Check ($system.Count -eq 0) 'setup started no Osmium as SYSTEM'
+Check ($tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Osmium was closed for' -Quiet)) 'the log says whose Osmium was closed and that it starts at the next sign-in'
+
+# 6b. Silently as SYSTEM while another program holds a file in the folder: setup stops before changing anything.
+$held = Join-Path $allUsersDir 'osmium.exe'
+$hold = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes("`$f = [IO.File]::Open('$held', 'Open', 'Read', 'Read'); Start-Sleep -Seconds 600; `$f.Dispose()"))
+$holder = Start-Process -FilePath 'powershell.exe' -WindowStyle Hidden -PassThru -ArgumentList "-NoProfile -EncodedCommand $hold"
+Start-Sleep -Seconds 3
+$before = (Get-Item (Join-Path $allUsersDir 'unins000.dat')).LastWriteTimeUtc
+$log = Join-Path $work 'setup-system-in-use.log'
 try {
-    Write-Host '== All-users upgrade, silently as SYSTEM, while Osmium runs'
-    Start-ScheduledTask -TaskName $name
-    $deadline = (Get-Date).AddMinutes(10)
-    do {
-        Start-Sleep -Seconds 2
-        $info = Get-ScheduledTaskInfo -TaskName $name
-        $state = (Get-ScheduledTask -TaskName $name).State
-    } while (($state -eq 'Running' -or $info.LastTaskResult -eq 0x41303 -or $info.LastTaskResult -eq 0x41301) -and (Get-Date) -lt $deadline)
-    Write-Host "  setup as SYSTEM exited with $($info.LastTaskResult)"
-    if (Test-Path $log) { Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" } }
-    Check ($info.LastTaskResult -eq 0) 'the silent install as SYSTEM succeeds'
-    Check (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')) 'the program is in Program Files'
-    $system = @(Get-CimInstance Win32_Process -Filter "Name = 'Osmium.App.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq 'SYSTEM' })
-    Check ($system.Count -eq 0) 'setup started no Osmium as SYSTEM'
-    Write-Host "  the user's Osmium is $(if ($tray.HasExited) { 'closed' } else { 'still running' })"
+    $code = SystemInstall 'All-users upgrade, silently as SYSTEM, while a file is in use' $log
 } finally {
-    Unregister-ScheduledTask -TaskName $name -Confirm:$false
+    Stop-Process -Id $holder.Id -Force -ErrorAction SilentlyContinue
 }
+Check ($code -eq 7) 'setup stops with exit code 7 when a file stays in use'
+Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch "in use: $held" -Quiet)) 'the log names the file in use'
+Check ((Get-Item (Join-Path $allUsersDir 'unins000.dat')).LastWriteTimeUtc -eq $before) 'nothing in the installation was changed'
 
 # 7. Uninstall: the user's Osmium is asked to quit, and nothing is left. The user's Run value that starts this
 # installation goes; another loaded profile's value that starts a different copy stays.

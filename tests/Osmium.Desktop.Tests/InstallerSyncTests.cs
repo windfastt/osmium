@@ -200,4 +200,29 @@ public partial class InstallerSyncTests
         Assert.True(at >= 0, "the uninstall step does not remove the users' Run values");
         Assert.True(at < step.IndexOf("usPostUninstall", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void AnAllUsersUpgradeClosesEveryUsersOsmiumOrChangesNothing()
+    {
+        // Setup run as SYSTEM (a managed deployment) cannot close a tray in a user's session with Restart Manager, and a
+        // file still in use part way through the copy would leave two versions in the folder. So before any file is
+        // touched, each tray started from the folder is asked to quit as its user, the way its Exit does; if anything
+        // still holds a file there, setup stops with nothing changed.
+        string iss = Script();
+        Assert.Contains("Source: \"close-running.ps1\"; Flags: dontcopy", iss, StringComparison.Ordinal);
+        string prepare = Body(iss, "PrepareToInstall");
+        Assert.Contains("if IsAdminInstallMode then Result := CloseRunningCopies() else StopRunning();", prepare, StringComparison.Ordinal);
+        string close = Body(iss, "CloseRunningCopies");
+        Assert.Contains("ExtractTemporaryFile('close-running.ps1');", close, StringComparison.Ordinal);
+        Assert.Contains("ExecAndCaptureOutput(", close, StringComparison.Ordinal);
+        Assert.Contains("Log('Osmium was closed for ' + Closed", Body(iss, "CurStepChanged"), StringComparison.Ordinal);
+
+        string script = RepoFile("installer", "close-running.ps1");
+        Assert.Contains("-Argument '--quit'", script, StringComparison.Ordinal);
+        Assert.Contains("-LogonType Interactive", script, StringComparison.Ordinal);
+        Assert.Contains("[IO.FileShare]::None", script, StringComparison.Ordinal);
+        // Nothing is ended by force: a job cut off mid-write could leave a half archive behind.
+        foreach (var kill in new[] { "Stop-Process", "taskkill", ".Kill(", "Stop-ScheduledTask" })
+            Assert.DoesNotContain(kill, script, StringComparison.OrdinalIgnoreCase);
+    }
 }

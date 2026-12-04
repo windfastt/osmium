@@ -85,6 +85,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Source: "..\assets\archive.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\assets\osmium.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion isreadme
+Source: "close-running.ps1"; Flags: dontcopy
 
 [Icons]
 Name: "{autoprograms}\Osmium"; Filename: "{app}\{#AppExe}"; AppUserModelID: "Osmium.Desktop"; Comment: "Maximum-ratio file compressor"
@@ -110,6 +111,8 @@ const
 
 var
   ElevationKnown, ElevatedOriginalUser: Boolean;
+  { The users whose Osmium an all-users upgrade closed (CloseRunningCopies), comma separated. }
+  Closed: String;
 
 function Scope(Param: String): String;
 begin
@@ -277,11 +280,53 @@ begin
       'Uninstall it (Settings, Apps), then run this setup again.';
 end;
 
+{ An all-users install may be in use in any user's session. Setup run as SYSTEM (a managed deployment) cannot close it
+  with Restart Manager, which does not close programs in another session, and a file still in use part way through the
+  copy would leave two versions in the folder. So before any file is touched, close-running.ps1 asks each tray started
+  from the folder to quit as the user it runs for (it cancels running jobs as its Exit does), and checks that nothing
+  holds a file there any more. If something does, or the check cannot run, setup stops here with nothing changed:
+  exit code 7, and the log names what is in use. }
+function CloseRunningCopies(): String;
+var
+  Output: TExecOutput;
+  Code, I: Integer;
+  Line, Left: String;
+begin
+  Result := '';
+  if not DirExists(ExpandConstant('{app}')) then Exit;
+  ExtractTemporaryFile('close-running.ps1');
+  if not ExecAndCaptureOutput(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
+    '-NoProfile -NonInteractive -ExecutionPolicy Bypass -File "' + ExpandConstant('{tmp}\close-running.ps1') +
+    '" -Folder "' + ExpandConstant('{app}') + '" -Tray "{#AppExe}"', '', SW_HIDE, ewWaitUntilTerminated, Code, Output) then
+    Code := -1;
+  Left := '';
+  for I := 0 to GetArrayLength(Output.StdOut) - 1 do
+  begin
+    Line := Output.StdOut[I];
+    Log('Closing Osmium: ' + Line);
+    if Pos('closed: ', Line) = 1 then
+    begin
+      if Closed <> '' then Closed := Closed + ', ';
+      Closed := Closed + Copy(Line, 9, Length(Line) - 8);
+    end
+    else if Line <> '' then
+      Left := Left + #13#10 + Line;
+  end;
+  for I := 0 to GetArrayLength(Output.StdErr) - 1 do
+    Log('Closing Osmium (error): ' + Output.StdErr[I]);
+  Log('Closing Osmium: exit code ' + IntToStr(Code));
+  if Code = 1 then
+    Result := 'Osmium is in use and could not be closed, so nothing was changed. Close Osmium and every program ' +
+      'using its files for all signed-in users, then run this setup again.' + Left
+  else if Code <> 0 then
+    Result := 'Setup could not check whether Osmium is in use, so nothing was changed.' + Left;
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := InstallFolderProblem(ExpandConstant('{app}'));
   if Result = '' then Result := RemovePerUserCopy();
-  if Result = '' then StopRunning();
+  if Result = '' then if IsAdminInstallMode then Result := CloseRunningCopies() else StopRunning();
 end;
 
 { The uninstaller cannot run a program as the original user. It runs the installed program only from an all-users
@@ -432,6 +477,9 @@ begin
     if WizardIsTaskSelected('addtopath') then AddToPath(ExpandConstant('{app}')) else RemoveFromPath(ExpandConstant('{app}'));
     if IsAdminInstallMode then
     begin
+      { Setup cannot start a program in another user's session; the tray it closed starts again at that sign-in. }
+      if Closed <> '' then
+        Log('Osmium was closed for ' + Closed + ' for this update; it starts again when they next sign in, if Start with Windows is on.');
       RemoveMachineStartup();
       StartupForOriginalUser();
       UpdateFirewall();

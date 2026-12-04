@@ -1,0 +1,97 @@
+<#
+.SYNOPSIS
+  Run by an all-users setup before it changes the installation folder: closes every Osmium started from the folder, in
+  any user's session, and says whether anything still holds a file there.
+.DESCRIPTION
+  Setup may run as SYSTEM (a managed deployment), where Windows' Restart Manager cannot close a program in a user's
+  session. So each tray started from the folder is asked to quit as the user it runs for, through a one-time scheduled
+  task that runs '--quit' in that user's session: the tray exits the way its own Exit does, canceling running jobs so
+  that their part files are removed. Nothing is ended by force.
+
+  Then every file in the folder is opened for writing without sharing. A file that cannot be opened is in use, and
+  setup must not start replacing files: it would stop part way and leave two versions in the folder.
+
+  Output lines: "closed: <user>" for each user whose Osmium was asked to quit and did; "in use: <file>" and
+  "running: <program> (<id>) for <user> in session <n>" for what is left. Exit code 0: nothing holds a file in the
+  folder. 1: something does. 2: this script failed.
+#>
+param(
+    [Parameter(Mandatory)] [string] $Folder,
+    [string] $Tray = 'Osmium.App.exe',
+    [int] $WaitSeconds = 60
+)
+$ErrorActionPreference = 'Stop'
+try {
+    $dir = [IO.Path]::GetFullPath($Folder).TrimEnd('\') + '\'
+    $trayPath = $dir + $Tray
+
+    function Trays {
+        @(Get-CimInstance Win32_Process -Filter "Name = '$Tray'" | Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -eq $trayPath) })
+    }
+    function Owner($process) {
+        $o = Invoke-CimMethod -InputObject $process -MethodName GetOwner
+        if ($o.ReturnValue -ne 0 -or -not $o.User) { return $null }
+        if ($o.Domain) { "$($o.Domain)\$($o.User)" } else { $o.User }
+    }
+
+    # 1. Ask each user's tray to quit, as that user, in that user's session.
+    $users = @(Trays | ForEach-Object { Owner $_ } | Where-Object { $_ } | Sort-Object -Unique)
+    $asked = @()
+    foreach ($user in $users) {
+        $name = 'Osmium update ' + [guid]::NewGuid().ToString('N')
+        try {
+            $action = New-ScheduledTaskAction -Execute $trayPath -Argument '--quit'
+            $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
+            $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+            Register-ScheduledTask -TaskName $name -Action $action -Principal $principal -Settings $settings | Out-Null
+            Start-ScheduledTask -TaskName $name
+            $asked += $user
+            $deadline = (Get-Date).AddSeconds(30)
+            do { Start-Sleep -Milliseconds 500 } while ((Get-ScheduledTask -TaskName $name).State -eq 'Running' -and (Get-Date) -lt $deadline)
+        } catch {
+            Write-Output "not asked: $user ($($_.Exception.Message))"
+        } finally {
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue
+        }
+    }
+
+    # 2. Wait for the trays to finish their jobs' cancellation and exit.
+    $deadline = (Get-Date).AddSeconds($WaitSeconds)
+    while ((Trays).Count -gt 0 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    $left = @(Trays | ForEach-Object { Owner $_ })
+    foreach ($user in $asked) { if ($left -notcontains $user) { Write-Output "closed: $user" } }
+
+    # 3. Is any file in the folder still in use? A few tries, as a virus scanner may hold a file for a moment.
+    $files = @(Get-ChildItem -LiteralPath $dir -File -Recurse -Force -ErrorAction SilentlyContinue)
+    $busy = @()
+    for ($try = 1; $try -le 5; $try++) {
+        $busy = @()
+        foreach ($file in $files) {
+            # A read-only file cannot be opened for writing; setup clears the attribute before replacing it.
+            $access = if ($file.IsReadOnly) { [IO.FileAccess]::Read } else { [IO.FileAccess]::ReadWrite }
+            try { [IO.File]::Open($file.FullName, [IO.FileMode]::Open, $access, [IO.FileShare]::None).Dispose() }
+            catch [IO.FileNotFoundException] { }
+            catch [IO.DirectoryNotFoundException] { }
+            catch { $busy += $file.FullName }
+        }
+        if ($busy.Count -eq 0) { break }
+        Start-Sleep -Seconds 1
+    }
+    if ($busy.Count -eq 0) { exit 0 }
+
+    foreach ($file in $busy) { Write-Output "in use: $file" }
+    # Name the programs that run from the folder or load a file from it, where Windows lets us see them.
+    foreach ($p in Get-Process) {
+        if ($p.Id -eq $PID) { continue }
+        $paths = @()
+        try { $paths = @($p.Modules | ForEach-Object { $_.FileName }) } catch { }
+        if (@($paths | Where-Object { $_ -and $_.StartsWith($dir, [StringComparison]::OrdinalIgnoreCase) }).Count -eq 0) { continue }
+        $cim = Get-CimInstance Win32_Process -Filter "ProcessId = $($p.Id)" -ErrorAction SilentlyContinue
+        $user = if ($cim) { Owner $cim } else { $null }
+        Write-Output "running: $($p.ProcessName) ($($p.Id)) for $(if ($user) { $user } else { 'another user' }) in session $($p.SessionId)"
+    }
+    exit 1
+} catch {
+    Write-Output "failed: $($_.Exception.Message)"
+    exit 2
+}
