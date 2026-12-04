@@ -27,10 +27,13 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   when stray frames are not listed; reports a missing or wrong footer as damage and a newer writer's header copy as
   part of the archive; calls a file lost, not waiting for a newer version, when another of its blocks fails to decode;
   uses a password a damaged header's check value refuses only when several frames authenticate, and says so; writes
-  its report through a part file, never through a link, with a time that reads the same in every language.
+  its report through a part file, never through a link, with a time that reads the same in every language. When the
+  file list is lost, salvage writes block files as extraction does, never through a link or over one, and a newer
+  writer's header copy found after the spare file list counts as part of the archive.
 - **Pause and Cancel when extracting:** a paused extraction stops writing until it is resumed; Pause and Cancel reach
-  LZMA decoding and the long filter loops, and Cancel reaches the check of a WinZip AES entry's authentication. Running
-  out of memory while decoding BZip2 or PPMd is no longer reported as damaged data.
+  LZMA decoding and the long filter loops, and Cancel reaches the check of a WinZip AES entry's authentication.
+  Running out of memory while decoding BZip2 or PPMd is no longer reported as damaged data. Pause and Cancel also
+  reach the image filter's colour pass and a large Brotli block while it decodes.
 - **Password check progress:** while the password of a ZIP or 7z archive is checked, `osmium x` and `t` show its
   percentage.
 - **Other archive types:** a file whose head is another format is no longer opened as .osa because of an .osa footer
@@ -53,7 +56,8 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   counts against the file-list budget, and an LZMA properties byte out of range is damage. A file name with a lone
   surrogate now gets a warning (U+FFFD stands in its place). Damage in a selected file that is skipped, and in the
   stored target of a link, is reported by Extract and Test; times or attributes kept outside the header are reported
-  as unsupported. Deletion markers are not listed as files, and Test warns about them as Extract does.
+  as unsupported. Deletion markers are not listed as files, and Test warns about them as Extract does. A ZIP or 7z
+  entry whose decoder cannot be set up no longer leaves its decrypting stream open.
 - **Compressed files:** a .zst or .tar.zst that starts with up to 64 skippable frames, as pzstd writes, is
   recognised and opens, and a skippable frame of wrapping size is refused instead of hanging the open; every xz block
   header is checked when the data is opened, so an entry with a block Osmium cannot read counts as unsupported and the
@@ -77,7 +81,8 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   busy machine.
 - **Sizes and numbers:** option prefixes, sizes and rule patterns read the same under every regional setting; a value
   out of range, a size without digits and a parameter given twice are refused with a message that says so, and a size
-  option far below zero, such as `--mem`, is called out of range instead of too large.
+  option far below zero, such as `--mem`, is called out of range instead of too large. Settings and rules files also
+  say "out of range" for a size or parameter too large for a number.
 - **OneDrive and unusual files:** downloaded OneDrive files and folders are archived (online-only ones are still left
   out and never downloaded); very deep folders cannot crash the scan; names that are not valid Unicode, an input's own
   name included, are left out with a warning; hard links changed through another name no longer fail the job.
@@ -174,7 +179,8 @@ All notable changes to Osmium. Versions follow [Semantic Versioning](https://sem
   marker, so a name with one selector and a name with several no longer look the same. Long archive comments, creators
   and profiles are capped where they are shown, and tray names and the command line's progress line are never cut
   inside a character or a marker. An archive's planner log (the Archives page and `osmium explain`) is shown line by
-  line, each line capped and at most 5,000 lines.
+  line, each line capped and at most 5,000 lines. A second variation selector after a symbol is shown as a marker even
+  when a combining mark sits between them.
 
 ### Added
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
