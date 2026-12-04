@@ -178,6 +178,31 @@ public class ExtractNamesAndMetadataTests
     }
 
     [Fact]
+    public void AReplaceDeniedWhileTheFileInTheWayWentAwayIsTriedAgain()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows denies a replace while the file in the way is being deleted.");
+        using var t = new TempDir();
+        string source = P(t, "source.txt");
+        File.WriteAllText(source, "new");
+        string target = P(t, "f.txt");
+        // As when the file being deleted at the name is gone by the time its denial is looked into: the next attempt
+        // finds the name free.
+        Osmium.Core.IO.FileRetry.BeforeMoveOverride = attempt =>
+        {
+            if (attempt == 0) throw new UnauthorizedAccessException("Access to the path is denied.");
+        };
+        try
+        {
+            Osmium.Core.IO.FileRetry.Move(source, target, overwrite: true, Ct);
+        }
+        finally
+        {
+            Osmium.Core.IO.FileRetry.BeforeMoveOverride = null;
+        }
+        Assert.Equal("new", File.ReadAllText(target));
+    }
+
+    [Fact]
     public void SystemIsNeverRestoredOnAFile()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "File attributes such as System exist on Windows only.");

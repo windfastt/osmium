@@ -16,6 +16,7 @@ public static partial class FileRetry
         {
             try
             {
+                BeforeMoveOverride?.Invoke(attempt);
                 File.Move(source, destination, overwrite);
                 return;
             }
@@ -27,12 +28,19 @@ public static partial class FileRetry
         }
     }
 
+    private static readonly AsyncLocal<Action<int>?> BeforeMoveSeam = new();
+
+    /// <summary>For tests (this async flow only): called with the attempt's number before each attempt of
+    /// <see cref="Move"/>; what it throws counts as that attempt's error.</summary>
+    internal static Action<int>? BeforeMoveOverride { get => BeforeMoveSeam.Value; set => BeforeMoveSeam.Value = value; }
+
     /// <summary>
     /// Whether the error is one that goes away by itself: on Windows a sharing or lock violation (another program has
     /// the file open), or access denied where the file in the way is held by another program or is being deleted,
-    /// which is what a scanner holding the file being replaced gives. Access denied every time is not: a read-only file
-    /// or a folder in the way, a file that is not there (the folder refuses new files), or a file or folder whose
-    /// permissions refuse this replace. An allow-list: anything not named here is permanent.
+    /// which is what a scanner holding the file being replaced gives; also when the name is free by the time the denial
+    /// is looked into (the file being deleted there has gone), worth another attempt within the same few seconds.
+    /// Access denied every time is not: a read-only file or a folder in the way, or a file or folder whose permissions
+    /// refuse this replace. An allow-list: anything not named here is permanent.
     /// </summary>
     private static bool Passing(Exception e, string source, string destination)
     {
@@ -40,7 +48,7 @@ public static partial class FileRetry
         // A folder where the file should go denies access on Windows too, and always will.
         if (Directory.Exists(destination)) return false;
         if (e is UnauthorizedAccessException)
-            return !ReadOnly(destination) && Probe(source) is Access.Free or Access.Held && Probe(destination) is Access.Free or Access.Held;
+            return !ReadOnly(destination) && Probe(source) is Access.Free or Access.Held && Probe(destination) is not Access.Denied;
         const int SharingViolation = 32, LockViolation = 33;
         uint hr = unchecked((uint)e.HResult);
         return (hr & 0xFFFF0000u) == 0x80070000u && (hr & 0xFFFF) is SharingViolation or LockViolation;
