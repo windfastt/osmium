@@ -341,50 +341,52 @@ public sealed class WatchFolderWatchers : IDisposable
     public bool Ticking => _ticking;
 
     /// <summary>Looks at the files that wait to settle away from the host's thread (their size, time and whether another
-    /// program writes them), records the ones taken as handled, and hands them to <paramref name="ready"/> on the host's
-    /// thread. While a look runs, another is not started.</summary>
-    public void Tick(Action<IReadOnlyList<(WatchFolderConfig Config, string Path)>> ready)
+    /// program writes them), then hands each one ready to <paramref name="take"/> on the host's thread. A file is recorded
+    /// as handled only once <paramref name="take"/> returned for it; one that throws waits a whole settle time again,
+    /// and the others are still taken. Until then a file counts as waiting, also when Osmium stops meanwhile. While a
+    /// look runs, another is not started.</summary>
+    public void Tick(Action<WatchFolderConfig, string> take)
     {
         if (_ticking || _disposed || _engine.PendingCount == 0) return;
         _ticking = true;
         _host.Background(() =>
         {
             List<(WatchFolderConfig Config, string Path)> taken = [];
-            try
-            {
-                taken = _engine.Tick(_stat);
-                foreach (var (cfg, path) in taken) Taken(cfg, path);
-            }
-            finally
-            {
-                _host.Post(() =>
-                {
-                    _ticking = false;
-                    if (!_disposed && taken.Count > 0) ready(taken);
-                });
-            }
+            try { taken = _engine.Tick(_stat, hold: true); }
+            finally { _host.Post(() => Take(taken, take)); }
         });
     }
 
-    /// <summary>A file of <paramref name="cfg"/>'s folder became a job: that version is recorded as handled, so that
-    /// the next start does not take it again (any thread).</summary>
-    private void Taken(WatchFolderConfig cfg, string path)
+    private void Take(List<(WatchFolderConfig Config, string Path)> taken, Action<WatchFolderConfig, string> take)
     {
-        if (_records is null || _disposed) return;
-        try
+        _ticking = false;
+        if (_disposed) return; // the files stay held: the records list them as waiting
+        foreach (var (cfg, path) in taken)
         {
-            var fi = new FileInfo(path);
-            if (!fi.Exists) return;
-            _records.Handled(WatchFolderEngine.FolderKey(cfg.Path),
-                new WatchHandled(path, fi.Length, fi.LastWriteTimeUtc, Stamp(fi.LastWriteTimeUtc, fi.CreationTimeUtc)));
+            try { take(cfg, path); }
+            catch (Exception e) when (e is not OutOfMemoryException)
+            {
+                _host.Log($"watch folder {cfg.Path}: {Path.GetFileName(path)} is tried again: {e.Message}");
+                _engine.Untake(path);
+                continue;
+            }
+            if (_engine.Took(path) is { } version) Handled(cfg, path, version);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return; }
-        _host.Post(() => _saveSoon ??= _host.After(TimeSpan.FromSeconds(1), () =>
+    }
+
+    /// <summary>A job was made for that version of a file: it is recorded as handled, so that the next start does not
+    /// take it again.</summary>
+    private void Handled(WatchFolderConfig cfg, string path, (long Size, DateTime Mtime) version)
+    {
+        if (_records is null) return;
+        var now = _host.Clock();
+        _records.Handled(WatchFolderEngine.FolderKey(cfg.Path), new WatchHandled(path, version.Size, version.Mtime, version.Mtime > now ? version.Mtime : now));
+        _saveSoon ??= _host.After(TimeSpan.FromSeconds(1), () =>
         {
             _saveSoon = null;
             var records = _records;
             _host.Background(() => records.Save());
-        }));
+        });
     }
 
     private void CheckpointTick()

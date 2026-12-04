@@ -40,6 +40,7 @@ public sealed class WatchFolderEngine
     private readonly Func<DateTime> _now;
     private readonly Func<string, bool> _probe;
     private readonly Dictionary<string, PendingFile> _pending = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, PendingFile> _taking = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (long Size, DateTime Mtime)> _done = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<string> _doneOrder = new();
     private readonly HashSet<string> _announced = new(StringComparer.OrdinalIgnoreCase);
@@ -271,11 +272,31 @@ public sealed class WatchFolderEngine
         }
     }
 
-    /// <summary>The files of the folder <paramref name="key"/> (<see cref="FolderKey"/>) that wait to settle.</summary>
+    /// <summary>The files of the folder <paramref name="key"/> (<see cref="FolderKey"/>) that wait to settle, or that
+    /// a tick held for a job that is not made yet.</summary>
     public IReadOnlyList<string> PendingIn(string key)
     {
         lock (_lock)
-            return _pending.Values.Where(p => string.Equals(Key(p.Config.Path), key, StringComparison.OrdinalIgnoreCase)).Select(p => p.Path).ToList();
+            return _pending.Values.Concat(_taking.Values).Where(p => string.Equals(Key(p.Config.Path), key, StringComparison.OrdinalIgnoreCase))
+                .Select(p => p.Path).ToList();
+    }
+
+    /// <summary>A file a tick held became a job: it is no longer held; returns the version taken (null: not held).</summary>
+    public (long Size, DateTime Mtime)? Took(string path)
+    {
+        lock (_lock)
+            return _taking.Remove(path, out var p) ? (p.Size, p.Mtime) : null;
+    }
+
+    /// <summary>No job could be made for a file a tick held: it waits a whole settle time again.</summary>
+    public void Untake(string path)
+    {
+        lock (_lock)
+        {
+            if (!_taking.Remove(path, out var p)) return;
+            _done.Remove(path);
+            _pending[path] = p with { LastChange = _now(), Settled = false };
+        }
     }
 
     /// <summary>Every pending file waits a full settle time again (after the PC woke from sleep).</summary>
@@ -290,7 +311,9 @@ public sealed class WatchFolderEngine
 
     /// <summary>Returns files that are ready to compress (each exactly once per version). <paramref name="stat"/>
     /// returns null for a file that no longer exists or may no longer be taken (hidden, system, offline).</summary>
-    public List<(WatchFolderConfig Config, string Path)> Tick(Func<string, (long Size, DateTime Mtime)?> stat)
+    /// <param name="hold">The files returned stay listed by <see cref="PendingIn"/> until <see cref="Took"/> or
+    /// <see cref="Untake"/> is called for each.</param>
+    public List<(WatchFolderConfig Config, string Path)> Tick(Func<string, (long Size, DateTime Mtime)?> stat, bool hold = false)
     {
         var s = Settings?.Invoke();
         var due = new List<PendingFile>();
@@ -349,6 +372,7 @@ public sealed class WatchFolderEngine
                 if (!free) { _pending[p.Path] = p with { LastChange = now, Settled = true }; continue; } // another program writes it
                 _pending.Remove(p.Path);
                 Remember(p.Path, (p.Size, p.Mtime));
+                if (hold) _taking[p.Path] = p;
                 ready.Add((p.Config, p.Path));
             }
         }

@@ -14,7 +14,7 @@ public sealed class WatchWatcherTests : IDisposable
     private readonly List<FakeWatcher> _watchers = [];
     private readonly List<string> _log = [];
     private int _listings, _probes;
-    private List<Action>? _deferred;
+    private List<Action>? _deferred, _posted;
     private Func<WatchFolderConfig, Exception?> _startFails = _ => null;
     private OsmiumSettings _settings = new();
 
@@ -94,7 +94,8 @@ public sealed class WatchWatcherTests : IDisposable
         var engine = new WatchFolderEngine(() => _timers.Now, _ => { _probes++; return true; }) { Settings = () => _settings };
         var host = new WatchHostParts
         {
-            Clock = () => _timers.Now, Post = a => a(), After = _timers.After, Log = _log.Add,
+            Clock = () => _timers.Now, After = _timers.After, Log = _log.Add,
+            Post = a => { if (_posted is { } later) later.Add(a); else a(); },
             Background = a => { if (_deferred is { } later) later.Add(a); else a(); },
         };
         var watchers = new WatchFolderWatchers(engine, () => _settings, host,
@@ -306,9 +307,9 @@ public sealed class WatchWatcherTests : IDisposable
         Live(a).Change(file);
         _timers.Advance(TimeSpan.FromSeconds(11));
         // Taken before the record was brought up to date (Osmium stopped before a checkpoint).
-        IReadOnlyList<(WatchFolderConfig Config, string Path)>? ready = null;
-        watchers.Tick(r => ready = r);
-        Assert.Single(ready!);
+        var ready = new List<string>();
+        watchers.Tick((_, p) => ready.Add(p));
+        Assert.Single(ready);
         _timers.Advance(TimeSpan.FromSeconds(1)); // written soon after
         Assert.True(File.Exists(RecordsFile));
         // No orderly stop: the next start reads what was written.
@@ -393,6 +394,47 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AFileTakenByALookThatIsStillRunningAtExitIsTakenAgainAtTheNextStart()
+    {
+        var a = Folder("a");
+        OneRun(a);
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), a);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        var path = Add(a, "moved-in.txt", _old); // both times old: only the waiting list brings it back
+        Live(a).Change(path);
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        _posted = [];
+        bool made = false;
+        watchers.Tick((_, _) => made = true); // the look ends, but its result never reaches the host's thread
+        Assert.Equal(0, engine.PendingCount);
+        watchers.Dispose();
+        _posted = null;
+        Assert.False(made);
+        var (next, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(1, next.PendingCount);
+    }
+
+    [Fact]
+    public void AFileWhoseJobCouldNotBeMadeWaitsAgainAndTheOthersAreStillTaken()
+    {
+        var a = Folder("a");
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), a);
+        foreach (var name in new[] { "1.txt", "2.txt", "3.txt" }) Live(a).Change(Add(a, name, _old));
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        var made = new List<string>();
+        watchers.Tick((_, p) =>
+        {
+            if (p.EndsWith("2.txt", StringComparison.Ordinal)) throw new IOException("The output folder could not be made");
+            made.Add(Path.GetFileName(p));
+        });
+        Assert.Equal(["1.txt", "3.txt"], made.Order());
+        Assert.Equal(1, engine.PendingCount); // tried again after a settle time
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        watchers.Tick((_, p) => made.Add(Path.GetFileName(p)));
+        Assert.Contains("2.txt", made);
+    }
+
+    [Fact]
     public void AHostileRecordsFileIsCheckedBeforeUse()
     {
         File.WriteAllText(RecordsFile, "{ not json");
@@ -413,16 +455,16 @@ public sealed class WatchWatcherTests : IDisposable
         Live(a).Change(Add(a, "x.txt", _old));
         _timers.Advance(TimeSpan.FromSeconds(11));
         _deferred = [];
-        IReadOnlyList<(WatchFolderConfig Config, string Path)>? ready = null;
-        watchers.Tick(r => ready = r);
-        watchers.Tick(_ => throw new InvalidOperationException("a second look while one runs"));
+        var ready = new List<string>();
+        watchers.Tick((_, p) => ready.Add(p));
+        watchers.Tick((_, _) => throw new InvalidOperationException("a second look while one runs"));
         Assert.True(watchers.Ticking);
         Assert.Equal(0, _probes); // nothing was opened on the host's thread
         var work = Assert.Single(_deferred);
         _deferred = null;
         work();
         Assert.Equal(1, _probes);
-        Assert.Equal("x.txt", Path.GetFileName(Assert.Single(ready!).Path));
+        Assert.Equal("x.txt", Path.GetFileName(Assert.Single(ready)));
         Assert.False(watchers.Ticking);
     }
 

@@ -964,18 +964,16 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _watchers.Tick(TakeWatched);
     }
 
-    private void TakeWatched(IReadOnlyList<(WatchFolderConfig Config, string Path)> ready)
+    /// <summary>A settled watch-folder file becomes a job (throws when it cannot: the file then waits again).</summary>
+    private void TakeWatched(WatchFolderConfig cfg, string path)
     {
-        foreach (var (cfg, path) in ready)
+        var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
+        Directory.CreateDirectory(outDir);
+        Enqueue(new JobRequest
         {
-            var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
-            Directory.CreateDirectory(outDir);
-            Enqueue(new JobRequest
-            {
-                Kind = JobKind.Compress, Inputs = [path], Profile = cfg.Profile.ToString().ToLowerInvariant(), Origin = "watch",
-                Output = InvocationCoalescer.Unique(Path.Combine(outDir, Path.GetFileName(path) + ".osa")),
-            });
-        }
+            Kind = JobKind.Compress, Inputs = [path], Profile = cfg.Profile.ToString().ToLowerInvariant(), Origin = "watch",
+            Output = InvocationCoalescer.Unique(Path.Combine(outDir, Path.GetFileName(path) + ".osa")),
+        });
     }
 
     // ------------------------------------------------------------------ exit
