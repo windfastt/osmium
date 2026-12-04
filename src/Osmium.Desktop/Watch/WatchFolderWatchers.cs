@@ -151,7 +151,7 @@ public sealed class WatchFolderWatchers : IDisposable
     {
         foreach (var f in _folders.Values)
         {
-            if (!path.StartsWith(f.Key + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!WatchFolderEngine.IsBelow(path, f.Key)) continue;
             if (f.Listing) f.VanishedWhileListing.Add(path);
             else f.Snapshot?.Remove(path);
         }

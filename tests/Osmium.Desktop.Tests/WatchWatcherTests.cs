@@ -934,6 +934,27 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void AFolderThatIsADriveRootTakesItsFilesAndLooksAgainAtOneDroppedAsGone()
+    {
+        // The root of the drive the tests run on ("/" on Linux, such as "C:\" on Windows): its path ends in a separator.
+        var r = new WatchFolderConfig { Path = Path.GetPathRoot(Path.GetFullPath(_root))!, SettleSeconds = 10 };
+        _files[r.Path] = [];
+        var f = Add(r, "osmium-watch-test.txt", _old); // not written to disk: the listing and the file's times are fakes
+        Assert.Same(r, WatchFolderEngine.MostSpecific([r], f));
+        var (engine, _) = Start(r); // f is in the first listing
+        Live(r).Change(f);
+        Assert.Equal(1, engine.PendingCount);
+        var there = _files[r.Path].ToList();
+        _files[r.Path].Clear();
+        _timers.Advance(TimeSpan.FromSeconds(11));
+        Assert.Empty(engine.Tick(Stat)); // f is gone
+        _files[r.Path].AddRange(there); // f comes back as it was, and its event is lost
+        Live(r).Fail("overflow");
+        _timers.Advance(TimeSpan.FromSeconds(10));
+        Assert.Equal([f], engine.PendingIn(WatchFolderEngine.FolderKey(r.Path)));
+    }
+
+    [Fact]
     public void AWaitingFileOfAFolderThatIsAwayAtStartIsOfferedAgainLater()
     {
         var a = Folder("a");

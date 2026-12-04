@@ -209,14 +209,16 @@ public sealed class WatchFolderEngine
         {
             if (string.IsNullOrWhiteSpace(f.Path)) continue;
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(f.Path));
-            bool inside = full.Length > root.Length + 1 && full.StartsWith(root, StringComparison.OrdinalIgnoreCase)
-                && (full[root.Length] == Path.DirectorySeparatorChar || full[root.Length] == Path.AltDirectorySeparatorChar);
+            bool inside = IsBelow(full, root);
             if (inside && root.Length > bestLength) { best = f; bestLength = root.Length; }
         }
         return best;
     }
 
-    /// <summary>Whether <paramref name="inner"/> lies below <paramref name="outer"/> (both <see cref="FolderKey"/>s).</summary>
+    /// <summary>Whether <paramref name="inner"/> lies below <paramref name="outer"/> (full paths; <paramref name="outer"/>
+    /// may end in a separator, as a drive's root does).</summary>
+    public static bool IsBelow(string inner, string outer) => Below(inner, outer);
+
     private static bool Below(string inner, string outer)
     {
         string prefix = Path.EndsInDirectorySeparator(outer) ? outer : outer + Path.DirectorySeparatorChar;
