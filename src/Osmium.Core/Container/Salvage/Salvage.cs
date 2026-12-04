@@ -150,7 +150,7 @@ internal sealed class SalvageRun : IDisposable
             ArchiveLength = _src.Length,
             Header = probe.Status,
             HeaderIntact = probe.Header is not null,
-            Creator = probe.Header?.Creator,
+            Creator = probe.Header?.Creator is { } creator ? Osmium.Core.Text.DisplayText.Truncate(creator, OsaReader.MaxCreatorBytes) : null,
             Encrypted = encrypted,
             KeyProblem = encrypted && _scanner.Key is null ? _scanner.KeyProblem : null,
             Frames = frames,

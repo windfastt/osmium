@@ -682,9 +682,9 @@ public class SalvageTests
     }
 
     /// <summary>An archive with no blocks whose index holds these raw bytes, framed and checksummed as a writer would.</summary>
-    private static string ArchiveWithIndex(TempDir t, byte[] rawIndex)
+    private static string ArchiveWithIndex(TempDir t, byte[] rawIndex, string creator = "crafted")
     {
-        var header = new ArchiveHeader { Creator = "crafted" };
+        var header = new ArchiveHeader { Creator = creator };
         var headerBytes = header.Serialize();
         var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), rawIndex, CodecContext.None);
         var prefix = new BlockBody(desc, BlockBody.Hash128(rawIndex), payload).SerializePrefix();
@@ -699,6 +699,18 @@ public class SalvageTests
         string path = t.Sub("crafted.osa");
         File.WriteAllBytes(path, [.. headerBytes, .. frameHeader, .. prefix, .. payload, .. footer]);
         return path;
+    }
+
+    [Fact]
+    public void AHeadersCreatorIsShownNoLongerThanOpeningTheArchiveShowsIt()
+    {
+        using var t = new TempDir();
+        var path = ArchiveWithIndex(t, new BlobWriter().U(ArchiveIndex.Version).U(0).U(0).U(0).ToArray(), new string('A', 100_000));
+
+        var res = Salvage(t, path);
+        Assert.NotNull(res.Creator);
+        Assert.True(res.Creator!.Length <= OsaReader.MaxCreatorBytes, $"creator of {res.Creator.Length} characters");
+        Assert.All(res.Summary(), l => Assert.True(l.Length < 1000, $"a summary line of {l.Length} characters"));
     }
 
     [Fact]
