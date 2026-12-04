@@ -107,6 +107,9 @@ public sealed class WatchFolderEngine
 
     private static string Key(string folder) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder));
 
+    /// <summary>A folder's identity: its full path without a trailing separator (compared ignoring case).</summary>
+    public static string FolderKey(string folder) => Key(folder);
+
     /// <summary>A watch folder's output folder: one plain relative folder name, otherwise <see cref="DefaultOutputSubfolder"/>
     /// (no root, separator, "..", ':', or reserved device name).</summary>
     public static string OutputSubfolderOf(WatchFolderConfig c)

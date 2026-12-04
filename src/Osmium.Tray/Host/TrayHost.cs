@@ -36,11 +36,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private readonly Dictionary<string, string> _sessionPasswords = new(StringComparer.OrdinalIgnoreCase);
     private readonly InvocationCoalescer _coalescer;
     private readonly WatchFolderEngine _watch;
-    private readonly List<FileSystemWatcher> _watchers = [];
+    private readonly WatchFolderWatchers _watchers;
     private readonly HashSet<string> _retryPassword = new(StringComparer.OrdinalIgnoreCase);
     private readonly StagingRecords _staging;
-    private string? _watchKey;
-    private IDisposable? _rewatch;
     private readonly List<JobSnapshot> _recentFinished = [];
     private readonly List<IDisposable> _timers = [];
     private readonly JobFeed _feed = new();
@@ -92,6 +90,15 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (Jobs.HistoryProblem is { } problem) AppLog.Warn(problem);
         _watch = new WatchFolderEngine { Settings = () => Settings, IsBusy = Jobs.IsBeingWritten };
         _watch.Paused += (folder, text) => _loop.Post(() => Guard("watch", () => OnWatchPaused(folder, text)));
+        _watchers = new WatchFolderWatchers(_watch, () => Settings, new WatchHostParts
+        {
+            Clock = () => _loop.Now,
+            Post = a => _loop.Post(() => Guard("watch", a)),
+            After = (delay, a) => _loop.After(delay, () => Guard("watch", a)),
+            Wake = Wake,
+            StateChanged = PushWatch,
+            Log = AppLog.Warn,
+        });
         _staging = new StagingRecords(StagingRecords.DefaultFile, m => AppLog.Warn(m));
         _staging.Changed += () => _loop.Post(() => Guard("staging", () => Pushed?.Invoke(StagingPageNow())));
         Window = window(this);
@@ -471,100 +478,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     // ------------------------------------------------------------------ watch folders
 
-    /// <summary>Starts a watcher for each enabled watch folder (once per folder; nested folders too, each event goes to
-    /// the most specific one). Watchers are made again only when the watch settings changed, or after one failed.</summary>
-    private void SetupWatchFolders(bool force = false)
-    {
-        var w = Settings.Watch;
-        string key = string.Join("|", w.Enabled, Settings.Security.EncryptByDefault,
-            string.Join(";", w.Folders.Select(f => $"{f.Enabled}:{f.Path}:{f.IncludeSubfolders}")));
-        if (!force && key == _watchKey) { PushWatch(); return; }
-        _watchKey = key;
-        foreach (var x in _watchers) x.Dispose();
-        _watchers.Clear();
-        if (w.Enabled)
-        {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var cfg in w.Folders.Where(f => f.Enabled && Directory.Exists(f.Path)))
-            {
-                string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cfg.Path));
-                if (!seen.Add(full)) { AppLog.Warn($"watch folder {cfg.Path} is listed twice; it is watched once"); continue; }
-                try { _watchers.Add(Watch(cfg)); _watch.ReportError(cfg.Path, null); }
-                catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException)
-                {
-                    _watch.ReportError(cfg.Path, e.Message);
-                    AppLog.Warn($"watch folder {cfg.Path}: {e.Message}");
-                }
-            }
-        }
-        PushWatch();
-    }
-
-    private FileSystemWatcher Watch(WatchFolderConfig cfg)
-    {
-        var started = DateTime.UtcNow;
-        var fsw = new FileSystemWatcher(cfg.Path)
-        {
-            IncludeSubdirectories = cfg.IncludeSubfolders,
-            InternalBufferSize = 64 * 1024,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite | NotifyFilters.Attributes,
-        };
-        fsw.Created += (_, e) => Touch(cfg, e.FullPath);
-        fsw.Changed += (_, e) => Touch(cfg, e.FullPath);
-        fsw.Renamed += (_, e) => Touch(cfg, e.FullPath);
-        fsw.Error += (_, e) =>
-        {
-            string why = e.GetException().Message;
-            AppLog.Warn($"watch folder {cfg.Path}: {why}");
-            _loop.Post(() => Guard("watch", () => OnWatcherError(cfg, why, started)));
-        };
-        fsw.EnableRaisingEvents = true;
-        return fsw;
-    }
-
-    /// <summary>The one rule for which files a watch folder takes, when an event arrives and when it settles: it exists
-    /// and is not hidden, system or offline (a cloud placeholder).</summary>
-    internal static (long Size, DateTime Mtime)? Eligible(string path)
-    {
-        try
-        {
-            var fi = new FileInfo(path);
-            if (!fi.Exists || (fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline)) != 0) return null;
-            return (fi.Length, fi.LastWriteTimeUtc);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
-    }
-
-    private void Touch(WatchFolderConfig cfg, string path)
-    {
-        if (Eligible(path) is { } st)
-        {
-            _watch.Touch(cfg, path, st.Size, st.Mtime);
-            _loop.Post(Wake); // the refresh turns settled files into jobs
-        }
-    }
-
-    /// <summary>A watcher failed (its buffer overflowed, or the folder went away): it is made again after a pause, and
-    /// the files changed since it started are looked at again, so a burst is not lost.</summary>
-    private void OnWatcherError(WatchFolderConfig cfg, string why, DateTime started)
-    {
-        _watch.ReportError(cfg.Path, why);
-        PushWatch();
-        _rewatch?.Dispose();
-        _rewatch = _loop.After(TimeSpan.FromSeconds(5), () => Guard("watch", () =>
-        {
-            _rewatch = null;
-            SetupWatchFolders(force: true);
-            if (!Directory.Exists(cfg.Path)) return;
-            var options = new EnumerationOptions { RecurseSubdirectories = cfg.IncludeSubfolders, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-            int n = 0;
-            foreach (var f in new DirectoryInfo(cfg.Path).EnumerateFiles("*", options))
-            {
-                if (++n > 100_000) break;
-                if (f.LastWriteTimeUtc >= started.AddMinutes(-1)) Touch(cfg, f.FullName);
-            }
-        }));
-    }
+    /// <summary>The watchers follow the settings (<see cref="WatchFolderWatchers.Apply"/>); the folders' states are sent.</summary>
+    private void SetupWatchFolders() => _watchers.Apply();
 
     private void OnWatchPaused(string folder, string text)
     {
@@ -823,7 +738,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
         items.Add(new TrayMenuItem(Jobs.PausedAll ? "Res&ume all jobs" : "P&ause all jobs",
             () => Control(Jobs.PausedAll ? JobAction.ResumeAll : JobAction.PauseAll, null)));
-        items.Add(new TrayMenuItem(Settings.Watch.Enabled && _watchers.Count == 0 ? "&Watch folders (not running)" : "&Watch folders", () =>
+        items.Add(new TrayMenuItem(Settings.Watch.Enabled && _watchers.Running == 0 ? "&Watch folders (not running)" : "&Watch folders", () =>
         {
             var s = Settings.Clone();
             s.Watch.Enabled = !s.Watch.Enabled;
@@ -1043,7 +958,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
 
         // settled watch-folder files become jobs
-        foreach (var (cfg, path) in _watch.Tick(Eligible))
+        foreach (var (cfg, path) in _watch.Tick(WatchFolderWatchers.Eligible))
         {
             var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
             Directory.CreateDirectory(outDir);
@@ -1180,7 +1095,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         if (!_exiting) Stop();
         StopWorker();
-        foreach (var w in _watchers) w.Dispose();
+        _watchers.Dispose();
         _ipc?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         (Window as IDisposable)?.Dispose();
     }
