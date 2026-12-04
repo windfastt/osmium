@@ -717,7 +717,7 @@ public sealed class JobManager : IDisposable
         j.Phase = "Scanning";
         var scan = Scanner.Scan(r.Inputs, new ScanOptions { Excludes = s.Compression.Excludes, IncludeHidden = s.Compression.IncludeHidden }, ct);
         if (scan.Files.Count == 0 && scan.Dirs.Count == 0) { LeftOutOfScan(j, scan, 0, []); throw new InvalidOperationException(NothingToCompress); }
-        j.Phase = "Compressing";
+        j.Phase = "Writing";
         j.Total = scan.Files.Sum(f => f.Size);
         var zip = await ZipCreator.CreateAsync(scan, new ZipOptions
         {
@@ -727,10 +727,12 @@ public sealed class JobManager : IDisposable
             Gate = j.Gate,
             Progress = p =>
             {
-                j.In = p.BytesDone;
-                j.Total = p.BytesTotal;
-                j.Fraction = p.BytesTotal == 0 ? 0 : (double)p.BytesDone / p.BytesTotal;
-                j.Detail = $"{p.FilesDone}/{p.FilesTotal} files";
+                var v = ZipStatus(p);
+                j.Phase = v.Phase;
+                j.Fraction = v.Fraction;
+                if (v.Total is { } total) j.Total = total;
+                if (v.In is { } read) j.In = read;
+                j.Detail = v.Detail;
             },
         }, ct);
         j.In = zip.BytesIn;
@@ -995,6 +997,19 @@ public sealed class JobManager : IDisposable
         $"{DisplayText.Escape(Path.GetFileName(archive))} holds data outside its protected parts. "
         + (e.MayBeDamage ? "It may be damaged, or it may have been changed by other software." : "It may have been made by modified software.")
         + " Open it anyway?";
+
+    /// <summary>The part of a ZIP job's fraction that writing takes; checking the written ZIP takes the rest.</summary>
+    internal const double ZipWritingShare = 0.8;
+
+    /// <summary>What a ZIP job shows for one progress report: "Writing" with the source bytes read, then "Verifying"
+    /// while the written ZIP is checked, its fraction going on from where writing ended; a null part is left as it is.</summary>
+    internal static (string Phase, double Fraction, long? Total, long? In, string Detail) ZipStatus(ZipProgress p)
+    {
+        double done = p.BytesTotal > 0 ? Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1) : 0;
+        return p.Phase == ZipPhase.Verifying
+            ? ("Verifying", ZipWritingShare + (1 - ZipWritingShare) * done, null, null, $"checking {p.FilesTotal:N0} files")
+            : ("Writing", ZipWritingShare * done, p.BytesTotal, p.BytesDone, $"{p.FilesDone}/{p.FilesTotal} files");
+    }
 
     /// <summary>What an extract or test job shows for one progress report; a null part is left as it is.</summary>
     internal static (string Phase, double Fraction, long? Total, long? In, string? Detail) ExtractStatus(ExtractProgress p, bool test)
