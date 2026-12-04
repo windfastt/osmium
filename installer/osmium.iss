@@ -439,10 +439,32 @@ begin
   end;
 end;
 
+{ An all-users install wrote the installing user's Run value (StartupForOriginalUser), and other users may have turned
+  theirs on in Settings. The uninstaller cannot run a program as the original user, so it removes these values itself:
+  in every user profile Windows has loaded, which includes the user who runs the uninstall, the value that starts this
+  installation's tray goes. A value that starts another copy stays. A profile that is not loaded keeps its value, and
+  Windows skips it at that user's sign-in because the file is gone. }
+procedure RemoveUsersStartup();
+var
+  Users: TArrayOfString;
+  I: Integer;
+  Key, Value, Ours: String;
+begin
+  Ours := Uppercase('"' + ExpandConstant('{app}\{#AppExe}') + '"');
+  if not RegGetSubkeyNames(HKU, '', Users) then Exit;
+  for I := 0 to GetArrayLength(Users) - 1 do
+  begin
+    Key := Users[I] + '\' + RunKey;
+    if RegQueryStringValue(HKU, Key, RunValue, Value) and (Pos(Ours, Uppercase(Trim(Value))) = 1) then
+      RegDeleteValue(HKU, Key, RunValue);
+  end;
+end;
+
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Code: Integer;
 begin
+  if (CurUninstallStep = usUninstall) and IsAdminInstallMode then RemoveUsersStartup();
   if (CurUninstallStep = usUninstall) and UninstallMayRunInstalledProgram() and FileExists(ExpandConstant('{app}\{#AppExe}')) then
     Exec(ExpandConstant('{app}\{#AppExe}'), '--unregister --scope ' + Scope(''), '', SW_HIDE, ewWaitUntilTerminated, Code);
   if CurUninstallStep = usPostUninstall then

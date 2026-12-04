@@ -154,9 +154,21 @@ try {
     Unregister-ScheduledTask -TaskName $name -Confirm:$false
 }
 
-# 7. Uninstall: the user's Osmium is asked to quit, and nothing is left.
+# 7. Uninstall: the user's Osmium is asked to quit, and nothing is left. The user's Run value that starts this
+# installation goes; another loaded profile's value that starts a different copy stays.
+Set-ItemProperty "HKCU:\$runKey" -Name Osmium -Value "`"$allUsersDir\Osmium.App.exe`" --tray"
+$otherRun = "Registry::HKEY_USERS\S-1-5-18\$runKey"
+$otherValue = "`"$work\other\Osmium.App.exe`" --tray"
+New-Item -Force $otherRun -ErrorAction SilentlyContinue | Out-Null
+$hadOther = $null -ne (Get-ItemProperty -LiteralPath $otherRun -Name Osmium -ErrorAction SilentlyContinue)
+if (-not $hadOther) { Set-ItemProperty -LiteralPath $otherRun -Name Osmium -Value $otherValue }
 $code = Uninstall $allUsersDir
 Check ($code -eq 0) 'the uninstaller succeeds'
+Check ($null -eq (RegValue 'HKCU' $runKey 'Osmium')) 'the user''s Run value that started this installation is gone'
+if (-not $hadOther) {
+    Check ((Get-ItemProperty -LiteralPath $otherRun -Name Osmium -ErrorAction SilentlyContinue).Osmium -eq $otherValue) 'a Run value that starts another copy stays'
+    Remove-ItemProperty -LiteralPath $otherRun -Name Osmium -ErrorAction SilentlyContinue
+}
 Check (-not (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe'))) 'the program files are gone'
 Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the installation is no longer registered'
 Check (-not (Test-Path 'HKLM:\Software\Classes\Osmium.Archive')) 'the Explorer keys are gone'

@@ -183,4 +183,21 @@ public partial class InstallerSyncTests
         Assert.Equal(["Program", "Uses", "Begin", "Interface", "Unit", "A", "Type", "Record"], names);
         Assert.Equal(["A"], names.Where(n => !ReservedInCode.Contains(n)));
     }
+
+    [Fact]
+    public void UninstallingAnAllUsersCopyRemovesItsUsersRunValues()
+    {
+        // At sign-in Windows would try to start the deleted tray. Before the files go, the uninstaller removes every
+        // loaded user's Run value that starts this installation's tray, and only those: another copy keeps its own.
+        string iss = Script();
+        string remove = Body(iss, "RemoveUsersStartup");
+        Assert.Contains("RegGetSubkeyNames(HKU, '', Users)", remove, StringComparison.Ordinal);
+        Assert.Contains("Ours := Uppercase('\"' + ExpandConstant('{app}\\{#AppExe}') + '\"');", remove, StringComparison.Ordinal);
+        Assert.Contains("(Pos(Ours, Uppercase(Trim(Value))) = 1)", remove, StringComparison.Ordinal);
+        Assert.Contains("RegDeleteValue(HKU, Key, RunValue);", remove, StringComparison.Ordinal);
+        string step = Body(iss, "CurUninstallStepChanged");
+        int at = step.IndexOf("if (CurUninstallStep = usUninstall) and IsAdminInstallMode then RemoveUsersStartup();", StringComparison.Ordinal);
+        Assert.True(at >= 0, "the uninstall step does not remove the users' Run values");
+        Assert.True(at < step.IndexOf("usPostUninstall", StringComparison.Ordinal));
+    }
 }
