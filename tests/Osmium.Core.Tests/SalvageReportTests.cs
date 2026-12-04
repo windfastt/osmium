@@ -3,7 +3,8 @@ using Osmium.Core.Container;
 
 namespace Osmium.Core.Tests;
 
-/// <summary>The salvage report is written as extraction writes a file: through a part file, never through a link.</summary>
+/// <summary>The salvage report and the block files are written as extraction writes a file: through a part file, never
+/// through a link.</summary>
 public sealed class SalvageReportTests
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
@@ -39,6 +40,45 @@ public sealed class SalvageReportTests
             Assert.Contains("Salvaged by", File.ReadAllText(res.ReportPath));
             Assert.False(File.Exists(outside));
             Assert.Equal(Path.GetFullPath(outside), Path.GetFullPath(Path.Combine(dest, new FileInfo(link).LinkTarget!)));
+            Assert.DoesNotContain(Directory.GetFiles(dest), f => f.Contains(".osmium-part", StringComparison.Ordinal));
+        }
+    }
+
+    [Fact]
+    public void ABlockFileNeverReplacesOrWritesThroughALink()
+    {
+        foreach (var mode in new[] { OverwriteMode.Rename, OverwriteMode.Overwrite })
+        {
+            using var t = new TempDir();
+            string archive = WithoutIndex(t);
+            string dest = t.Sub("out");
+            Directory.CreateDirectory(dest);
+            string outside = t.Sub("outside.bin"), nowhere = t.Sub("nowhere.bin");
+            File.WriteAllText(outside, "keep");
+            string toFile = Path.Combine(dest, "block-0.bin"), toNothing = Path.Combine(dest, "block-1.bin");
+            try
+            {
+                File.CreateSymbolicLink(toFile, outside);
+                File.CreateSymbolicLink(toNothing, nowhere);
+            }
+            catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Assert.Skip("Symbolic links cannot be created here (Windows needs Developer Mode or administrator rights)."); }
+
+            var res = Salvage.Run(archive, dest, null, new SalvageOptions { Overwrite = mode }, Ct);
+            Assert.False(res.IndexRecovered);
+            Assert.Equal(2, res.BlocksVerified);
+            Assert.Empty(res.Lost);
+            Assert.Equal(2, res.Written.Count);
+            foreach (var written in res.Written)
+            {
+                string full = Path.Combine(dest, written);
+                Assert.Null(new FileInfo(full).LinkTarget);
+                Assert.NotEqual(Path.GetFullPath(toFile), Path.GetFullPath(full));
+                Assert.NotEqual(Path.GetFullPath(toNothing), Path.GetFullPath(full));
+            }
+            Assert.Equal(Path.GetFullPath(outside), Path.GetFullPath(Path.Combine(dest, new FileInfo(toFile).LinkTarget!)));
+            Assert.Equal(Path.GetFullPath(nowhere), Path.GetFullPath(Path.Combine(dest, new FileInfo(toNothing).LinkTarget!)));
+            Assert.Equal("keep", File.ReadAllText(outside));
+            Assert.False(File.Exists(nowhere));
             Assert.DoesNotContain(Directory.GetFiles(dest), f => f.Contains(".osmium-part", StringComparison.Ordinal));
         }
     }

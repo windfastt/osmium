@@ -1162,17 +1162,19 @@ internal sealed class SalvageRun : IDisposable
                 {
                     var raw = DecodeOrReject(f);
                     if (raw is null) return;
-                    // Unique per frame: frames of one number decode at the same time.
-                    string part = Extractor.PartName(Path.Combine(_dest, $"block-{f.Number}-at-{f.Offset}.bin"));
+                    string? part = null;
                     try
                     {
-                        File.WriteAllBytes(part, raw);
+                        // As extraction writes a file: a new part file, never one (or a link) that is already there.
+                        // Unique per frame: frames of one number decode at the same time.
+                        (part, var handle) = Extractor.CreatePart(_dest, Path.Combine(_dest, $"block-{f.Number}-at-{f.Offset}.bin"));
+                        using (var fs = new FileStream(handle, FileAccess.ReadWrite)) fs.Write(raw);
                         MarkAsDownloaded(part, $"block-{f.Number}.bin"); // the stream moves with the rename
                         parts[f] = part;
                     }
                     catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                     {
-                        TryDelete(part);
+                        if (part is not null) TryDelete(part);
                         f.NotWritten = ex.Message;
                         _lost.Enqueue(new($"block-{f.Number}.bin", ex.Message));
                     }
@@ -1193,9 +1195,11 @@ internal sealed class SalvageRun : IDisposable
                     string target = Path.Combine(_dest, primary ? $"block-{f.Number}.bin" : $"block-{f.Number}-at-{f.Offset}.bin");
                     try
                     {
-                        // The archive being read, under whatever path, is never replaced: its name is taken in every mode.
-                        if (File.Exists(target) && ArchiveIdentity is { } id && TargetNames.FileIdentity(target) == id)
-                            target = Extractor.UniqueName(target);
+                        // A link (one that points nowhere too) and the archive being read, under whatever path, are never
+                        // replaced: their name is taken in every mode.
+                        if (new FileInfo(target).LinkTarget is not null
+                            || File.Exists(target) && ArchiveIdentity is { } id && TargetNames.FileIdentity(target) == id)
+                            target = FreeName(target);
                         if (File.Exists(target))
                         {
                             if (_o.Overwrite == OverwriteMode.Skip)
@@ -1206,7 +1210,7 @@ internal sealed class SalvageRun : IDisposable
                                 continue;
                             }
                             if (_o.Overwrite == OverwriteMode.Fail) throw new IOException($"'{Path.GetFileName(target)}' is already in the destination.");
-                            if (_o.Overwrite == OverwriteMode.Rename) target = Extractor.UniqueName(target);
+                            if (_o.Overwrite == OverwriteMode.Rename) target = FreeName(target);
                         }
                         if (_o.Overwrite == OverwriteMode.Overwrite) FileRetry.AllowReplace(target);
                         FileRetry.Move(part, target, overwrite: _o.Overwrite == OverwriteMode.Overwrite, _ct);
@@ -1271,6 +1275,20 @@ internal sealed class SalvageRun : IDisposable
         return null;
     }
 
+    /// <summary>Whether something is at <paramref name="path"/>: a file, a folder or a link (one that points nowhere too).</summary>
+    private static bool Taken(string path) => File.Exists(path) || Directory.Exists(path) || new FileInfo(path).LinkTarget is not null;
+
+    /// <summary>"name (2).ext", "name (3).ext", … the first that nothing is at.</summary>
+    private static string FreeName(string target)
+    {
+        string dir = Path.GetDirectoryName(target)!, stem = Path.GetFileNameWithoutExtension(target), ext = Path.GetExtension(target);
+        for (int i = 2; ; i++)
+        {
+            string candidate = Path.Combine(dir, $"{stem} ({i}){ext}");
+            if (!Taken(candidate)) return candidate;
+        }
+    }
+
     private void WriteReport(SalvageResult result)
     {
         string target = Path.Combine(_dest, Salvage.ReportFileName);
@@ -1281,7 +1299,6 @@ internal sealed class SalvageRun : IDisposable
             // As extraction writes a file: never through a link (one that points nowhere too), never over the archive
             // being read, a file replaced only when asked, and written to a part file first, so that a report cut
             // short never looks complete.
-            static bool Taken(string p) => File.Exists(p) || Directory.Exists(p) || new FileInfo(p).LinkTarget is not null;
             bool replace = _o.Overwrite == OverwriteMode.Overwrite && File.Exists(target) && new FileInfo(target).LinkTarget is null
                 && !(ArchiveIdentity is { } id && TargetNames.FileIdentity(target) == id);
             if (!replace)
