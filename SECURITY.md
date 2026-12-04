@@ -99,19 +99,21 @@ compressed or extracted. Such dumps come from Windows Error Reporting when it is
 dumps itself and turns none on, but it cannot keep a dump from holding these. Treat a full dump like the
 passwords in it: do not attach one to a public report, and delete it when it is no longer needed.
 
-**Files that change while an archive is made.** Osmium reads each file only while it is the file the scan saw: the same
-size and last-write time, the same file (by its creation time on Windows, its file id on Linux), and not a link, a pipe
-or a device. Every file is checked again this way after everything has been read. When a file fails either check, an
-.osa archive is not written at all ("… changed after it was scanned. Archive not written."), and a ZIP file leaves that
-file out and says so. What is **not** detected: a change in place that keeps the file's size and last-write time, as a
+**Files that change while an archive is made.** Osmium reads each file only while it is the file the scan saw: the
+same size and last-write time, the same file (by its creation time on Windows and macOS, its file id on Linux), and
+not a link, a pipe or a device. An .osa archive checks every file again this way after everything has been read; a ZIP
+file checks each file's size and last-write time again on the open file as soon as it has read it. When a file fails a
+check, an .osa archive is not written at all ("… changed after it was scanned. Archive not written."), and a ZIP file
+leaves that file out and says so; when files keep changing while they are read, three times in a row, the ZIP file is
+not written either. What is **not** detected: a change in place that keeps the file's size and last-write time, as a
 program does that writes into a file and then sets its time back, or one that lands within the time resolution of the
 drive (2 seconds on FAT32). The archive then holds the bytes as Osmium read them, which can be part old and part new
 when the change came while the file was read, and its stored hash is the hash of those bytes, so Test reports the file
-as intact. Two cases do catch it: with chunk dedup (the Insane and Exhaustive profiles, or Deduplication set to Chunks)
-each chunk is hashed when the file is split and again when its block is read, and a change between the two stops the
-archive; and *Move the originals to the Recycle Bin* reads every file again and compares it with the hash the archive
-stores before anything moves, so such a file stays where it is. Do not archive files that other programs are writing to;
-close them first.
+as intact. Two cases do catch it: with chunk dedup (the Insane and Exhaustive profiles, or Deduplication set to
+Chunks) each chunk is hashed when the file is split and again when its block is read, and a change between the two
+stops the archive; and *Move the originals to the Recycle Bin* reads every file again and compares it with the hash
+the archive stores before anything moves, so such a file stays where it is. Do not archive files that other programs
+are writing to; close them first.
 
 **Genuine builds.** Osmium refuses encrypted archives that are not protected as it protects them (see
 [docs/FORMAT.md](docs/FORMAT.md), section 5). A reader can check all of this, but it cannot prove that a writer did
