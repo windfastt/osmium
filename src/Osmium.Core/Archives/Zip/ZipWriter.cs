@@ -368,11 +368,13 @@ internal static class ZipWriter
     }
 
     /// <summary>Why the open <paramref name="input"/> is not the file the scan saw at its path, or null: another file
-    /// id, where the scan recorded one (Linux).</summary>
+    /// id, where the scan recorded one (Linux); elsewhere another creation time, read from the handle as the scan read
+    /// it from the file (Linux keeps no stable creation time).</summary>
     private static string? NotTheScannedFile(FileStream input, SourceFile src)
     {
-        if (src.FileId is { } id && FileStat.TryStat(input.SafeFileHandle, out var st) && st.Id != id)
-            return "it was replaced by another file after it was scanned, so it was left out";
+        const string Replaced = "it was replaced by another file after it was scanned, so it was left out";
+        if (src.FileId is { } id) return FileStat.TryStat(input.SafeFileHandle, out var st) && st.Id != id ? Replaced : null;
+        if (!OperatingSystem.IsLinux() && File.GetCreationTimeUtc(input.SafeFileHandle) != src.CreatedUtc) return Replaced;
         return null;
     }
 

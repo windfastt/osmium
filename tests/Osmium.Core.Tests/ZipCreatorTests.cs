@@ -404,7 +404,7 @@ public class ZipCreatorTests
         {
             string full = Path.Combine(input, name);
             if (!File.Exists(full)) File.WriteAllText(full, "the bytes of " + name);
-            return new SourceFile(full, relPath, new FileInfo(full).Length, when, when, FileAttributes.Normal);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, when, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
         }
         var bad = new (string RelPath, string Reason)[]
         {
@@ -830,14 +830,18 @@ public class ZipCreatorTests
     [Fact]
     public async Task AFileReplacedByAnotherAfterTheScanIsNotRead()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The scan records file ids on Linux only.");
+        // Linux tells the file by its id; Windows and macOS by its creation time, read from the open handle.
         using var t = new TempDir();
         string input = P(t, "in");
         MakeTree(input);
         var scan = Scanner.Scan([input], ct: Ct);
         string victim = Path.Combine(input, "docs", "readme.txt");
+        var seen = scan.Files.Single(f => f.FullPath == victim);
         File.WriteAllText(P(t, "other.txt"), "another file, moved into its place");
         File.Move(P(t, "other.txt"), victim, overwrite: true);
+        // Windows gives a file renamed into a name the creation time of the file it replaced, for a few seconds; the
+        // file here stands for one moved in later, which keeps its own.
+        if (!OperatingSystem.IsLinux()) File.SetCreationTimeUtc(victim, seen.CreatedUtc.AddHours(-1));
         string output = P(t, "out.zip");
         var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output }, Ct);
         Assert.Equal(1, r.LeftOutUnreadable);
@@ -872,7 +876,7 @@ public class ZipCreatorTests
         {
             string full = Path.Combine(input, name);
             File.WriteAllText(full, name);
-            return new SourceFile(full, relPath, new FileInfo(full).Length, when, when, FileAttributes.Normal);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, when, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
         }
         var scan = new ScanResult([Source("one", "in/Makefile"), Source("two", "in/makefile")], [new(input, "in", when, when, FileAttributes.Directory)], []);
         string output = P(t, "out.zip");
