@@ -319,6 +319,52 @@ public class ExtractNamesAndMetadataTests
         Assert.Equal("someone else's", File.ReadAllText(squatter));
     }
 
+    /// <summary>A destination two levels below an existing folder whose second level cannot be made (no file system
+    /// takes a 300-character name).</summary>
+    private static (string First, string Destination) TwoMissingLevels(TempDir t) =>
+        (P(t, "new"), P(t, "new", new string('x', 300)));
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailurePartwayDownTheDestinationRemovesOnlyTheLevelsThisRunMade(bool madeByAnother)
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("x"))]);
+        var (first, dest) = TwoMissingLevels(t);
+        if (madeByAnother) Extractor.BeforeFolderOverride = d => { if (d == first) Directory.CreateDirectory(d); };
+        try
+        {
+            Assert.True(Record.Exception(() => Extract(archive, dest)) is IOException or UnauthorizedAccessException);
+        }
+        finally
+        {
+            Extractor.BeforeFolderOverride = null;
+        }
+        // Made by this run: removed again. Made by another program meanwhile: theirs, and kept.
+        Assert.Equal(madeByAnother, Directory.Exists(first));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AFailurePartwayDownTheDestinationOfAnotherFormatRemovesOnlyTheLevelsThisRunMade(bool madeByAnother)
+    {
+        using var s = new GuardedExtractorTests.Setup();
+        var (first, dest) = TwoMissingLevels(s.T);
+        if (madeByAnother) Extractor.BeforeFolderOverride = d => { if (d == first) Directory.CreateDirectory(d); };
+        try
+        {
+            using var source = new MemorySource(s.Archive, [MemoryEntry.File("f.txt", "x")]);
+            Assert.True(Record.Exception(() => source.Extract(dest, new ArchiveExtractRequest(), null, Ct)) is IOException or UnauthorizedAccessException);
+        }
+        finally
+        {
+            Extractor.BeforeFolderOverride = null;
+        }
+        Assert.Equal(madeByAnother, Directory.Exists(first));
+    }
+
     [Fact]
     public void AHardLinkToAFileSwappedForALinkIsRefused()
     {

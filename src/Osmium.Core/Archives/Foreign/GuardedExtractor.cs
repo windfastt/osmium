@@ -122,10 +122,11 @@ internal sealed class GuardedExtractor : IEntrySink
         while (missing.TryPop(out var d)) CreateDir(d);
     }
 
+    /// <summary>Makes one folder whose parent exists; recorded as this run's only when this run made it (a folder
+    /// another program made meanwhile is never removed).</summary>
     private void CreateDir(string full)
     {
-        Directory.CreateDirectory(full);
-        if (_createdDirSet.Add(full)) _createdDirs.Add(full);
+        if (Extractor.MakeFolder(full) && _createdDirSet.Add(full)) _createdDirs.Add(full);
     }
 
     /// <summary>Creates the missing folders from the destination down to <paramref name="dir"/>, one level at a time,

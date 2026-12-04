@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.IO.Hashing;
+using System.Runtime.InteropServices;
 using Osmium.Core.Crypto;
 using Osmium.Core.Pipeline;
 
@@ -169,7 +170,7 @@ public static class MemoryBudgets
 }
 
 /// <summary>Extracts or tests archive contents. Blocks are decoded in parallel within a memory budget.</summary>
-public static class Extractor
+public static partial class Extractor
 {
     private sealed class FileState(ArchiveEntry entry, string? target)
     {
@@ -698,18 +699,63 @@ public static class Extractor
 
     /// <summary>Creates <paramref name="folder"/> and the folders above it that are missing, one level at a time,
     /// adding each one this call created to <paramref name="created"/> as soon as it is made, outermost first (so that
-    /// a failure part of the way still leaves the levels made before it on the list).</summary>
+    /// a failure part of the way still leaves the levels made before it on the list). A level another program made
+    /// meanwhile is not this run's and is never added.</summary>
     internal static void CreateFolder(string folder, List<string> created)
     {
         var missing = new List<string>();
         for (string? d = folder; d is not null && !Directory.Exists(d); d = Path.GetDirectoryName(d)) missing.Add(d);
         for (int i = missing.Count - 1; i >= 0; i--)
-        {
-            if (Directory.Exists(missing[i])) continue; // made by someone else meanwhile: not this run's
-            Directory.CreateDirectory(missing[i]);
-            created.Add(missing[i]);
-        }
+            if (MakeFolder(missing[i])) created.Add(missing[i]);
     }
+
+    private static readonly AsyncLocal<Action<string>?> BeforeFolderSeam = new();
+
+    /// <summary>For tests (this async flow only): called with each folder just before <see cref="MakeFolder"/> makes it,
+    /// as another program could make it then.</summary>
+    internal static Action<string>? BeforeFolderOverride { get => BeforeFolderSeam.Value; set => BeforeFolderSeam.Value = value; }
+
+    /// <summary>
+    /// Makes the one folder <paramref name="path"/>, whose parent exists. True when this call made it; false when a
+    /// folder was there already (someone else's, never to be removed as this run's). A file in the way, or any other
+    /// failure, throws as <see cref="Directory.CreateDirectory(string)"/> does.
+    /// </summary>
+    internal static bool MakeFolder(string path)
+    {
+        BeforeFolderOverride?.Invoke(path);
+        bool made;
+        int error;
+        if (OperatingSystem.IsWindows())
+        {
+            const int AlreadyExists = 183;
+            string full = Path.GetFullPath(path);
+            if (full.Length >= 248 && !full.StartsWith(@"\\?\", StringComparison.Ordinal))
+                full = full.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + full[2..] : @"\\?\" + full;
+            made = CreateDirectoryW(full, 0);
+            error = made ? 0 : Marshal.GetLastPInvokeError();
+            if (error == AlreadyExists && Directory.Exists(path)) return false;
+        }
+        else
+        {
+            const int AlreadyExists = 17; // EEXIST on Linux and macOS
+            made = mkdir(path, 0x1FF) == 0; // 0777, less the umask, as Directory.CreateDirectory does
+            error = made ? 0 : Marshal.GetLastPInvokeError();
+            if (error == AlreadyExists && Directory.Exists(path)) return false;
+        }
+        if (made) return true;
+        // Not made: the system's own call gives the error in its usual words. Should it succeed after all, the folder
+        // may be another program's, so it is not counted as this run's.
+        Directory.CreateDirectory(path);
+        return false;
+    }
+
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool CreateDirectoryW(string path, nint security);
+
+    [LibraryImport("libc", StringMarshalling = StringMarshalling.Utf8, SetLastError = true)]
+    private static partial int mkdir(string path, uint mode);
 
     /// <summary>Deletes the folders this run created that are empty, deepest first.</summary>
     internal static void RemoveEmptyFolders(List<string> created)
