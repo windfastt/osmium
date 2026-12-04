@@ -232,7 +232,8 @@ internal static class ZipWriter
     /// Writes the items until one fails. Returns the file entries written and the file whose entry was started but
     /// that changed or failed while it was read (the pass stops there: the ZIP is written again without it); files
     /// that cannot be opened at all, or that are no longer the scanned file, are left out and added to
-    /// <paramref name="unreadable"/>, those no longer of their scanned length to <paramref name="stale"/>, and the
+    /// <paramref name="unreadable"/>, those no longer of their scanned length and last-write time to
+    /// <paramref name="stale"/>, and the
     /// output itself, reached by another path, to <paramref name="self"/>. No file is read past its scanned length.
     /// </summary>
     private static (List<WrittenFile> Written, List<Failure> Failed) WritePass(FileStream fs, List<Item> items, ZipOptions o,
@@ -300,8 +301,9 @@ internal static class ZipWriter
                         Unreadable(e.Message);
                         continue;
                     }
-                    // Grown or shrunk since the scan: left out before its entry is started, so the pass goes on.
-                    if (lengthBefore != src.Size)
+                    // Changed since the scan (in size or last-write time): left out before its entry is started, so
+                    // the pass goes on.
+                    if (lengthBefore != src.Size || timeBefore != src.ModifiedUtc)
                     {
                         stale.Add(src.FullPath);
                         TakeOff();

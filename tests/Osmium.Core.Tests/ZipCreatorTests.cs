@@ -404,7 +404,7 @@ public class ZipCreatorTests
         {
             string full = Path.Combine(input, name);
             if (!File.Exists(full)) File.WriteAllText(full, "the bytes of " + name);
-            return new SourceFile(full, relPath, new FileInfo(full).Length, when, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, new FileInfo(full).LastWriteTimeUtc, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
         }
         var bad = new (string RelPath, string Reason)[]
         {
@@ -629,6 +629,24 @@ public class ZipCreatorTests
         Assert.Equal($"{victim}: it changed while it was being read, so it was left out", Assert.Single(r.Warnings));
         Assert.DoesNotContain("in/random.bin", ReadWithBcl(output).Keys);
         Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
+    public async Task AFileTouchedAfterTheScanIsLeftOutAsChanged()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        var scan = Scanner.Scan([input], ct: Ct);
+        string victim = Path.Combine(input, "docs", "readme.txt");
+        var seen = scan.Files.Single(f => f.FullPath == victim);
+        File.SetLastWriteTimeUtc(victim, seen.ModifiedUtc.AddSeconds(10)); // the same size, a new last-write time
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output }, Ct);
+
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal($"{victim}: it changed after it was scanned, so it was left out", Assert.Single(r.Warnings));
+        Assert.DoesNotContain("in/docs/readme.txt", ReadWithBcl(output).Keys);
     }
 
     [Fact]
@@ -934,7 +952,7 @@ public class ZipCreatorTests
         {
             string full = Path.Combine(input, name);
             File.WriteAllText(full, name);
-            return new SourceFile(full, relPath, new FileInfo(full).Length, when, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, new FileInfo(full).LastWriteTimeUtc, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
         }
         var scan = new ScanResult([Source("one", "in/Makefile"), Source("two", "in/makefile")], [new(input, "in", when, when, FileAttributes.Directory)], []);
         string output = P(t, "out.zip");
