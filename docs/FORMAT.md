@@ -22,7 +22,7 @@ frame and the header (second line, §4.1); readers never depend on them being th
 | 10 | 2 | minor = 1 (0 in archives of Osmium 0.1.x). Minor versions only add what older readers can ignore: readers accept every minor of major 1 |
 | 12 | 4 | flags. Bits 0–15 are **critical** (refuse if an unknown one is set), bits 16–31 informational. bit0 = encrypted · bit3 = block frames are padded ("Hide exact sizes", §5 item 6; only in archives encrypted with Argon2id, kdf 2, and damage anywhere else) · bit16 = experimental features used |
 | 16 | 16 | archive id (random) |
-| 32 | 4 | `extLen` |
+| 32 | 4 | `extLen` (at most 1 MiB; readers refuse a larger one as damaged) |
 | 36 | extLen | extension records: `varint type, bytes value`. **Odd type = critical** (refuse if unknown), even = ignorable |
 | 36+extLen | 4 | CRC-32 of all preceding header bytes |
 
@@ -129,7 +129,8 @@ Ids ≥ 128 are reserved for experimental methods.
 
 ## 3. Index frame
 The index frame is an ordinary frame (flag bit1) whose body is a block body: its descriptor says how the index was
-compressed (zstd by default, LZMA on Ultra/Insane) and its rawHash covers the raw index.
+compressed (Osmium's writer uses `zstd(level=19)`, and `lzma(dict=16M)` on the Ultra, Insane and Exhaustive profiles)
+and its rawHash covers the raw index.
 
 Raw index:
 ```
@@ -154,8 +155,21 @@ varint metaCount · (str key · bytes value)*        e.g. "creator" (UTF-8, what
 - Frame offsets are implicit: `offset(frame k) = headerLength + Σ_{j<k} (gapBefore_j + frameLength_j) + gapBefore_k`.
 - A file is the concatenation of its segments; segments of different files may overlap (dedup). Empty files have no
   segments; every directory (including empty ones) is stored so attributes and times can be restored.
-- Reader invariants: every path comes after the one before it in ordinal byte order (so none repeats); Σ segment lengths = size; offset + length ≤ rawSize of the frame; rawSize ≤ 2^30;
-  path ≤ 32 KiB; stageCount ≤ 8; decodeMemKiB ≤ the configured limit (otherwise ask before decoding).
+- Reader invariants: every path comes after the one before it in ordinal byte order (so none repeats); every segment
+  is at least 1 byte long; Σ segment lengths = size; offset + length ≤ rawSize of the frame; rawSize ≤ 2^30;
+  path ≤ 32 KiB; stageCount ≤ 8.
+- `decodeMemKiB` is the writer's estimate of the memory that decoding the block needs. Before a reader decodes a block
+  it reserves the larger of `decodeMemKiB` plus twice `rawSize` and its own estimate for the largest stage of the
+  pipeline (each stage holds its whole output, and a crafted descriptor can declare too little). A block whose
+  reservation is above the configured memory limit is neither refused nor asked about: the reservation is cut to the
+  whole limit, so the block waits until no other block holds memory and then decodes alone. Extraction, Test and
+  salvage do the same.
+- Test hashes the pieces of a file as they come out of their blocks. Pieces that arrive before the ones in front of
+  them are held within a quarter of the memory limit; a file that would need more is checked afterwards, its pieces in
+  file order, keeping the blocks it uses within a quarter of the limit (a larger block counts against the limit while
+  its pieces are hashed and is let go before the next block decodes). When that would decode more than four times the
+  file's size plus its blocks, the file is reported as **not verified**, with a warning, never as damaged; `osmium t`
+  then exits with 4 if nothing else went wrong.
 - Readers check the index as they decode it, before they allocate anything for what it declares: every count against
   the bytes that are left (at the fewest bytes an item can take), the entry count and every path's depth against their
   own limits, and the path text the front coding builds up against a cap (64 bytes per byte of index, at least 64 MiB
@@ -241,8 +255,8 @@ Readers:
    same way; its archive id must match the footer's. An encrypted archive's index is then authenticated with H's
    header bytes, which are the original header bytes. Warning: "The header of this archive was damaged; Osmium used its
    spare copy." An intact header with a feature of a newer version is never replaced by its copy.
-5. **The footer fails**: the archive does not open, and the error says "The end of this archive is damaged. Try Recover
-   files in the app or osmium salvage." Salvage scans for frames and finds A or B (§8).
+5. **The footer fails**: the archive does not open, and the error says that the end of the archive is damaged and
+   names `osmium salvage`, which scans for frames and finds A or B (§8).
 
 A reader of container 1.0 checks the header without looking at the minor version, follows the footer to A and ignores
 metadata keys it does not know; it never reads B or H. Archives with spare copies therefore open in Osmium 0.1.x as
