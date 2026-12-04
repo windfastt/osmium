@@ -80,8 +80,9 @@ public static partial class IpcProtocol
     }
 
     /// <summary>
-    /// Forwards a message to the primary instance. Returns false if no primary instance answered. The client lets the
-    /// server identify it but never act as it (Identification impersonation level). <paramref name="connected"/> gets the
+    /// Forwards a message to the primary instance. Returns false if no primary instance answered, or if the pipe that
+    /// answered is not one this user's instance serves (<see cref="ServedForThisUser"/>). The client lets the server
+    /// identify it but never act as it (Identification impersonation level). <paramref name="connected"/> gets the
     /// running instance's process id once connected (0 when it cannot be read), before the message is sent: the
     /// forwarder hands the foreground right to that process only.
     /// </summary>
@@ -89,9 +90,11 @@ public static partial class IpcProtocol
     {
         try
         {
-            await using var c = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly,
-                TokenImpersonationLevel.Identification);
+            // On Windows the owner check is made below, by the token user; elsewhere the system's own check applies.
+            var options = PipeOptions.Asynchronous | (OperatingSystem.IsWindows() ? PipeOptions.None : PipeOptions.CurrentUserOnly);
+            await using var c = new NamedPipeClientStream(".", pipeName, PipeDirection.InOut, options, TokenImpersonationLevel.Identification);
             await c.ConnectAsync((int)timeout.TotalMilliseconds, ct);
+            if (OperatingSystem.IsWindows() && !ServedForThisUser(c)) return false;
             connected?.Invoke(OperatingSystem.IsWindows() && GetNamedPipeServerProcessId(c.SafePipeHandle, out uint pid) ? (int)pid : 0);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
             deadline.CancelAfter(timeout);
@@ -104,6 +107,30 @@ public static partial class IpcProtocol
         {
             return false;
         }
+    }
+
+    /// <summary>The SID that owns a pipe made by an elevated member of Administrators (Windows' default owner for it).</summary>
+    public const string AdministratorsSid = "S-1-5-32-544";
+
+    /// <summary>
+    /// Whether a pipe owned by <paramref name="pipeOwner"/> is one this user's instance serves, for a client whose token
+    /// user is <paramref name="tokenUser"/> and whose token owner is <paramref name="tokenOwner"/>. The instance names its
+    /// pipe's access by its token user (<see cref="CreateServer"/>); the pipe's owner is that user, or Administrators when
+    /// the instance runs elevated. So an elevated forwarder (token owner Administrators) reaches a normal instance (pipe
+    /// owner the user) and a normal forwarder reaches an elevated one. Only an elevated member of Administrators can
+    /// create a pipe owned by Administrators, and such a process controls the computer anyway.
+    /// </summary>
+    public static bool TrustedPipeOwner(string? pipeOwner, string? tokenUser, string? tokenOwner) =>
+        pipeOwner is { Length: > 0 }
+        && (pipeOwner == tokenUser || pipeOwner == tokenOwner || pipeOwner == AdministratorsSid);
+
+    /// <summary>The connected pipe's owner checked against this process's token (<see cref="TrustedPipeOwner"/>).</summary>
+    [SupportedOSPlatform("windows")]
+    private static bool ServedForThisUser(NamedPipeClientStream pipe)
+    {
+        var owner = pipe.GetAccessControl().GetOwner(typeof(SecurityIdentifier)) as SecurityIdentifier;
+        using var me = WindowsIdentity.GetCurrent();
+        return TrustedPipeOwner(owner?.Value, me.User?.Value, me.Owner?.Value);
     }
 
     [LibraryImport("kernel32.dll", SetLastError = true)]
