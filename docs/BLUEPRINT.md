@@ -21,7 +21,9 @@ Companion documents: [FORMAT.md](FORMAT.md) (binary spec) · [PLAN.md](PLAN.md) 
 5. Never lose data: verify before commit, atomic writes, integrity hashes everywhere, deterministic codecs.
 
 **Non-goals (v1)**
-- Writing 7z/RAR/ZIP archives (Osmium reads only its own `.osa` format; ZIP export is backlog).
+- Writing 7z, RAR or TAR archives, and reading RAR. Osmium writes `.osa` archives and ZIP files (`osmium a name.zip`,
+  never encrypted); it opens, tests and extracts ZIP, 7z, TAR and single compressed files (.gz, .bz2, .xz, .zst) from
+  the command line.
 - Bit-exact recompression of embedded deflate (PNG/ZIP/PDF) and lossless JPEG recompression — requires
   native libraries (preflate, packJPG/lepton) that cannot be used managed-only; backlog.
 - Top-level Windows 11 context menu (needs a signed sparse MSIX package) — backlog.
@@ -71,20 +73,24 @@ Footer     = indexOffset | indexLength | archiveId[0..8] | CRC32 | "OSAE"
 - Encryption: Argon2id (kdf 2, 1 GiB, 2 passes, 4 lanes by default; PBKDF2-HMAC-SHA512, kdf 1, for archives Osmium 0.1 must
   open) → HKDF → AES-256-GCM key + password verifier; the *whole* block body (descriptor,
   hashes, payload) and the index are encrypted, so no plaintext content hash or file name is exposed.
-- Frames are written in completion order (parallel compression); the index maps segments to frame numbers.
+- Frames are written in the order of the plan, whatever order parallel compression finishes them in; the index maps
+  segments to frame numbers.
 
 ## 4. Codecs
 
 | Id | Codec | Implementation | Key parameters (range, default) | Notes |
 |---|---|---|---|---|
 | 0 | Store | – | – | |
-| 1 | Deflate | BCL | level Optimal/SmallestSize | compatibility baseline |
+| 1 | Deflate | BCL | level 1–9 (9) | compatibility baseline |
 | 2 | Brotli | BCL `BrotliEncoder` | quality 0–11 (11), window 10–24 (24) | strong on text, very fast decode |
-| 3 | Zstd | ZstdSharp.Port | level 1–22 (19), windowLog 10–31 (27), LDM on/off, strategy, targetLength | fast decode, long range |
-| 4 | LZMA | LZMA-SDK | dict 64 KiB–1.5 GiB (64 MiB), lc 0–8 (3), lp 0–4 (0), pb 0–4 (2), fb 5–273 (273), mf bt2/bt4 | lc+lp tuned per data |
+| 3 | Zstd | ZstdSharp.Port | level 1–22 (19), windowLog 0–31 (0 = automatic), LDM on/off, LDM minimum match, strategy | fast decode, long range |
+| 4 | LZMA | LZMA-SDK | dict 64 KiB–512 MiB (64 MiB), lc 0–8 (3), lp 0–4 (0), pb 0–4 (2), fb 5–273 (273), mf bt2/bt4 (bt4) | lc+lp tuned per data |
 | 5 | BZip2 | SharpCompress | block size 9 | rarely wins; kept for exhaustive search |
-| 6 | PPMd (var. H/I) | SharpCompress | order 2–32 (8), memory 1 MiB–2 GiB (256 MiB) | excellent on text |
-| 7 | **Osmium CM** | original | table bits 12–26 (22), model set flags, counter limit, mixer rates, match min length, APM rate | strongest; symmetric ~0.5 MB/s |
+| 6 | PPMd (var. I) | SharpCompress | order 2–16 (8), memory 1–256 MiB (64 MiB) | excellent on text |
+| 7 | **Osmium CM** | original | table bits 16–26 (22), model set flags, counter limit, mixer rates, match min length, record stride, APM rate | frozen: its output is pinned by golden vectors; kept for reading and explicit pipelines |
+| 8 | **Osmium CM2** | original | table bits 16–24 (22), model set flags (adds x86/x64 instruction contexts, 8192), and the parameters of Osmium CM | the context-mixing codec the profiles use; symmetric, about 1.1 times the time of Osmium CM; needs Osmium 0.2.0 to decode |
+
+Full parameter list with ranges and searched values: [SETTINGS.md](SETTINGS.md).
 
 **Spike results** (this container, 3 MB text / 8 MB .NET DLL): Osmium CM 121 502 B / 2 294 222 B vs `xz -9e`
 134 624 B / 2 571 252 B — ≈ 10 % smaller than xz on both.
@@ -103,17 +109,33 @@ Footer     = indexOffset | indexLength | archiveId[0..8] | CRC32 | "OSAE"
 - **Determinism**: no floating point anywhere; tables generated from integer constants. Encoder and decoder
   share one predictor class, so they are symmetric by construction.
 
+### 4.2 Osmium CM2 (`Osmium.Core/Codecs/Cm2`)
+- **Contexts**: hashed contexts in 64-byte lines of four 16-byte slots, each a check byte and the 15 bit-history
+  states of one nibble tree; a miss replaces the slot whose first node has seen the fewest bits. Each model maps its
+  states to probabilities with an adaptive state map. Orders 0 and 1 also keep direct counters, and a match model
+  predicts the bit after the longest recent repeat.
+- **x86/x64 model** (model flag 8192): an approximate instruction decoder gives contexts from the opcode, ModRM,
+  prefixes and the previous instruction.
+- **Mixing**: first-layer neurons with weight sets selected by partial byte, contexts found, match state, the last two
+  bytes and, with the x86 model, the decoder's field and byte index; a final neuron per bit position; three APMs
+  (order 0, order 1, match) and a learned blend.
+- **Determinism**: integer arithmetic only; vector and scalar mixer kernels give identical results. Golden vectors
+  pin its output (`Cm2Tests`).
+
 ## 5. Reversible filters
 
 | Id | Filter | Transform | Invertibility |
 |---|---|---|---|
-| 1 | x86 E8/E9 | At each E8/E9 whose operand's top byte is 00/FF: rel → (rel + pos + 5) mod 2²⁵, keep the 00/FF marker as bit 24; skip 5. Otherwise skip 4 (not 1). | The decoder sees the same byte at the cursor and the same marker byte at +4, because a transform only rewrites bytes inside the window it just evaluated and the scan never revisits them. |
-| 2 | ARM64 BL | Every 4-aligned word with top six bits `100101`: imm26 → (imm26 + pos/4) mod 2²⁶ | Opcode bits unchanged, so the decoder selects exactly the same words. |
-| 3 | Delta(s) | `y[i] = x[i] − x[i−s]` | Sequential prefix sum. |
-| 4 | Transpose(s) | Byte planes: all byte-0s of each s-byte record, then byte-1s…; tail kept as-is | Pure permutation determined by (length, s). |
-| 5 | PCM16(ch) | Per channel: fixed order-2 predictor, then optional sign-sign LMS (order ≤ 32) on the residual; output zig-zag residuals, optionally split into low/high byte planes | Prediction uses only already-reconstructed samples; arithmetic is exact mod 2¹⁶ and the LMS update uses the same wrapped residual on both sides. |
-| 6 | Image(w,bpp) | Optional subtract-green, then MED/LOCO-I prediction per channel; residual mod 256; row padding passes through | Two invertible passes (pointwise, then causal prediction). |
-| 7 | Text | Words (maximal `[A-Za-z]` runs) classified lower / Capitalized / UPPER / mixed; case flags + lowercase form; frequent words → 1-byte or 2-byte codes; reserved bytes (escape, flags, codes) are rare non-letters, and their literal occurrences are escaped | Reserved bytes are never letters and are always escaped as literals, so parsing is unambiguous; a word token is always followed by a non-letter, so the decoder's case-run boundary equals the encoder's word boundary. |
+| 64 | x86 E8/E9 | At each E8/E9 whose operand's top byte is 00/FF: rel → (rel + pos + 5) mod 2²⁵, keep the 00/FF marker as bit 24; skip 5. Otherwise skip 4 (not 1). | The decoder sees the same byte at the cursor and the same marker byte at +4, because a transform only rewrites bytes inside the window it just evaluated and the scan never revisits them. |
+| 65 | ARM64 BL | Every 4-aligned word with top six bits `100101`: imm26 → (imm26 + pos/4) mod 2²⁶ | Opcode bits unchanged, so the decoder selects exactly the same words. |
+| 66 | Delta(s) | `y[i] = x[i] − x[i−s]` | Sequential prefix sum. |
+| 67 | Transpose(s) | Byte planes: all byte-0s of each s-byte record, then byte-1s…; tail kept as-is | Pure permutation determined by (length, s). |
+| 68 | PCM16(ch) | Per channel: fixed order-2 predictor, then optional sign-sign LMS (order ≤ 32) on the residual; output zig-zag residuals, optionally split into low/high byte planes | Prediction uses only already-reconstructed samples; arithmetic is exact mod 2¹⁶ and the LMS update uses the same wrapped residual on both sides. |
+| 69 | Image(w,bpp) | Optional subtract-green, then MED/LOCO-I prediction per channel; residual mod 256; row padding passes through | Two invertible passes (pointwise, then causal prediction). |
+| 70 | Text | Words (maximal `[A-Za-z]` runs) classified lower / Capitalized / UPPER / mixed; case flags + lowercase form; frequent words → 1-byte or 2-byte codes; reserved bytes (escape, flags, codes) are rare non-letters, and their literal occurrences are escaped | Reserved bytes are never letters and are always escaped as literals, so parsing is unambiguous; a word token is always followed by a non-letter, so the decoder's case-run boundary equals the encoder's word boundary. |
+| 71 | x86v2 (`calls`) | Follows the instruction stream with an approximate 64-bit decoder and rewrites RIP-relative memory operands (relative to the end of their instruction) and, with `calls=1` (default), CALL/JMP rel32 at instruction starts, as positions in the block; operands whose top byte is 00/FF only, modulo 2²⁵ with the marker kept as in x86; an all-zero operand and conditional jumps are left alone. Needs Osmium 0.2.0 to decode. | Only displacement and immediate bytes are rewritten and every decoding decision reads only prefix, opcode, ModRM and SIB bytes, so the inverse walks the same instruction boundaries; each rewrite is a bijection on its 25-bit value for a given position. |
+
+The Id column is the method id in the archive (FORMAT §2.2).
 
 Filters that depend on alignment (ARM64, Delta, Transpose, PCM, Image) are fed aligned data: the group builder
 pads members of such groups to the stride (padding is unreferenced and compresses to nothing), and PCM/Image files
@@ -125,8 +147,9 @@ Filters are chosen by analysis/trials, never blindly: a filter that does not shr
 ## 6. Dedup, solid grouping, verification and safety
 
 - **Whole-file dedup**: files with identical size + XxHash128 are confirmed by SHA-256 and stored once.
-- **Content-defined chunking** (Insane, or on request): Gear rolling hash (FastCDC normalised chunking),
-  min 16 KiB / avg 64 KiB / max 256 KiB; chunks identified by SHA-256; duplicate chunks become shared segments.
+- **Content-defined chunking** (Insane and Exhaustive, or Deduplication = Chunks in Settings): Gear rolling hash
+  (FastCDC normalised chunking), min 16 KiB / avg 64 KiB / max 256 KiB; chunks identified by SHA-256; duplicate chunks
+  become shared segments.
 - **Solid blocks**: one per (class, group) split at `BlockCap`; ordering by extension, then name, then path. A single
   audio or image file gets a block of up to 64 MiB (or `BlockCap`, if larger) so that its filter sees the whole file;
   a larger one is treated as records. A similarity order is available behind a profile switch, off by default (§8.3).
@@ -175,7 +198,7 @@ Jet/ACE databases, SQLite page size as a record hint, and text subtypes (XML/JSO
 | Class | Rule | Seed pipelines |
 |---|---|---|
 | Incompressible | compressed kind, or H0 ≥ 7.9 and zstd-1 ratio ≥ 0.985 | Store (Ultra+: one LZMA trial, keep only if ≥ 1% gain). Never CM. |
-| x86/x64 code | PE/ELF x86 or x64 (not IL-only) | x86 filter + LZMA (lc0/lp2/pb2 and lc3/lp0/pb2), CM(binary), PPMd |
+| x86/x64 code | PE/ELF x86 or x64 (not IL-only) | x86v2 filter for x64, x86 filter for 32-bit x86 + CM (all models, exe models), LZMA (lc0/lp2/pb2 and lc3/lp0/pb2), PPMd, zstd |
 | ARM64 code | PE/ELF ARM64 | ARM64 filter + same |
 | Text | printable > 0.95 | Text filter + CM(text), PPMd o6–o16, Brotli 11/w24, zstd 19 long |
 | UTF-16 text | UTF-16 detection | Transpose(2) + PPMd/CM; raw PPMd |
@@ -184,6 +207,9 @@ Jet/ACE databases, SQLite page size as a record hint, and text subtypes (XML/JSO
 | Structured, stride s | significant stride | Delta(s), Transpose(s) each + LZMA/CM; also unfiltered |
 | Repetitive/sparse | zero-run coverage > 30 % | zstd 22 + long window, LZMA large dictionary |
 | Generic binary | otherwise | LZMA (two lc/lp/pb variants), zstd 22, CM(default), PPMd |
+
+CM in this table is CM2 (§4.2), which measured smaller than Osmium CM on every class; Osmium CM is used only when a
+pipeline names it.
 
 ## 8. Planner and profiles (`Osmium.Core/Planning`)
 
@@ -375,15 +401,17 @@ runs quick tests or a budgeted deep auto-tune.
 - **Inno Setup**: per-user by default with an all-users option, tasks for desktop icon / startup / context menu /
   association / Send To / PATH, graceful `--quit` before upgrade, `--unregister` on uninstall with a registry fallback,
   optional removal of user data.
-- **CI** (`windows-latest` + `ubuntu-latest`): restore, build, test, publish App + CLI self-contained into one folder
-  (shared runtime), `--selftest-ui` screenshots, Inno Setup compile, portable ZIP, release on `v*` tags.
+- **CI** (`ubuntu-latest`, `windows-latest` and native `windows-11-arm`): restore, build, the Core, Desktop and Cli
+  test suites on all three, publish App + CLI self-contained into one folder (shared runtime), `--selftest-ui`
+  screenshots, Inno Setup compile, portable ZIP, release on `v*` tags. Further workflows run the Ui and Tray suites,
+  the compatibility check with Osmium 0.1.1 and the seeded fuzz runs.
 
 ## 14. Security model
 
 | Threat | Mitigation |
 |---|---|
 | Malicious archive: path traversal / device names / ADS | Strict path validation (FORMAT §7); extraction root containment check after full-path resolution |
-| Malicious archive: decompression bomb / memory exhaustion | Declared `rawLen` checked against output; per-codec decode-memory estimate checked against a configurable limit **before** decoding (CM table bits, LZMA dictionary, zstd window, PPMd memory); index size and entry counts capped |
+| Malicious archive: decompression bomb / memory exhaustion | Every stage must produce exactly its declared size, and sizes no writer produces are refused before decoding; memory for the largest stage (CM table bits, LZMA dictionary, zstd window, PPMd memory) is reserved **before** decoding against a configurable limit, and a block that needs more than the limit decodes alone (FORMAT §3); expansion and free space are checked before writing; index size, counts and path text capped |
 | Corrupted archive | Hash checks at header, footer, index, block and file level; corrupted blocks reported, other files still extract |
 | Password attacks on encrypted archives | AES-256-GCM, Argon2id (1 GiB, 2 passes, 4 lanes by default; PBKDF2-HMAC-SHA512 for Compatible), unique salt per archive, file names inside encrypted index, optional size hiding |
 | Known-plaintext confirmation | No plaintext hashes or sizes in inline headers of encrypted archives |
@@ -392,10 +420,21 @@ runs quick tests or a budgeted deep auto-tune.
 | Local privilege issues | Tray app never elevated; per-user named pipe with `CurrentUserOnly`; registry writes scoped to HKCU unless installed for all users |
 
 ## 15. Testing strategy
-See [PLAN.md §3](PLAN.md#3-verification-strategy). Key rule: every codec, filter and archive path is tested with
-random data, structured data, empty/1-byte/odd-length inputs, and corruption; distributed code is tested with an
-in-process loopback cluster including tampering and lying-worker cases; the WinForms layer is exercised on Windows CI
-by `--selftest-ui`.
+xUnit suites in `tests/`: `Osmium.Core.Tests` (1,025 test methods; 2,443 test cases on Linux, of which 103 run on
+Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (443 methods), `Osmium.Cli.Tests`
+(105), `Osmium.Ui.Tests` (174) and `Osmium.Tray.Tests` (101).
+- **Codecs and filters**: every method in the registry round-trips the same samples: empty, 1 byte, 5 bytes,
+  odd-length random data, zeros, text, UTF-8, 32-bit records and x86-like and adversarial x86 bytes
+  (`MethodRoundTripTests`). Golden vectors pin the output of every Osmium CM model set, of every filter (each needs
+  at least two; a test fails otherwise) and of CM2 (`GoldenVectorTests`, `Cm2Tests`), on Linux, Windows x64 and
+  Windows ARM64.
+- **Damaged and crafted input**: targeted tests for hostile blocks, descriptors, indexes, encrypted archives and
+  salvage (`HostileBlockTests`, `DescriptorStrictnessTests`, `IndexValidationTests`, `Salvage*Tests`, …), and seeded
+  fuzz runs of every reader and of block descriptors (`Fuzz/`), which a nightly workflow runs with more cases.
+- **Cluster**: real workers on loopback, and a fake worker that answers wrongly, slowly or not at all
+  (`FakeWorker`, `ClusterResultTests`, `ClusterTimeoutTests`).
+- **App**: the WinForms layer is exercised on Windows CI by `--selftest-ui`, which does real work on a generated
+  sample folder and renders every page and dialog.
 
 ## 16. Scope
 
