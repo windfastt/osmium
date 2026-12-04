@@ -900,8 +900,10 @@ public partial class ArchivesPage : UserControl, IFileDropTarget, IPage
         }
         var dialog = new OperationDialog("Opening · " + shown.FormatName, name);
         var progress = new Progress<ExtractProgress>(p => dialog.Report(
-            p.BytesTotal > 0 ? (double)p.BytesDone / p.BytesTotal : null,
-            p.BytesTotal > 0 ? $"{Amounts.Size(p.BytesDone)} of {Amounts.Size(p.BytesTotal)}" : $"{Amounts.Size(p.BytesDone)} read so far"));
+            p.CheckingPassword ? (p.CheckTotal > 0 ? (double)p.CheckDone / p.CheckTotal : null)
+            : p.BytesTotal > 0 ? (double)p.BytesDone / p.BytesTotal : null,
+            p.CheckingPassword ? "Checking the password"
+            : p.BytesTotal > 0 ? $"{Amounts.Size(p.BytesDone)} of {Amounts.Size(p.BytesTotal)}" : $"{Amounts.Size(p.BytesDone)} read so far"));
         using var hold = Host.Linger?.Hold("open a file");
         var shownDialog = Ui.Unattended is null ? dialog.ShowModalAsync() : Task.CompletedTask;
         string? path = null, reason = null;

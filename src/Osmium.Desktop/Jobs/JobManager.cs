@@ -992,6 +992,19 @@ public sealed class JobManager : IDisposable
         + (e.MayBeDamage ? "It may be damaged, or it may have been changed by other software." : "It may have been made by modified software.")
         + " Open it anyway?";
 
+    /// <summary>What an extract or test job shows for one progress report; a null part is left as it is.</summary>
+    internal static (string Phase, double Fraction, long? Total, long? In, string? Detail) ExtractStatus(ExtractProgress p, bool test)
+    {
+        // The password is checked before anything is written: a phase of its own, its fraction the bytes checked.
+        if (p.CheckingPassword)
+            return ("Checking the password", p.CheckTotal > 0 ? Math.Clamp((double)p.CheckDone / p.CheckTotal, 0, 1) : 0, null, null, null);
+        string phase = test ? "Testing" : "Extracting";
+        return p.BytesTotal > 0
+            ? (phase, Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1), p.BytesTotal, p.BytesDone, $"{p.FilesDone}/{p.FilesTotal} files")
+            // The total is unknown: the fraction stays 0 and BytesIn counts archive bytes read.
+            : (phase, 0, 0, p.BytesDone, $"{p.FilesDone} files so far");
+    }
+
     private void Extract(Job j, string? password, CancellationToken ct, bool test)
     {
         var r = j.Request;
@@ -1005,22 +1018,12 @@ public sealed class JobManager : IDisposable
 
         var progress = new SyncProgress<ExtractProgress>(p =>
         {
-            j.Phase = test ? "Testing" : "Extracting";
-            if (p.BytesTotal > 0)
-            {
-                j.Total = p.BytesTotal;
-                j.In = p.BytesDone;
-                j.Fraction = Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1);
-                j.Detail = $"{p.FilesDone}/{p.FilesTotal} files";
-            }
-            else
-            {
-                // The total is unknown: the fraction stays 0 and BytesIn counts archive bytes read.
-                j.Total = 0;
-                j.In = p.BytesDone;
-                j.Fraction = 0;
-                j.Detail = $"{p.FilesDone} files so far";
-            }
+            var v = ExtractStatus(p, test);
+            j.Phase = v.Phase;
+            j.Fraction = v.Fraction;
+            if (v.Total is { } total) j.Total = total;
+            if (v.In is { } read) j.In = read;
+            if (v.Detail is { } detail) j.Detail = detail;
         });
 
         ArchiveExtractResult res;
