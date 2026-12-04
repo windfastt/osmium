@@ -42,11 +42,13 @@ public sealed class WatchRecords
     private bool _dirty;
 
     /// <param name="file">The records' file (<see cref="DefaultFile"/>); null keeps them in memory only.</param>
-    /// <param name="log">Receives a line for each failure to read or write.</param>
-    public WatchRecords(string? file, Action<string>? log = null)
+    /// <param name="log">Receives a line for each failure to read or write, and for each record set right.</param>
+    /// <param name="clock">UTC now (a fake in tests).</param>
+    public WatchRecords(string? file, Action<string>? log = null, Func<DateTime>? clock = null)
     {
         _file = file;
         _log = log;
+        var now = (clock ?? (() => DateTime.UtcNow))();
         foreach (var r in Read())
         {
             if (_records.Count >= MaxFolders) break;
@@ -54,7 +56,22 @@ public sealed class WatchRecords
             try { key = WatchFolderEngine.FolderKey(r.Folder); }
             catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { continue; }
             r.Folder = key;
-            r.Through = DateTime.SpecifyKind(r.Through, DateTimeKind.Utc);
+            var through = DateTime.SpecifyKind(r.Through, DateTimeKind.Utc);
+            if (through < DateTime.UnixEpoch)
+            {
+                // No usable time: the folder is treated as new (it takes only what arrives from now on).
+                _log?.Invoke($"watch.json: {key} has no valid time; that folder starts afresh.");
+                _dirty = true;
+                continue;
+            }
+            if (through > now)
+            {
+                // A clock that was set ahead once must not stop the look at start-up until it is reached again.
+                _log?.Invoke($"watch.json: the time of {key} is later than now; now is used.");
+                through = now;
+                _dirty = true;
+            }
+            r.Through = through;
             r.Handled = (r.Handled ?? []).Where(h => h is { Path.Length: > 0 }).TakeLast(MaxFiles).ToList();
             r.Waiting = (r.Waiting ?? []).Where(w => !string.IsNullOrEmpty(w)).TakeLast(MaxFiles).ToList();
             _records[key] = r;

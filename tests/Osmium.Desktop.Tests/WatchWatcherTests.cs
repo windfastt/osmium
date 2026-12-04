@@ -347,15 +347,36 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Fact]
+    public void ARecordWithoutATimeStartsAfreshAndOneInTheFutureIsBroughtBackToNow()
+    {
+        var a = Folder("a");
+        var b = Folder("b");
+        string json = "[{\"Folder\": " + System.Text.Json.JsonSerializer.Serialize(a.Path) + ", \"Waiting\": [\"x\"]},"
+            + " {\"Folder\": " + System.Text.Json.JsonSerializer.Serialize(b.Path) + ", \"Through\": \"2099-01-01T00:00:00Z\"}]";
+        File.WriteAllText(RecordsFile, json);
+        var log = new List<string>();
+        var records = new WatchRecords(RecordsFile, log.Add, () => _timers.Now);
+        Assert.Null(records.Get(WatchFolderEngine.FolderKey(a.Path)));
+        Assert.Equal(_timers.Now, records.Get(WatchFolderEngine.FolderKey(b.Path))!.Through);
+        Assert.Equal(2, log.Count);
+
+        // Each folder then starts without a failure: the one with no time takes nothing already there.
+        AddFile(a, "old.txt", _old, _old);
+        var (engine, _) = Start(records, a, b);
+        Assert.Equal(0, engine.PendingCount);
+        Assert.DoesNotContain(_log, l => l.Contains("could not be listed", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void AHostileRecordsFileIsCheckedBeforeUse()
     {
         File.WriteAllText(RecordsFile, "{ not json");
         var log = new List<string>();
-        Assert.Null(new WatchRecords(RecordsFile, log.Add).Get(_root));
+        Assert.Null(new WatchRecords(RecordsFile, log.Add, () => _timers.Now).Get(_root));
         Assert.Contains(log, l => l.Contains("could not be read", StringComparison.Ordinal));
         using (var big = File.Create(RecordsFile)) big.SetLength(WatchRecords.MaxFileBytes + 1);
         log.Clear();
-        Assert.Null(new WatchRecords(RecordsFile, log.Add).Get(_root));
+        Assert.Null(new WatchRecords(RecordsFile, log.Add, () => _timers.Now).Get(_root));
         Assert.Contains(log, l => l.Contains("too large", StringComparison.Ordinal));
     }
 
