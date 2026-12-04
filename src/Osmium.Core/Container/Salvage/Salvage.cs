@@ -983,7 +983,11 @@ internal sealed class SalvageRun : IDisposable
                 // The plan checked the folders for links; checked again now, as they may have changed since.
                 if (new FileInfo(j.PartPath!).LinkTarget is not null) throw new IOException("its part file was replaced by a link while it was written");
                 if (TargetNames.LinkOnTheWay(_dest, j.Target) is { } link) throw new IOException(link);
-                if (j.Replaces) FileRetry.AllowReplace(j.Target);
+                if (j.Replaces)
+                {
+                    if (new FileInfo(j.Target).LinkTarget is not null) _warnings.Enqueue(Extractor.LinkReplaced(j.Entry.Path));
+                    FileRetry.AllowReplace(j.Target);
+                }
                 FileRetry.Move(j.PartPath!, j.Target, overwrite: j.Replaces, _ct);
                 j.PartPath = null;
                 Extractor.ApplyFileMetadata(j.Target, j.Entry, eo);

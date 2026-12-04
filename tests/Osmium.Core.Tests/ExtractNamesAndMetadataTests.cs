@@ -189,6 +189,25 @@ public class ExtractNamesAndMetadataTests
     }
 
     [Fact]
+    public void SalvageOverwriteOntoALinkReplacesTheLinkAndSaysSo()
+    {
+        using var t = new TempDir();
+        string archive = Write(P(t, "a.osa"), [("f.txt", Data("new"))]);
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        string elsewhere = P(t, "elsewhere.txt");
+        File.WriteAllText(elsewhere, "not to be touched");
+        try { File.CreateSymbolicLink(Path.Combine(dest, "f.txt"), elsewhere); }
+        catch (Exception x) when (x is IOException or UnauthorizedAccessException) { Assert.Skip("Symbolic links cannot be created here."); }
+        var res = Salvage.Run(archive, dest, null, new SalvageOptions { Overwrite = OverwriteMode.Overwrite }, Ct);
+        Assert.Equal(1, res.FilesRecovered);
+        Assert.Null(new FileInfo(Path.Combine(dest, "f.txt")).LinkTarget);
+        Assert.Equal("new", File.ReadAllText(Path.Combine(dest, "f.txt")));
+        Assert.Equal("not to be touched", File.ReadAllText(elsewhere));
+        Assert.Contains(res.Warnings, w => w == Extractor.LinkReplaced("f.txt"));
+    }
+
+    [Fact]
     public void AChildOfARenamedFolderNeverTakesAnotherEntrysOwnName()
     {
         using var t = new TempDir();
@@ -242,6 +261,33 @@ public class ExtractNamesAndMetadataTests
         Assert.True(swapped);
         Assert.Equal(1, r.SkippedLinks);
         Assert.False(File.Exists(s.At("b.txt")));
+        s.AssertNothingOutside();
+    }
+
+    [Fact]
+    public void AHardLinkToAFileSwappedForAnotherFileIsRefused()
+    {
+        using var s = new GuardedExtractorTests.Setup();
+        string a = s.At("dir", "a.txt");
+        bool swapped = false;
+        var swap = MemoryEntry.File("between.txt", "between") with
+        {
+            OnRead = _ =>
+            {
+                if (swapped) return;
+                swapped = true;
+                // Another regular file under the same name: no link anywhere, only its identity tells it apart. Made
+                // before the first one goes, so the system cannot give it the same identity again.
+                string other = s.T.Sub("other.txt");
+                File.WriteAllText(other, "someone else's");
+                File.Move(other, a, overwrite: true);
+            },
+        };
+        var r = s.Extract([MemoryEntry.File("dir/a.txt", "shared"), swap, MemoryEntry.HardLink("b.txt", "dir/a.txt")]);
+        Assert.True(swapped);
+        Assert.Equal(1, r.SkippedLinks);
+        Assert.False(File.Exists(s.At("b.txt")));
+        Assert.Equal("someone else's", File.ReadAllText(a));
         s.AssertNothingOutside();
     }
 
