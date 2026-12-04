@@ -37,6 +37,7 @@ public sealed class WatchHostParts
     /// <summary>A folder's state may have changed (watching, not watching and why).</summary>
     public Action StateChanged { get; init; } = () => { };
 
+    /// <summary>Problems worth a line in the log, each naming its folder (the tray writes them as warnings).</summary>
     public Action<string> Log { get; init; } = _ => { };
 }
 
@@ -409,6 +410,11 @@ public sealed class WatchFolderWatchers : IDisposable
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
                 _host.Log($"watch folder {cfg.Path} could not be listed: {e.Message}");
+            }
+            catch (Exception e)
+            {
+                // Not an error a listing expects; it still ends the look as failed, so the folder is looked at again.
+                _host.Log($"watch folder {cfg.Path} could not be listed, an unexpected error: {e.GetType().Name}: {e.Message}");
             }
             finally
             {

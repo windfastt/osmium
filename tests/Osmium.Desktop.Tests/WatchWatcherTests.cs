@@ -508,6 +508,28 @@ public sealed class WatchWatcherTests : IDisposable
         Assert.Equal([first, second], next.PendingIn(WatchFolderEngine.FolderKey(a.Path)).Order());
     }
 
+    [Fact]
+    public void AnUnexpectedErrorWhileListingIsLoggedOnceWithItsFolderAndTheFolderIsLookedAtAgain()
+    {
+        var a = Folder("a");
+        OneRun(a);
+        string first = Add(a, "first.txt"), second = Add(a, "second.txt"); // arrived while Osmium was closed
+        Assert.True(string.CompareOrdinal(first, second) < 0);
+        _lister = cfg => Odd(cfg, first);
+        var (engine, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Single(_log, l => l.Contains(a.Path, StringComparison.Ordinal) && l.Contains("an odd listing", StringComparison.Ordinal));
+        Assert.Equal(1, engine.PendingCount); // the look stopped after the first file, and counts as failed
+        _timers.Advance(WatchFolderWatchers.FirstRetry); // looked at again, in full
+        Assert.Equal([first, second], engine.PendingIn(WatchFolderEngine.FolderKey(a.Path)).Order());
+    }
+
+    /// <summary>A look that lists <paramref name="first"/>, then meets an error no listing expects.</summary>
+    private IEnumerable<WatchedFile> Odd(WatchFolderConfig cfg, string first)
+    {
+        yield return _files[cfg.Path].Single(f => f.Path == first);
+        throw new InvalidOperationException("an odd listing");
+    }
+
     /// <summary>A look that lists <paramref name="first"/>, then loses the folder.</summary>
     private IEnumerable<WatchedFile> Failing(WatchFolderConfig cfg, string first)
     {
