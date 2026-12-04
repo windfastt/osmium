@@ -15,6 +15,7 @@ public sealed class WatchWatcherTests : IDisposable
     private readonly List<string> _log = [];
     private int _listings, _probes;
     private List<Action>? _deferred, _posted;
+    private Func<WatchFolderConfig, IEnumerable<WatchedFile>>? _lister;
     private Func<WatchFolderConfig, Exception?> _startFails = _ => null;
     private OsmiumSettings _settings = new();
 
@@ -106,7 +107,13 @@ public sealed class WatchWatcherTests : IDisposable
                 _watchers.Add(w);
                 return w;
             },
-            cfg => { _listings++; return _files[cfg.Path].ToList(); }, Stat, records);
+            cfg =>
+            {
+                _listings++;
+                var files = _files[cfg.Path].ToList();
+                if (_lister is { } once) { _lister = null; return once(cfg); }
+                return files;
+            }, Stat, records);
         watchers.Apply();
         return (engine, watchers);
     }
@@ -432,6 +439,69 @@ public sealed class WatchWatcherTests : IDisposable
         _timers.Advance(TimeSpan.FromSeconds(11));
         watchers.Tick((_, p) => made.Add(Path.GetFileName(p)));
         Assert.Contains("2.txt", made);
+    }
+
+    /// <summary>A run in which the moved-in file X was still waiting when Osmium stopped; X's times are old.</summary>
+    private (WatchFolderConfig Folder, string X) XWaitingAtExit()
+    {
+        var a = Folder("a");
+        OneRun(a);
+        string x = "";
+        OneRun(a, (_, _) => Live(a).Change(x = Add(a, "moved-in.txt", _old)));
+        return (a, x);
+    }
+
+    [Fact]
+    public void AFolderThatIsMissingAtStartKeepsTheFilesThatWereWaiting()
+    {
+        var (a, _) = XWaitingAtExit();
+        Directory.Delete(a.Path);
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), a);
+        _timers.Advance(TimeSpan.FromMinutes(1)); // records brought up to date while it is missing
+        watchers.Dispose();
+        Directory.CreateDirectory(a.Path);
+        var (next, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(1, next.PendingCount);
+    }
+
+    [Fact]
+    public void AStopDuringTheFirstLookKeepsTheFilesThatWereWaiting()
+    {
+        var (a, _) = XWaitingAtExit();
+        _deferred = []; // the first look has not ended
+        var (_, watchers) = Start(new WatchRecords(RecordsFile), a);
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        watchers.Dispose();
+        _deferred = null;
+        var (next, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(1, next.PendingCount);
+    }
+
+    [Fact]
+    public void AFirstLookThatFailsIsTriedAgainAndHoldsTheRecordedTime()
+    {
+        var a = Folder("a");
+        OneRun(a);
+        string first = Add(a, "first.txt"), second = Add(a, "second.txt");
+        Assert.True(string.CompareOrdinal(first, second) < 0);
+        _lister = cfg => Failing(cfg, first);
+        var (engine, watchers) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(1, engine.PendingCount); // the look stopped after the first file
+        _timers.Advance(TimeSpan.FromMinutes(1));
+        watchers.Dispose();
+        // The records were not moved past the file the look did not reach.
+        _lister = cfg => Failing(cfg, first);
+        var (next, _) = Start(new WatchRecords(RecordsFile), a);
+        Assert.Equal(1, next.PendingCount);
+        _timers.Advance(WatchFolderWatchers.FirstRetry); // looked at again, in full
+        Assert.Equal([first, second], next.PendingIn(WatchFolderEngine.FolderKey(a.Path)).Order());
+    }
+
+    /// <summary>A look that lists <paramref name="first"/>, then loses the folder.</summary>
+    private IEnumerable<WatchedFile> Failing(WatchFolderConfig cfg, string first)
+    {
+        yield return _files[cfg.Path].Single(f => f.Path == first);
+        throw new IOException("The network name is no longer available");
     }
 
     [Fact]

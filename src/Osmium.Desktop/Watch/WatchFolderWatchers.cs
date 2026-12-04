@@ -91,6 +91,9 @@ public sealed class WatchFolderWatchers : IDisposable
         public bool ListAgain { get; set; }
         public int Failures { get; set; }
         public IDisposable? Retry { get; set; }
+        public bool ListFailed { get; set; }
+        public int ListFailures { get; set; }
+        public IDisposable? Relist { get; set; }
     }
 
     private readonly WatchFolderEngine _engine;
@@ -180,6 +183,8 @@ public sealed class WatchFolderWatchers : IDisposable
         f.Generation++;
         f.Retry?.Dispose();
         f.Retry = null;
+        f.Relist?.Dispose();
+        f.Relist = null;
         f.Watcher?.Dispose();
         f.Watcher = null;
         _engine.ReportError(f.Config.Path, null);
@@ -279,7 +284,7 @@ public sealed class WatchFolderWatchers : IDisposable
         _host.Background(() =>
         {
             var snapshot = new Dictionary<string, (long Size, DateTime Mtime)>(StringComparer.OrdinalIgnoreCase);
-            bool full = true;
+            bool full = true, failed = false;
             int looked = 0;
             try
             {
@@ -296,10 +301,10 @@ public sealed class WatchFolderWatchers : IDisposable
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
             {
-                full = false;
+                failed = true;
                 _host.Log($"watch folder {cfg.Path} could not be listed: {e.Message}");
             }
-            _host.Post(() => Listed(f, snapshot, full, started, looked));
+            _host.Post(() => Listed(f, snapshot, full, failed, started, looked));
         });
     }
 
@@ -321,15 +326,31 @@ public sealed class WatchFolderWatchers : IDisposable
 
     private static DateTime Stamp(DateTime mtime, DateTime ctime) => ctime > mtime ? ctime : mtime;
 
-    private void Listed(Folder f, Dictionary<string, (long Size, DateTime Mtime)> snapshot, bool full, DateTime started, int looked)
+    private void Listed(Folder f, Dictionary<string, (long Size, DateTime Mtime)> snapshot, bool full, bool failed, DateTime started, int looked)
     {
         f.Listing = false;
         if (!Current(f)) return;
-        _records?.Begin(f.Key, started);
-        f.Snapshot = snapshot;
-        f.Partial = !full;
-        f.SnapshotStarted = started;
         if (looked > 0) _host.Wake();
+        if (failed)
+        {
+            // The look did not reach every file: the previous listing (none, for the first look, so the records are
+            // read again) stays, the records are not moved on, and the folder is looked at again after a pause.
+            f.ListFailed = true;
+            f.Relist ??= _host.After(RetryDelay(f.ListFailures++), () =>
+            {
+                f.Relist = null;
+                if (Current(f) && f.Watcher is not null) List(f);
+            });
+        }
+        else
+        {
+            f.ListFailed = false;
+            f.ListFailures = 0;
+            _records?.Begin(f.Key, started);
+            f.Snapshot = snapshot;
+            f.Partial = !full;
+            f.SnapshotStarted = started;
+        }
         if (f.ListAgain)
         {
             f.ListAgain = false;
@@ -407,7 +428,10 @@ public sealed class WatchFolderWatchers : IDisposable
         var now = _host.Clock();
         foreach (var f in _folders.Values)
         {
-            bool whole = f.Watcher is not null && f.Retry is null && !f.Listing && f.Snapshot is not null;
+            // Not looked at in full in this run yet (missing, still listing, or the look failed): what the last run
+            // recorded stays as it is.
+            if (f.Snapshot is null) continue;
+            bool whole = f.Watcher is not null && f.Retry is null && !f.Listing && !f.ListFailed;
             _records.Checkpoint(f.Key, whole ? now : DateTime.MinValue, _engine.PendingIn(f.Key), Margin);
         }
     }
