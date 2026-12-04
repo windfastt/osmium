@@ -251,7 +251,14 @@ internal sealed class TarSource : ForeignSource
                 && EntryNames.Normalize(lt, int.MaxValue, out var target) is null && files.TryGetValue(target!, out int t))
             {
                 if (!selected.Contains(t) || notWritten.Contains(t)) furthest = Math.Max(furthest, t);
-                else copies = LimitGuard.Add(copies, Math.Max(0, Entries[t].Size ?? 0));
+                else
+                {
+                    copies = LimitGuard.Add(copies, Math.Max(0, Entries[t].Size ?? 0));
+                    // A link copied in the main pass is a file a later link can name, as the extraction records it: a
+                    // chain copies the same file again. It stands for an earlier entry, so a chain cannot loop. A link
+                    // left for the second pass is not recorded: the extraction refuses links to it.
+                    if (EntryNames.Normalize(e.Path, int.MaxValue, out var linkOwn) is null) files[linkOwn!] = t;
+                }
             }
         }
         long work = copies;

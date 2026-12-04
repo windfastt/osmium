@@ -389,6 +389,23 @@ public class ExtractLimitsTests
     }
 
     [Fact]
+    public void ChainedTarHardLinksAreCountedBeforeTheStart()
+    {
+        // l2 names l1, l3 names l2: the extraction copies big.bin for each, four times its size in all.
+        using var t = new TempDir();
+        const int Size = 4 << 20;
+        string path = TarWithLinks(t, Size, ("l1", "big.bin"), ("l2", "l1"), ("l3", "l2"));
+        var limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 2.5 / new FileInfo(path).Length };
+        using var s = ArchiveSources.Open(path, ct: Ct);
+        string dest = P(t, "out");
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest { Limits = limits }, null, Ct));
+        Assert.False(Directory.Exists(dest) && Directory.EnumerateFileSystemEntries(dest).Any());
+        // Within the limit, the chain is written as copies.
+        var all = s.Extract(dest, new ArchiveExtractRequest { Limits = NoReserve with { ExpansionFloorBytes = 1, MaxExpansionRatio = Size * 4.5 / new FileInfo(path).Length } }, null, Ct);
+        Assert.Equal(4, all.FilesOk);
+    }
+
+    [Fact]
     public void AnEntryNamedAsTheArchiveIsWrittenUnderAFreeNameSoItsPasswordIsChecked()
     {
         // With Skip, a file already there is left out of the checks, but never the archive being read: an entry of its
