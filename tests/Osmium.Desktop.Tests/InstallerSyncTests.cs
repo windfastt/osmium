@@ -7,13 +7,15 @@ namespace Osmium.Desktop.Tests;
 /// starts a file its user could have replaced with more rights than that user has.</summary>
 public partial class InstallerSyncTests
 {
-    private static string Script()
+    private static string Script() => RepoFile("installer", "osmium.iss");
+
+    private static string RepoFile(string folder, string name)
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Osmium.sln"))) dir = dir.Parent;
         Assert.NotNull(dir);
         // A Windows checkout may have CRLF line ends.
-        return File.ReadAllText(Path.Combine(dir.FullName, "installer", "osmium.iss")).Replace("\r\n", "\n", StringComparison.Ordinal);
+        return File.ReadAllText(Path.Combine(dir.FullName, folder, name)).Replace("\r\n", "\n", StringComparison.Ordinal);
     }
 
     [Fact]
@@ -115,4 +117,17 @@ public partial class InstallerSyncTests
     [Fact]
     public void TheLicensePageSaysWhereTheOtherLicensesAre() =>
         Assert.Contains("THIRD-PARTY-NOTICES.txt in the installation folder", Script(), StringComparison.Ordinal);
+
+    [Fact]
+    public void TheInstallerIsBuiltOnlyByThePinnedInnoSetup()
+    {
+        // The compiler's own version decides: release builds pass the pinned version, and the script stops with an
+        // error under any other compiler.
+        string iss = Script();
+        Assert.Contains("#ifdef RequiredInnoVersion\n  #if DecodeVer(Ver) != RequiredInnoVersion\n", iss, StringComparison.Ordinal);
+        string publish = RepoFile("build", "publish.ps1");
+        Assert.Contains("\"/DRequiredInnoVersion=$innoVersion\"", publish, StringComparison.Ordinal);
+        // A version that cannot be read never passes for the pinned one.
+        Assert.DoesNotContain("FileMajorPart).$(", publish, StringComparison.Ordinal);
+    }
 }

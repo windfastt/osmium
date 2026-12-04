@@ -1,5 +1,5 @@
 ; Osmium installer (Inno Setup 6.4+). Built by CI:
-;   ISCC /DAppVersion=1.2.3 /DNumericVersion=1.2.3.0 /DArch=x64 installer\osmium.iss
+;   ISCC /DAppVersion=1.2.3 /DNumericVersion=1.2.3.0 /DArch=x64 /DRequiredInnoVersion=6.7.1 installer\osmium.iss
 ; Expects the co-published App + CLI folder at ..\artifacts\publish\win-<Arch>.
 
 #ifndef AppVersion
@@ -10,6 +10,12 @@
 #endif
 #ifndef Arch
   #define Arch "x64"
+#endif
+; Release builds pass /DRequiredInnoVersion=x.y.z: any other compiler stops here, naming its own version.
+#ifdef RequiredInnoVersion
+  #if DecodeVer(Ver) != RequiredInnoVersion
+    #expr Error("This installer is built with Inno Setup " + RequiredInnoVersion + ", not " + DecodeVer(Ver) + ".")
+  #endif
 #endif
 ; The tray executable: setup starts it, stops it, registers Explorer verbs with it and opens firewall rules for it.
 ; This is its only mention in the script.

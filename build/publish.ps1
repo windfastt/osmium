@@ -73,13 +73,45 @@ if (-not $SkipInstaller) {
     $innoVersion = '6.7.1'
     $innoPackageSha256 = 'A0DAD33DB33099D9CD2B89AC2D08B5D70C589B15118CED3B95F469F044F99950'
     $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
+    # The Inno Setup version next to $exe, as x.y.z, or '' when no source names one or the sources disagree. Inno
+    # Setup's own executables may carry 0.0.0.0 as their version, so that value counts as no version; Windows' entry
+    # for the installation counts only when it points at the folder of $exe. Each source is printed with its value.
     function InnoVersion($exe) {
-        if (-not (Test-Path $exe)) { return '' }
-        $v = (Get-Item $exe).VersionInfo
-        "$($v.FileMajorPart).$($v.FileMinorPart).$($v.FileBuildPart)"
+        if (-not (Test-Path $exe)) { Write-Host "  ${exe}: not there"; return '' }
+        $dir = (Split-Path -Parent (Get-Item $exe).FullName).TrimEnd('\')
+        $sources = [ordered]@{}
+        foreach ($file in $exe, (Join-Path $dir 'Compil32.exe')) {
+            if (-not (Test-Path $file)) { continue }
+            $info = (Get-Item $file).VersionInfo
+            $name = Split-Path -Leaf $file
+            $sources["$name file version"] = $info.FileVersion
+            $sources["$name product version"] = $info.ProductVersion
+        }
+        foreach ($root in 'HKLM:\SOFTWARE\WOW6432Node', 'HKLM:\SOFTWARE', 'HKCU:\SOFTWARE') {
+            $key = "$root\Microsoft\Windows\CurrentVersion\Uninstall\Inno Setup 6_is1"
+            $entry = Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue
+            if (-not $entry) { continue }
+            $location = "$($entry.InstallLocation)".TrimEnd('\')
+            if ($location -and $location -eq $dir) { $sources["$key DisplayVersion"] = $entry.DisplayVersion }
+            else { Write-Host "  $key is for '$location', not '$dir'" }
+        }
+        $found = @()
+        foreach ($source in $sources.Keys) {
+            $value = "$($sources[$source])".Trim()
+            $version = ''
+            if ($value -match '^(\d+)\.(\d+)\.(\d+)(?:\.\d+)?$' -and "$($Matches[1])$($Matches[2])$($Matches[3])" -notmatch '^0+$') {
+                $version = "$([int]$Matches[1]).$([int]$Matches[2]).$([int]$Matches[3])"
+                $found += $version
+            }
+            Write-Host "  ${source}: '$value'$(if ($version) { " -> $version" } else { ' (no version)' })"
+        }
+        $distinct = @($found | Sort-Object -Unique)
+        if ($distinct.Count -eq 1) { return $distinct[0] }
+        if ($distinct.Count -gt 1) { Write-Host "  the sources disagree: $($distinct -join ', ')" }
+        ''
     }
     $installed = InnoVersion $iscc
-    if ($installed -ne $innoVersion) {
+    if (-not $installed -or $installed -ne $innoVersion) {
         Write-Host "Inno Setup $innoVersion is needed (found: '$installed')"
         $feed = Join-Path ([IO.Path]::GetTempPath()) "osmium-innosetup-$innoVersion"
         Remove-Item -Recurse -Force $feed -ErrorAction SilentlyContinue
@@ -91,9 +123,12 @@ if (-not $SkipInstaller) {
         choco install innosetup --version $innoVersion --source $feed --allow-downgrade --force -y --no-progress | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "choco could not install Inno Setup $innoVersion" }
         $installed = InnoVersion $iscc
-        if ($installed -ne $innoVersion) { throw "ISCC is '$installed' after installing Inno Setup $innoVersion" }
+        if (-not $installed -or $installed -ne $innoVersion) {
+            throw "Inno Setup is '$installed' after installing Inno Setup $innoVersion"
+        }
     }
-    & $iscc /Qp "/DAppVersion=$Version" "/DNumericVersion=$numeric" "/DArch=$Arch" installer/osmium.iss
+    # The script itself also stops under any compiler but $innoVersion, by the version the compiler reports.
+    & $iscc /Qp "/DAppVersion=$Version" "/DRequiredInnoVersion=$innoVersion" "/DNumericVersion=$numeric" "/DArch=$Arch" installer/osmium.iss
     if ($LASTEXITCODE -ne 0) { throw 'ISCC failed' }
 }
 Get-ChildItem artifacts -File | Format-Table Name, Length
