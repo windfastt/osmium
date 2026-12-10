@@ -221,6 +221,36 @@ public static partial class Extractor
         IProgress<ExtractProgress>? progress, CancellationToken ct) =>
         Run(reader, null, selection, options, progress, ct, test: true);
 
+    /// <summary>
+    /// The target of each of <paramref name="entries"/> (in index order) under <paramref name="root"/>, planned before
+    /// anything is written (FORMAT §7): every entry is resolved and its own name reserved, then names are taken in index
+    /// order, parents before children. An entry whose path cannot be resolved comes first, as
+    /// <see cref="TargetNames.Outcome.Unsafe"/> with the reason. The checks before an extraction plan with this too, so
+    /// they count exactly what the extraction writes.
+    /// </summary>
+    internal static List<(ArchiveEntry Entry, TargetNames.Target Target)> PlanTargets(string archivePath, string root,
+        IReadOnlyList<ArchiveEntry> entries, Func<ArchiveEntry, string> outPath, ExtractOptions options)
+    {
+        var planned = new List<(ArchiveEntry, TargetNames.Target)>(entries.Count);
+        var own = new Dictionary<ArchiveEntry, string>();
+        foreach (var e in entries)
+        {
+            try { own[e] = PathSafety.Resolve(root, outPath(e)); }
+            catch (CorruptDataException ex)
+            {
+                planned.Add((e, new TargetNames.Target(TargetNames.Outcome.Unsafe, null, false, false, ex.Message)));
+            }
+        }
+        var planner = new TargetNames(root, options.NameComparer ?? TargetNames.DefaultComparer, own.Values, options.WrittenEarlier,
+            TargetNames.FileIdentity(archivePath));
+        foreach (var e in entries)
+        {
+            if (!own.TryGetValue(e, out var path)) continue;
+            planned.Add((e, planner.Plan(path, e.IsDirectory, options.Overwrite, TargetNames.SpelledOtherwise(root, outPath(e), path))));
+        }
+        return planned;
+    }
+
     private static ExtractResult Run(OsaReader reader, string? destination, Func<ArchiveEntry, bool>? selection,
         ExtractOptions options, IProgress<ExtractProgress>? progress, CancellationToken ct, bool test)
     {
@@ -248,23 +278,8 @@ public static partial class Extractor
         if (test) files.AddRange(entries.Where(e => !e.IsDirectory).Select(e => new FileState(e, null)));
         else
         {
-            // Plan every target before writing anything (FORMAT §7): resolve every entry, reserve every entry's own
-            // name, then take names in index order, parents before children.
-            var own = new Dictionary<ArchiveEntry, string>();
-            foreach (var e in entries)
+            foreach (var (e, t) in PlanTargets(reader.Path, root!, entries, OutPath, options))
             {
-                try { own[e] = PathSafety.Resolve(root!, OutPath(e)); }
-                catch (CorruptDataException ex)
-                {
-                    unsafePaths++;
-                    errors.Enqueue($"{e.Path}: {ex.Message}");
-                }
-            }
-            var planner = new TargetNames(root!, names, own.Values, options.WrittenEarlier, TargetNames.FileIdentity(reader.Path));
-            foreach (var e in entries)
-            {
-                if (!own.TryGetValue(e, out var path)) continue;
-                var t = planner.Plan(path, e.IsDirectory, options.Overwrite, TargetNames.SpelledOtherwise(root!, OutPath(e), path));
                 switch (t.Outcome)
                 {
                     case TargetNames.Outcome.Skipped: skipped++; break;

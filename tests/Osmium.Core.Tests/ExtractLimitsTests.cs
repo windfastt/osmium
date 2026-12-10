@@ -649,6 +649,84 @@ public class ExtractLimitsTests
         Assert.Equal(1, asked);
     }
 
+    /// <summary>An .osa holding ok.txt (stored) and <paramref name="big"/>: 2 MiB of zeros in a zstd block of its own,
+    /// far past ten times the archive, which the expansion rule refuses.</summary>
+    private static string Expanding(string path, string big)
+    {
+        var ok = Data("ok");
+        var zeros = new byte[2 << 20];
+        using var w = new OsaWriter(path, new OsaWriterOptions { SpareThreshold = long.MaxValue });
+        var (sd, sp) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), ok, CodecContext.None);
+        int stored = w.WriteBlock(sd, BlockBody.Hash128(ok), sp, ok.Length);
+        var (zd, zp) = PipelineExecutor.Encode(PipelineSpec.Parse("zstd(level=3)", MethodRegistry.Default), zeros, CodecContext.None);
+        int packed = w.WriteBlock(zd, BlockBody.Hash128(zeros), zp, zeros.Length);
+        var entries = new[]
+        {
+            new ArchiveEntry { Path = "ok.txt", Kind = EntryKind.File, Size = ok.Length, Segments = [new Segment(stored, 0, ok.Length)], Hash = XxHash128.HashToUInt128(ok) },
+            new ArchiveEntry { Path = big, Kind = EntryKind.File, Size = zeros.Length, Segments = [new Segment(packed, 0, zeros.Length)], Hash = XxHash128.HashToUInt128(zeros) },
+        };
+        w.Finish([.. entries.OrderBy(e => e.Path, StringComparer.Ordinal)]);
+        w.Commit(overwrite: false);
+        return path;
+    }
+
+    [Fact]
+    public void AnOsaEntryAlreadyThereIsLeftOutOfTheExpansionCheck()
+    {
+        using var t = new TempDir();
+        string archive = Expanding(P(t, "a.osa"), "big.bin");
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "big.bin"), "already there");
+        using var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Limits = Strict }, Ct);
+        // Where it would be written, it counts.
+        Assert.Throws<ExpansionLimitException>(() => s.Extract(P(t, "all"), new ArchiveExtractRequest(), null, Ct));
+        var res = s.Extract(dest, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct);
+        Assert.Equal((1, 1), (res.FilesOk, res.SkippedExisting));
+        Assert.Equal("already there", File.ReadAllText(Path.Combine(dest, "big.bin")));
+    }
+
+    [Fact]
+    public void AnOsaEntryRefusedForALinkOnTheWayIsLeftOutOfTheExpansionCheck()
+    {
+        using var t = new TempDir();
+        string archive = Expanding(P(t, "a.osa"), "link/big.bin");
+        string dest = P(t, "out"), elsewhere = P(t, "elsewhere");
+        Directory.CreateDirectory(dest);
+        Directory.CreateDirectory(elsewhere);
+        Assert.SkipUnless(ExtractSafetyTests.TryLink(Path.Combine(dest, "link"), elsewhere), "Making a symbolic link needs a privilege this account does not have.");
+        using var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Limits = Strict }, Ct);
+        var res = s.Extract(dest, new ArchiveExtractRequest(), null, Ct);
+        Assert.Equal((1, 1), (res.FilesOk, res.SkippedUnsafe));
+        Assert.Empty(Directory.GetFiles(elsewhere));
+    }
+
+    [Fact]
+    public void AnOsaEntryNamedAsTheArchiveOrAsAFileWrittenEarlierIsCounted()
+    {
+        // With Skip, a file already there is left out of the checks, but never the archive being read nor a file an
+        // earlier pass wrote: an entry of either name is written under a free name, so it counts.
+        using var t = new TempDir();
+        string archive = Expanding(P(t, "a.osa"), "a.osa");
+        using (var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Limits = Strict }, Ct))
+            Assert.Throws<ExpansionLimitException>(() => s.Extract(t.Path, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct));
+        using (var s = ArchiveSources.Open(archive, new ArchiveOpenOptions { Limits = Strict with { AllowLargeExpansion = true } }, Ct))
+        {
+            var res = s.Extract(t.Path, new ArchiveExtractRequest { Overwrite = OverwriteMode.Skip }, null, Ct);
+            Assert.Equal((2, 0, 1), (res.FilesOk, res.SkippedExisting, res.Renamed));
+        }
+
+        string earlier = Expanding(P(t, "b.osa"), "big.bin");
+        string dest = P(t, "out");
+        Directory.CreateDirectory(dest);
+        File.WriteAllText(Path.Combine(dest, "big.bin"), "from an earlier pass");
+        using (var s = ArchiveSources.Open(earlier, new ArchiveOpenOptions { Limits = Strict }, Ct))
+            Assert.Throws<ExpansionLimitException>(() => s.Extract(dest, new ArchiveExtractRequest
+            {
+                Overwrite = OverwriteMode.Skip, WrittenEarlier = [Path.Combine(dest, "big.bin")],
+            }, null, Ct));
+    }
+
     [Fact]
     public void OsaExtractionKeepsTheReserveWhileWriting()
     {
