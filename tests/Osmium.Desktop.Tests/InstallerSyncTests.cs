@@ -159,6 +159,43 @@ public partial class InstallerSyncTests
         Assert.Single(Regex.Matches(publish, @"InnoVersion \$iscc"));
     }
 
+    [Fact]
+    public void TheInstallerTestsCheckAfterEveryAllUsersInstallThatStandardUsersCannotWrite()
+    {
+        string tests = RepoFile("build", "installer-tests.ps1");
+        // The check reads the ACLs of every file and folder for the four groups every standard user is in.
+        int function = tests.IndexOf("\nfunction CheckNoStandardWrite(", StringComparison.Ordinal);
+        Assert.True(function >= 0, "installer-tests.ps1 has no CheckNoStandardWrite");
+        string body = tests[function..tests.IndexOf("\n}\n", function, StringComparison.Ordinal)];
+        foreach (string sid in new[] { "'S-1-1-0'", "'S-1-5-4'", "'S-1-5-11'", "'S-1-5-32-545'" }) Assert.Contains(sid, body, StringComparison.Ordinal);
+        Assert.Contains("Get-ChildItem -LiteralPath $dir -Recurse -Force", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("uacOff", body, StringComparison.Ordinal);
+
+        // Each run of setup for all users, elevated or as SYSTEM, is followed by the check before the next run of setup
+        // or of an uninstaller, unless the run was meant to install nothing and the script checks that it did not.
+        var runs = Regex.Matches(tests, @"^.*(?:\bInstall '|\bSystemRun '|= Uninstall ).*$", RegexOptions.Multiline);
+        int allUsers = 0, asSystem = 0;
+        for (int i = 0; i < runs.Count; i++)
+        {
+            string line = runs[i].Value;
+            bool system = line.Contains("SystemRun '", StringComparison.Ordinal) && line.Contains("$setupExe", StringComparison.Ordinal);
+            if (!system && !(line.Contains("Install '", StringComparison.Ordinal) && line.Contains("'/ALLUSERS'", StringComparison.Ordinal))) continue;
+            allUsers++;
+            if (system) asSystem++;
+            int end = i + 1 < runs.Count ? runs[i + 1].Index : tests.Length;
+            string after = tests[(runs[i].Index + runs[i].Length)..end];
+            bool nothingInstalled = after.Contains("'no second copy was installed'", StringComparison.Ordinal)
+                || after.Contains("'nothing was installed outside Program Files'", StringComparison.Ordinal);
+            Assert.True(nothingInstalled || after.Contains("\nCheckNoStandardWrite $", StringComparison.Ordinal)
+                    || after.Contains("    CheckNoStandardWrite $", StringComparison.Ordinal),
+                $"no CheckNoStandardWrite after: {line.Trim()}");
+        }
+        Assert.True(allUsers >= 8, $"only {allUsers} all-users runs of setup were found");
+        Assert.True(asSystem >= 2, $"only {asSystem} runs of setup as SYSTEM were found");
+        // One of them installs into a folder of its own inside Program Files.
+        Assert.Contains("CheckNoStandardWrite $customDir ", tests, StringComparison.Ordinal);
+    }
+
     // Pascal Script's reserved words (its tokenizer's keyword table), and type names a declaration would hide.
     private static readonly HashSet<string> ReservedInCode = new(StringComparer.OrdinalIgnoreCase)
     {

@@ -2,7 +2,8 @@
 .SYNOPSIS
   Installs, upgrades and uninstalls Osmium with its setup program on this Windows machine and checks what each step
   leaves behind: per user, for all users (refused outside Program Files, replacing a per-user copy, with and without
-  the firewall task) and silently as SYSTEM while Osmium runs. Meant for a disposable machine such as a CI runner: it
+  the firewall task, into a folder of its own inside Program Files) and silently as SYSTEM while Osmium runs; after each
+  all-users install, that standard users cannot change the installed files. Meant for a disposable machine such as a CI runner: it
   changes HKCU, HKLM, PATH and the firewall, and removes Osmium at the end.
 .EXAMPLE
   pwsh build/installer-tests.ps1 -Setup artifacts/installer/Osmium-1.2.3-win-x64-setup.exe
@@ -28,6 +29,20 @@ Write-Host "User Account Control is $(if ($uacOff) { 'off' } else { 'on' }); thi
 $failures = [Collections.Generic.List[string]]::new()
 function Check([bool] $ok, [string] $what) {
     if ($ok) { Write-Host "  ok: $what" } else { Write-Host "::error::$what"; $failures.Add($what) }
+}
+# Standard users may read and run an all-users install, never change it: no file or folder in $dir, $dir included, may
+# give Everyone, INTERACTIVE, Authenticated Users or Users a right to change it, inherited or not. Reading the ACLs works
+# whatever User Account Control is set to.
+function CheckNoStandardWrite([string] $dir, [string] $after) {
+    if (-not (Test-Path -LiteralPath $dir)) { Check $false "after $after, $dir is not there to read its ACLs"; return }
+    $writeRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
+    $standard = 'S-1-1-0', 'S-1-5-4', 'S-1-5-11', 'S-1-5-32-545' # Everyone, INTERACTIVE, Authenticated Users, Users
+    $items = @(Get-Item -LiteralPath $dir -Force) + @(Get-ChildItem -LiteralPath $dir -Recurse -Force)
+    $changeable = @($items | Where-Object {
+        $rules = (Get-Acl -LiteralPath $_.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
+        @($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $standard -contains $_.IdentityReference.Value -and ($_.FileSystemRights -band $writeRights) }).Count -gt 0
+    })
+    Check ($changeable.Count -eq 0) "after $after, standard users cannot change any of the $($items.Count) files and folders in $dir ($($changeable.Count) they can: $(($changeable | Select-Object -First 3 | ForEach-Object FullName) -join ', '))"
 }
 $step = 0
 function Install([string] $what, [string[]] $arguments) {
@@ -114,14 +129,7 @@ if ($uacOff) {
         Check ($rules.Count -eq 2) "'$name' has one rule for each program ($($rules.Count))"
         Check (($programs -join '|') -eq ((@("$allUsersDir\osmium.exe", "$allUsersDir\Osmium.App.exe") | Sort-Object) -join '|')) "'$name' covers Osmium.App.exe and osmium.exe"
     }
-    # Standard users may read and run the program, never change it.
-    $writeRights = [Security.AccessControl.FileSystemRights]'WriteData, AppendData, WriteExtendedAttributes, WriteAttributes, DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
-    $standard = 'S-1-1-0', 'S-1-5-4', 'S-1-5-11', 'S-1-5-32-545' # Everyone, INTERACTIVE, Authenticated Users, Users
-    $changeable = @(@(Get-Item $allUsersDir) + @(Get-ChildItem $allUsersDir -Recurse) | Where-Object {
-        $rules = (Get-Acl $_.FullName).GetAccessRules($true, $true, [Security.Principal.SecurityIdentifier])
-        @($rules | Where-Object { $_.AccessControlType -eq 'Allow' -and $standard -contains $_.IdentityReference.Value -and ($_.FileSystemRights -band $writeRights) }).Count -gt 0
-    })
-    Check ($changeable.Count -eq 0) "standard users cannot change any file or folder of the all-users install ($($changeable.Count) they can: $(($changeable | Select-Object -First 3 | ForEach-Object FullName) -join ', '))"
+    CheckNoStandardWrite $allUsersDir 'the all-users install that replaced the per-user copy'
 } else {
     # Setup runs elevated from an elevated shell: it does not start the per-user uninstaller (in a folder the user can
     # change) as an elevated user, and stops.
@@ -131,11 +139,13 @@ if ($uacOff) {
     $code = Uninstall $perUserDir
     $code = Install 'All users, after removing the per-user copy' @('/ALLUSERS', '/TASKS=contextmenu,assoc,firewall')
     Check ($code -eq 0) 'the all-users install succeeds'
+    CheckNoStandardWrite $allUsersDir 'the all-users install'
 }
 
 # 5. An all-users upgrade with the firewall task turned off leaves no rule.
 $code = Install 'All-users upgrade with the firewall task turned off' @('/ALLUSERS', '/TASKS=contextmenu,assoc')
 Check ($code -eq 0) 'the all-users upgrade succeeds'
+CheckNoStandardWrite $allUsersDir 'the all-users upgrade'
 Check ((FirewallRules 'Osmium cluster worker').Count + (FirewallRules 'Osmium cluster discovery').Count -eq 0) 'no Osmium firewall rule is left'
 
 # Runs setup or the uninstaller silently as SYSTEM through a scheduled task, as a deployment tool does, and returns its
@@ -192,6 +202,7 @@ try {
     $created | ForEach-Object { Remove-Item -Recurse -Force $_ -ErrorAction SilentlyContinue }
 }
 Check ($code -eq 0) 'the elevated upgrade succeeds'
+CheckNoStandardWrite $allUsersDir 'the elevated all-users upgrade'
 Check ($tray.HasExited) 'the user''s Osmium was asked to quit and did'
 Check (-not (Test-Path $marker)) "no planted module was loaded$(if (Test-Path $marker) { ': ' + ((Get-Content $marker) -join '; ') })"
 
@@ -201,6 +212,7 @@ Start-Sleep -Seconds 5
 $log = Join-Path $work 'setup-system.log'
 $code = SystemRun 'All-users upgrade, silently as SYSTEM, while Osmium runs' $setupExe '/ALLUSERS /TASKS=contextmenu,assoc' $log
 Check ($code -eq 0) 'the silent install as SYSTEM succeeds'
+CheckNoStandardWrite $allUsersDir 'the silent all-users upgrade as SYSTEM'
 Check (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')) 'the program is in Program Files'
 $system = @(Get-CimInstance Win32_Process -Filter "Name = 'Osmium.App.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq 'SYSTEM' })
 Check ($system.Count -eq 0) 'setup started no Osmium as SYSTEM'
@@ -238,6 +250,7 @@ Check ($code -eq 7) 'setup stops with exit code 7 when a file stays in use'
 Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch "in use: $held" -Quiet)) 'the log names the file in use'
 Check ((Test-Path $log) -and -not (Select-String -LiteralPath $log -SimpleMatch 'Installing the file.' -Quiet)) 'setup copied no file'
 Check ((Get-Item (Join-Path $allUsersDir 'unins000.dat')).LastWriteTimeUtc -eq $before) 'nothing in the installation was changed'
+CheckNoStandardWrite $allUsersDir 'the silent all-users upgrade as SYSTEM that stopped'
 
 # 7. An all-users uninstall while another program holds a file in the folder deletes nothing.
 $holder = StartHolder $held
@@ -279,6 +292,23 @@ Check (-not (Test-Path (Join-Path $allUsersDir 'close-running.ps1'))) 'the kept 
 Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the installation is no longer registered'
 Check (-not (Test-Path 'HKLM:\Software\Classes\Osmium.Archive')) 'the Explorer keys are gone'
 Get-Process -Name 'Osmium.App' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+
+# 9. All users into a folder of its own inside Program Files: the same ACLs as the default folder, and the uninstaller
+#    removes it.
+$customDir = Join-Path $env:ProgramFiles 'Osmium installer test'
+Remove-Item -Recurse -Force $customDir -ErrorAction SilentlyContinue
+$code = Install 'All users into a folder of its own inside Program Files' @('/ALLUSERS', "/DIR=`"$customDir`"", '/TASKS=contextmenu')
+Check ($code -eq 0) 'the all-users install into a folder of its own succeeds'
+Check (Test-Path (Join-Path $customDir 'Osmium.App.exe')) 'the program is in that folder'
+CheckNoStandardWrite $customDir 'the all-users install into a folder of its own'
+if (Test-Path (Join-Path $customDir 'unins000.exe')) {
+    $code = Uninstall $customDir
+    Check ($code -eq 0) 'the uninstaller of that folder succeeds'
+    Check (-not (Test-Path (Join-Path $customDir 'Osmium.App.exe'))) 'the program files of that folder are gone'
+}
+Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no all-users installation is registered at the end'
+Get-Process -Name 'Osmium.App' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+Remove-Item -Recurse -Force $customDir -ErrorAction SilentlyContinue
 
 if ($failures.Count -gt 0) { throw "$($failures.Count) installer check(s) failed:`n$($failures -join "`n")" }
 Write-Host 'All installer checks passed.'
