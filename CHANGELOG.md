@@ -163,7 +163,9 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   key it now refuses to start and says how to get one (`osmium keygen`, or the Cluster page of the app) and how to give
   it (`--key` or the `OSMIUM_CLUSTER_KEY` environment variable).
 - **Explorer verbs:** the window or password prompt opened from Explorer stayed behind Explorer, so a password typed
-  right away went to Explorer. The password prompt now stays open on a mismatch instead of closing and reopening.
+  right away went to Explorer.
+- **Compress page:** the prompt for a new archive's password now stays open when the two entries do not match, instead
+  of closing and reopening.
 - **Keyboard:** Enter in a single-line box beeped and did nothing; it now runs the box's action. The Tune dialog
   takes Enter and Esc; focus moves into the page after navigating; `&` in names no longer shows as an underline;
   every list selects all rows with Ctrl+A and copies the selected rows with Ctrl+C (as tab-separated text); on the
