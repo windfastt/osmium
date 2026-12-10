@@ -261,6 +261,34 @@ jobs:
           grep -qF "The Apache Software Foundation" <<< "$bzip2" || fail "the BZip2 section lacks Apache Ant's NOTICE"
           if grep -q "No separate NOTICE file ships with the SharpCompress source" "$n"; then fail "the old sentence about a missing NOTICE file is still there"; fi
           echo "notices match the packages"
+          # Avalonia's TreeDataGrid (Avalonia.Controls.TreeDataGrid) is sold under a commercial licence: no project may use
+          # it, named in a project file, a committed lock file or brought in by another package. Every project's packages,
+          # transitive ones too, come from its restore; a project with a lock file restores in locked mode, so the check
+          # sees what that lock file resolves.
+          if git grep -il "TreeDataGrid" -- '*.csproj' '*.props' '*.targets' '*packages.lock.json'; then
+            echo "::error::the files above name TreeDataGrid, a commercial Avalonia package"; exit 1
+          fi
+          python3 -I - $(git ls-files '*.csproj') <<'EOF'
+          import json, os, subprocess, sys
+          projects, packages, found = sys.argv[1:], set(), []
+          for proj in projects:
+              locked = ["--locked-mode"] if os.path.exists(os.path.join(os.path.dirname(proj), "packages.lock.json")) else []
+              subprocess.run(["dotnet", "restore", proj, "--verbosity", "quiet", *locked], check=True, stdout=subprocess.DEVNULL)
+              listed = subprocess.run(["dotnet", "list", proj, "package", "--include-transitive", "--format", "json"],
+                                      check=True, capture_output=True, text=True).stdout
+              for p in json.loads(listed).get("projects", []):
+                  for f in p.get("frameworks", []):
+                      for pkg in f.get("topLevelPackages", []) + f.get("transitivePackages", []):
+                          packages.add(pkg["id"].lower())
+                          if "treedatagrid" in pkg["id"].lower():
+                              found.append(f"{proj} ({f['framework']}): {pkg['id']} {pkg.get('resolvedVersion', '')}")
+          if not packages:
+              sys.exit("::error::no packages were listed: the check of the commercial Avalonia packages saw nothing")
+          if found:
+              sys.exit("::error::a commercial Avalonia package (TreeDataGrid) is used:\n" + "\n".join(found))
+          print(f"checked {len(packages)} packages of {len(projects)} projects, transitive ones included: none is "
+                "Avalonia.Controls.TreeDataGrid or another TreeDataGrid package")
+          EOF
 
   windows:
     name: Windows ${{ matrix.arch }}
