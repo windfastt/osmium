@@ -278,10 +278,11 @@ public sealed class WatchFolderEngine
     public static bool IsBelow(string inner, string outer) => Archives.PathContainment.IsBelowByName(outer, inner);
 
     /// <summary>Whether <paramref name="folder"/> may be added to <paramref name="folders"/>: refused when it is listed
-    /// already; a warning when it lies inside a watched folder that includes its subfolders, or a watched folder lies
+    /// already or is, or lies inside, one of Osmium's own data folders; a warning when it lies inside a watched folder that includes its subfolders, or a watched folder lies
     /// inside it (its files then go by the inner folder's settings).</summary>
     public static (string? Refusal, string? Warning) CheckNew(IEnumerable<WatchFolderConfig> folders, string folder)
     {
+        if (InOwnData(folder) is { } own) return (own, null);
         string key = Key(folder);
         var listed = folders.Where(f => !string.IsNullOrWhiteSpace(f.Path)).ToList();
         foreach (var f in listed)
@@ -302,6 +303,28 @@ public sealed class WatchFolderEngine
     {
         try { return Key(folder); }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return folder; }
+    }
+
+    /// <summary>Why <paramref name="folders"/> cannot be saved, or null when they can.</summary>
+    public static string? CannotSave(IEnumerable<WatchFolderConfig> folders)
+    {
+        var listed = folders.Where(f => !string.IsNullOrWhiteSpace(f.Path)).ToList();
+        foreach (var f in listed)
+            if (InOwnData(f.Path) is { } refusal) return refusal;
+        return ListedTwice(listed);
+    }
+
+    /// <summary>Why <paramref name="folder"/> cannot be a watch folder because it is, or lies inside, one of Osmium's
+    /// own data folders (every file there is refused); null when it is not.</summary>
+    public static string? InOwnData(string folder)
+    {
+        string full;
+        try { full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        foreach (var f in OwnFolders())
+            if (full.Equals(f, StringComparison.OrdinalIgnoreCase) || IsBelow(full, f))
+                return $"{folder} holds Osmium's own settings, history, logs or temporary files, which a watch folder never takes. Choose another folder.";
+        return null;
     }
 
     /// <summary>Why <paramref name="folders"/> cannot be saved: a folder listed twice; null when none is.</summary>

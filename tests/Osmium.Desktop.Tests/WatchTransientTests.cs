@@ -403,4 +403,33 @@ public class WatchOwnDataTests
         }
         finally { AppPaths.Override = null; }
     }
+
+    [Fact]
+    public void AFolderAtOrInsideOsmiumsDataIsRefusedAsAWatchFolderAndOneAboveItIsNot()
+    {
+        string parent = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "osm-own-data-" + Guid.NewGuid().ToString("N")));
+        try
+        {
+            AppPaths.Override = Path.Combine(parent, "osmium-data");
+            string[] refused =
+            [
+                AppPaths.Local, AppPaths.Roaming, Path.Combine(AppPaths.Local, "inbox"), AppPaths.LogDir,
+                Osmium.Desktop.Archives.TempSession.DefaultRoot, Path.Combine(Osmium.Desktop.Archives.TempSession.DefaultKept, "k"),
+            ];
+            foreach (var folder in refused)
+            {
+                var (refusal, warning) = WatchFolderEngine.CheckNew([], folder);
+                Assert.Contains("Osmium's own", refusal, StringComparison.Ordinal);
+                Assert.Contains(folder, refusal, StringComparison.Ordinal);
+                Assert.Null(warning);
+                Assert.Contains("Osmium's own", WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = folder }]), StringComparison.Ordinal);
+            }
+            Assert.Equal((null, null), WatchFolderEngine.CheckNew([], parent));
+            Assert.Null(WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = parent }]));
+            Assert.Equal((null, null), WatchFolderEngine.CheckNew([], Path.Combine(parent, "osmium-data-other")));
+            var twice = new WatchFolderConfig { Path = parent };
+            Assert.Contains("listed twice", WatchFolderEngine.CannotSave([twice, twice]), StringComparison.Ordinal);
+        }
+        finally { AppPaths.Override = null; }
+    }
 }

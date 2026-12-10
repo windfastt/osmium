@@ -160,6 +160,18 @@ public class TrayUpkeepTests
     }
 
     [Fact]
+    public void AWatchFolderInsideOsmiumsOwnDataIsRefusedWhenTheListIsSaved()
+    {
+        using var rig = new TrayRig(window: new RecordingWindow());
+        var working = rig.Host.Settings.Clone();
+        working.Watch.Folders.Add(new WatchFolderConfig { Path = Path.Combine(AppPaths.Local, "inbox") });
+        var reply = rig.Host.ApplySettings(new SettingsChange(working, [SettingsEdits.WatchFolders]));
+        Assert.False(reply.Saved);
+        Assert.Contains("Osmium's own", Assert.Single(reply.Errors), StringComparison.Ordinal);
+        Assert.Empty(rig.Host.Settings.Watch.Folders);
+    }
+
+    [Fact]
     public void TheWatchFoldersItemCanBeTurnedOffEvenWithNoFolderListed()
     {
         using var rig = new TrayRig(s => s.Watch.Enabled = true, window: new RecordingWindow());
