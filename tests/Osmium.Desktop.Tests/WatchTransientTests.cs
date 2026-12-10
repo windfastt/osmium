@@ -461,6 +461,43 @@ public class WatchTransientTests
     public void TheOutputFolderIsOnePlainRelativeName(string configured, string used) =>
         Assert.Equal(used, WatchFolderEngine.OutputSubfolderOf(new WatchFolderConfig { OutputSubfolder = configured }));
 
+    [Theory]
+    [InlineData("archives", "archives")]
+    [InlineData("..", "_osmium")]
+    [InlineData("../../escaped", "_osmium")]
+    [InlineData("..\\..\\escaped", "_osmium")]
+    [InlineData("C:\\escaped", "_osmium")]
+    [InlineData("\\\\server\\share", "_osmium")]
+    [InlineData("/escaped", "_osmium")]
+    public void ArchivesOfAWatchFolderStayInsideItWhateverTheSettingsFileSays(string configured, string used)
+    {
+        var c = Folder("w");
+        c.OutputSubfolder = configured;
+        string folder = WatchFolderEngine.OutputFolderOf(c);
+        Assert.Equal(Path.GetFullPath(Path.Combine(c.Path, used)), Path.GetFullPath(folder));
+        Assert.Equal(Path.GetFullPath(c.Path), Path.GetFullPath(Path.GetDirectoryName(folder)!));
+    }
+
+    /// <summary>Both tray hosts build a watch folder's output folder through the engine: no other source file reads the
+    /// raw setting (only the settings declare and fill it).</summary>
+    [Fact]
+    public void NoHostBuildsTheOutputFolderFromTheRawSetting()
+    {
+        string root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "Osmium.sln"))) root = Path.GetDirectoryName(root) ?? throw new InvalidOperationException("Osmium.sln was not found");
+        string[] allowed =
+        [
+            Path.Combine(root, "src", "Osmium.Desktop", "Settings", "OsmiumSettings.cs"),
+            Path.Combine(root, "src", "Osmium.Desktop", "Settings", "SettingsNormalizer.cs"),
+            Path.Combine(root, "src", "Osmium.Desktop", "Watch", "WatchFolderEngine.cs"),
+        ];
+        var readers = Directory.GetFiles(Path.Combine(root, "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+            .Where(f => System.Text.RegularExpressions.Regex.IsMatch(File.ReadAllText(f), @"\.OutputSubfolder\b(?!Of)"))
+            .Select(Path.GetFullPath).Except(allowed.Select(Path.GetFullPath), StringComparer.OrdinalIgnoreCase).ToList();
+        Assert.Empty(readers);
+    }
+
     [Fact]
     public void TheSettleTimeHasAFloor()
     {

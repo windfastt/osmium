@@ -159,6 +159,10 @@ public sealed class WatchFolderEngine
         return plain ? name : DefaultOutputSubfolder;
     }
 
+    /// <summary>The folder a watch folder's archives go to: <see cref="OutputSubfolderOf"/> inside the watch folder,
+    /// whatever the settings file says.</summary>
+    public static string OutputFolderOf(WatchFolderConfig c) => Path.Combine(c.Path, OutputSubfolderOf(c));
+
     private static bool IsDeviceName(string name)
     {
         string stem = name.Split('.')[0].TrimEnd().ToUpperInvariant();

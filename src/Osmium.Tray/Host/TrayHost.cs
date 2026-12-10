@@ -969,7 +969,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     internal void TakeWatched(WatchFolderConfig cfg, string path)
     {
         if (_exiting) throw new InvalidOperationException("Osmium is exiting; the file waits for the next start.");
-        var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
+        var outDir = WatchFolderEngine.OutputFolderOf(cfg);
         Directory.CreateDirectory(outDir);
         var id = Enqueue(new JobRequest
         {

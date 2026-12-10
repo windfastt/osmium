@@ -502,7 +502,7 @@ internal sealed class TrayApp : ApplicationContext
             return fi.Exists ? (fi.Length, fi.LastWriteTimeUtc) : null;
         }))
         {
-            var outDir = Path.Combine(cfg.Path, cfg.OutputSubfolder);
+            var outDir = WatchFolderEngine.OutputFolderOf(cfg);
             Directory.CreateDirectory(outDir);
             Jobs.Enqueue(new JobRequest
             {
