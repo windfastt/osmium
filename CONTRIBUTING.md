@@ -77,13 +77,13 @@ Never edit these by hand: change the source, then regenerate. CI fails when they
 - **Golden vectors** in `tests/Osmium.Core.Tests/GoldenVectorTests.cs` (and the CM hash in `ArchiveTests.cs`) pin that
   output for fixed inputs. They must pass on Linux, Windows x64 and Windows ARM64. Never update an existing golden
   hash to make a test pass: a changed hash is a format change, not a refactoring.
-- **Method ids are frozen.** Codec ids 0–7 and filter ids 64–70 are stored in archives. Never renumber them, and
+- **Method ids are frozen.** Codec ids 0–8 and filter ids 64–71 are stored in archives. Never renumber them, and
   never give an id that was once used to another method. Ids from 128 up are reserved for experimental methods.
   Changed behavior means a new method with a new id and its own golden vectors, next to the old one.
-- **The format only grows.** The `.osa` format is version 1.0, independent of the app version, and changes are
-  additive: length-prefixed records, flags and extensions marked critical or ignorable, and values read from an
-  archive checked, never clamped. An archive written by a newer version must still open, list and extract every block
-  this version understands. Discuss format changes in an issue first and describe them in
+- **The format only grows.** The `.osa` format is version 1.1 (1.0 in archives of Osmium 0.1.x), independent of the
+  app version, and changes are additive: length-prefixed records, flags and extensions marked critical or ignorable,
+  and values read from an archive checked, never clamped. An archive written by a newer version must still open, list
+  and extract every block this version understands. Discuss format changes in an issue first and describe them in
   [docs/FORMAT.md](docs/FORMAT.md).
 
 ### Determinism

@@ -139,8 +139,9 @@ The Id column is the method id in the archive (FORMAT §2.2).
 
 Filters that depend on alignment (ARM64, Delta, Transpose, PCM, Image) are fed aligned data: the group builder
 pads members of such groups to the stride (padding is unreferenced and compresses to nothing), and PCM/Image files
-get their own block with region parameters taken from the parsed header. Any stage whose output is not smaller
-than its input falls back to Store.
+get their own block with region parameters taken from the parsed header. A block whose pipeline output is not
+smaller than the block itself is stored whole with Store; single stages never fall back on their own. A filter that
+grows a block past the block limit makes the block try the codec alone, then Store.
 
 Filters are chosen by analysis/trials, never blindly: a filter that does not shrink the trial output is dropped.
 
@@ -338,9 +339,9 @@ record RuleActions(PipelineSpec? Pipeline, bool? Store, bool? Exclude, string[]?
   members of their cluster. Manual `host:port` entries cover routed networks/VPNs.
 - Scheduler: central priority queue (largest estimated cost first). Remote nodes get `slots + 1` outstanding units.
   Node silent for 10 s ⇒ dead; its units are re-queued; after 3 remote failures a unit becomes local-only.
-- **Integrity**: every remote block is decoded locally and checked against the SHA-256 of the raw block before it is
-  accepted; a random 5 % of remote trials are recomputed locally and must match exactly (100 % in paranoid mode).
-  A mismatch quarantines the worker for the job.
+- **Integrity**: every remote block is decoded locally and its decoded bytes compared with the raw block, byte for
+  byte, before it is accepted; a random 5 % of remote trials are recomputed locally and must match exactly (100 % in
+  paranoid mode). A mismatch quarantines the worker for the job.
 
 ## 12. Desktop application
 
@@ -420,7 +421,7 @@ runs quick tests or a budgeted deep auto-tune.
 | Local privilege issues | Tray app never elevated; per-user named pipe with `CurrentUserOnly`; registry writes scoped to HKCU unless installed for all users |
 
 ## 15. Testing strategy
-xUnit suites in `tests/`: `Osmium.Core.Tests` (1,065 test methods; 2,495 test cases on Linux, of which 113 run on
+xUnit suites in `tests/`: `Osmium.Core.Tests` (1,068 test methods; 2,498 test cases on Linux, of which 113 run on
 Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (541 methods), `Osmium.Cli.Tests`
 (105), `Osmium.Ui.Tests` (176) and `Osmium.Tray.Tests` (106).
 - **Codecs and filters**: every method in the registry round-trips the same samples: empty, 1 byte, 5 bytes,

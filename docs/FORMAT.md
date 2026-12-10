@@ -147,9 +147,11 @@ varint entryCount                     sorted by ordinal byte order of path (pare
           varint present (bit0 mtime · bit1 ctime · bit2 attributes)
           [u64 mtime FILETIME UTC] [u64 ctime FILETIME UTC] [varint attributes & 0x2027]
           file: varint size · varint segmentCount · (varint frame · varint offset · varint length)* · u8[16] XxHash128
-varint metaCount · (str key · bytes value)*        e.g. "creator" (UTF-8, what made the archive; in every archive
-                                                   since 0.2.0, the writer's own value), "profile", "plan" (JSON explain
-                                                   log), "rules" (JSON), "spares" (u64 offset of the spare index frame, §4.1)
+varint metaCount · (str key · bytes value)*        "creator" (UTF-8, what made the archive; in every archive since
+                                                   0.2.0, the writer's own value), "profile" (UTF-8 profile name),
+                                                   "created" (UTF-8, ISO 8601 UTC time of writing), "plan" (JSON list of
+                                                   the plan's explain lines; left out on request), "spares" (u64 offset
+                                                   of the spare index frame, §4.1). Readers ignore keys they do not know
 ```
 - Length-prefixed records let a newer minor version append fields that older readers skip.
 - Frame offsets are implicit: `offset(frame k) = headerLength + Σ_{j<k} (gapBefore_j + frameLength_j) + gapBefore_k`.
