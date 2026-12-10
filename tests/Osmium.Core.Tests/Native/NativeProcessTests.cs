@@ -226,9 +226,9 @@ public sealed class NativeProcessTests
         }
         else
         {
-            foreach (var part in new[] { new string('x', 60), new string('y', 60), new string('z', 60) })
-                folder = Path.Combine(folder, part);
-            Assert.True(folder.Length > 260, $"only {folder.Length} characters");
+            // Past 260 characters however short the temporary folder is.
+            for (char c = 'x'; folder.Length <= 260; c = c == 'z' ? 'x' : (char)(c + 1))
+                folder = Path.Combine(folder, new string(c, 60));
         }
         var exe = LoadProbe.CopyTo(folder, library: true);
         var s = Run(exe, ["status"], cwd: t.Path);
