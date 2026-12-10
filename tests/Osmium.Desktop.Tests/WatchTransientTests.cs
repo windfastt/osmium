@@ -259,6 +259,56 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void AWatchFolderNamedRecycledTakesItsFilesAndADriveRootStillSkipsItsRecycleBins()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(Root))!;
+        var e = Engine();
+        var recycled = new WatchFolderConfig { Path = Path.Combine(root, "Recycled"), SettleSeconds = 10 };
+        Assert.True(e.Accepts(recycled, Path.Combine(recycled.Path, "a.txt")));
+        Assert.True(e.Accepts(recycled, Path.Combine(recycled.Path, "RECYCLER", "a.txt")));
+        var recycler = new WatchFolderConfig { Path = Path.Combine(root, "RECYCLER"), SettleSeconds = 10 };
+        Assert.True(e.Accepts(recycler, Path.Combine(recycler.Path, "S-1", "a.txt")));
+        Assert.False(e.Accepts(recycled, Path.Combine(recycled.Path, "$Recycle.Bin", "a.txt")));
+        var drive = new WatchFolderConfig { Path = root, SettleSeconds = 10 };
+        Assert.False(e.Accepts(drive, Path.Combine(root, "RECYCLER", "S-1", "a.txt")));
+        Assert.False(e.Accepts(drive, Path.Combine(root, "$Recycle.Bin", "x")));
+        Assert.False(e.Accepts(drive, Path.Combine(root, "System Volume Information", "x")));
+        Assert.True(e.Accepts(drive, Path.Combine(root, "x", "Recycled", "a.txt")));
+    }
+
+    [Fact]
+    public void AShareRootFolderNamedRecycledTakesItsFiles()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("a share's path is written with Windows' UNC form");
+        var e = Engine();
+        string share = Path.GetFullPath(@"\\nas\share");
+        var recycled = new WatchFolderConfig { Path = Path.Combine(share, "Recycled"), SettleSeconds = 10 };
+        Assert.True(e.Accepts(recycled, Path.Combine(recycled.Path, "a.txt")));
+        var whole = new WatchFolderConfig { Path = share, SettleSeconds = 10 };
+        Assert.False(e.Accepts(whole, Path.Combine(share, "RECYCLER", "S-1", "a.txt")));
+        Assert.False(e.Accepts(whole, Path.Combine(share, "x", "$Recycle.Bin", "a.txt")));
+    }
+
+    [Fact]
+    public void AFolderInARecycleBinOrSystemVolumeInformationIsRefusedAsAWatchFolder()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(Root))!;
+        foreach (var folder in new[] { Path.Combine(root, "$Recycle.Bin"), Path.Combine(root, "$RECYCLE.BIN", "S-1"), Path.Combine(root, "System Volume Information") })
+        {
+            var (refusal, warning) = WatchFolderEngine.CheckNew([], folder);
+            Assert.Contains("Recycle Bin", refusal, StringComparison.Ordinal);
+            Assert.Contains(folder, refusal, StringComparison.Ordinal);
+            Assert.Contains("Choose another folder", refusal, StringComparison.Ordinal);
+            Assert.Null(warning);
+            string? saved = WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = folder }]);
+            Assert.Contains("Recycle Bin", saved, StringComparison.Ordinal);
+            Assert.Contains("Remove it from the list of watch folders", saved, StringComparison.Ordinal);
+        }
+        Assert.Equal((null, null), WatchFolderEngine.CheckNew([], Path.Combine(root, "Recycled")));
+        Assert.Null(WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = Path.Combine(root, "Recycled") }]));
+    }
+
+    [Fact]
     public void ANewFolderInsideOrAroundAWatchedOneIsWarnedAboutAndAListedOneIsRefused()
     {
         var parent = Folder("p");
@@ -422,7 +472,10 @@ public class WatchOwnDataTests
                 Assert.Contains("Osmium's own", refusal, StringComparison.Ordinal);
                 Assert.Contains(folder, refusal, StringComparison.Ordinal);
                 Assert.Null(warning);
-                Assert.Contains("Osmium's own", WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = folder }]), StringComparison.Ordinal);
+                Assert.Contains("Choose another folder", refusal, StringComparison.Ordinal);
+                string? saved = WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = folder }]);
+                Assert.Contains("Osmium's own", saved, StringComparison.Ordinal);
+                Assert.Contains("Remove it from the list of watch folders", saved, StringComparison.Ordinal);
             }
             Assert.Equal((null, null), WatchFolderEngine.CheckNew([], parent));
             Assert.Null(WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = parent }]));

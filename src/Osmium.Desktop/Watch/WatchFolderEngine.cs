@@ -209,31 +209,55 @@ public sealed class WatchFolderEngine
         return false;
     }
 
-    /// <summary>Whether <paramref name="path"/> lies in a Recycle Bin or in Windows' System Volume Information: a file
-    /// deleted from a watched drive moves into its Recycle Bin, and taking it from there would never end. "$Recycle.Bin"
-    /// and "System Volume Information" count anywhere; the older Recycle Bins, "RECYCLER" and "RECYCLED", only directly
-    /// below a drive's root, since elsewhere those are ordinary names a user may give a folder.</summary>
-    public static bool IsInSystemFolder(string path)
+    private static bool IsSystemName(string part) =>
+        part.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) || part.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase);
+
+    private static bool IsOldRecycleBinName(string part) =>
+        part.Equals("RECYCLER", StringComparison.OrdinalIgnoreCase) || part.Equals("RECYCLED", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>Whether <paramref name="path"/> lies in a Recycle Bin or in Windows' System Volume Information below the
+    /// watch folder <paramref name="folder"/>: a file deleted from a watched drive moves into its Recycle Bin, and taking
+    /// it from there would never end. Only the part of the path below the watch folder counts. "$Recycle.Bin" and
+    /// "System Volume Information" count in any of its folders; the older Recycle Bins, "RECYCLER" and "RECYCLED", only
+    /// directly below a watch folder that is the root of a drive or share, since elsewhere those are ordinary names a
+    /// user may give a folder.</summary>
+    public static bool IsInSystemFolder(string folder, string path)
+    {
+        string top, full;
+        try { top = Path.GetFullPath(folder); full = Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        if (!IsBelow(full, top)) return false;
+        string rel = Path.GetRelativePath(top, full);
+        bool driveRoot = string.Equals(Path.TrimEndingDirectorySeparator(Path.GetPathRoot(top) ?? ""), Path.TrimEndingDirectorySeparator(top),
+            StringComparison.OrdinalIgnoreCase);
+        var parts = rel.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length - 1; i++) // folders only: the last part is the file itself
+            if (IsSystemName(parts[i]) || i == 0 && driveRoot && IsOldRecycleBinName(parts[i])) return true;
+        return false;
+    }
+
+    /// <summary>Why <paramref name="folder"/> cannot be a watch folder, or null when it can: it is, or lies inside, one
+    /// of Osmium's own data folders, a Recycle Bin or System Volume Information, whose files a watch folder never takes.
+    /// <paramref name="listed"/>: the folder is already in the list (it must be removed), not one being added.</summary>
+    private static string? Unwatchable(string folder, bool listed)
     {
         string full;
-        try { full = Path.GetFullPath(path); }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        try { full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
+        string? what = null;
+        foreach (var f in OwnFolders())
+            if (full.Equals(f, StringComparison.OrdinalIgnoreCase) || IsBelow(full, f))
+                what = "holds Osmium's own settings, history, logs or temporary files";
         string root = Path.GetPathRoot(full) ?? "";
-        var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
-        for (int i = 0; i < parts.Length - 1; i++) // folders only: the last part is the file itself
-        {
-            string part = parts[i];
-            if (part.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) || part.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (i == 0 && (part.Equals("RECYCLER", StringComparison.OrdinalIgnoreCase) || part.Equals("RECYCLED", StringComparison.OrdinalIgnoreCase)))
-                return true;
-        }
-        return false;
+        if (what is null && full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries).Any(IsSystemName))
+            what = "is in a Recycle Bin or in System Volume Information";
+        if (what is null) return null;
+        return $"{folder} {what}, whose files a watch folder never takes. " + (listed ? "Remove it from the list of watch folders." : "Choose another folder.");
     }
 
     public bool Accepts(WatchFolderConfig c, string path)
     {
-        if (IsOwnData(path) || IsInSystemFolder(path)) return false;
+        if (IsOwnData(path) || IsInSystemFolder(c.Path, path)) return false;
         var name = Path.GetFileName(path);
         string rel = Path.GetRelativePath(c.Path, path).Replace('\\', '/');
         if (rel == "." || rel == ".." || rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return false;
@@ -278,11 +302,11 @@ public sealed class WatchFolderEngine
     public static bool IsBelow(string inner, string outer) => Archives.PathContainment.IsBelowByName(outer, inner);
 
     /// <summary>Whether <paramref name="folder"/> may be added to <paramref name="folders"/>: refused when it is listed
-    /// already or is, or lies inside, one of Osmium's own data folders; a warning when it lies inside a watched folder that includes its subfolders, or a watched folder lies
+    /// already or is, or lies inside, one of Osmium's own data folders, a Recycle Bin or System Volume Information; a warning when it lies inside a watched folder that includes its subfolders, or a watched folder lies
     /// inside it (its files then go by the inner folder's settings).</summary>
     public static (string? Refusal, string? Warning) CheckNew(IEnumerable<WatchFolderConfig> folders, string folder)
     {
-        if (InOwnData(folder) is { } own) return (own, null);
+        if (Unwatchable(folder, listed: false) is { } refused) return (refused, null);
         string key = Key(folder);
         var listed = folders.Where(f => !string.IsNullOrWhiteSpace(f.Path)).ToList();
         foreach (var f in listed)
@@ -310,21 +334,8 @@ public sealed class WatchFolderEngine
     {
         var listed = folders.Where(f => !string.IsNullOrWhiteSpace(f.Path)).ToList();
         foreach (var f in listed)
-            if (InOwnData(f.Path) is { } refusal) return refusal;
+            if (Unwatchable(f.Path, listed: true) is { } refusal) return refusal;
         return ListedTwice(listed);
-    }
-
-    /// <summary>Why <paramref name="folder"/> cannot be a watch folder because it is, or lies inside, one of Osmium's
-    /// own data folders (every file there is refused); null when it is not.</summary>
-    public static string? InOwnData(string folder)
-    {
-        string full;
-        try { full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)); }
-        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
-        foreach (var f in OwnFolders())
-            if (full.Equals(f, StringComparison.OrdinalIgnoreCase) || IsBelow(full, f))
-                return $"{folder} holds Osmium's own settings, history, logs or temporary files, which a watch folder never takes. Choose another folder.";
-        return null;
     }
 
     /// <summary>Why <paramref name="folders"/> cannot be saved: a folder listed twice; null when none is.</summary>
