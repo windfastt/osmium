@@ -131,6 +131,34 @@ public partial class InstallerSyncTests
         Assert.DoesNotContain("FileMajorPart).$(", publish, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheInnoSetupThatBuildsReleasesIsAlwaysInstalledFromTheCheckedPackage()
+    {
+        // Whatever Inno Setup the machine already has, the package is downloaded, its SHA-256 checked, and installed
+        // over it; only then is the compiler's version read, and the compiler run.
+        string publish = RepoFile("build", "publish.ps1");
+        string[] steps =
+        [
+            "\n    $innoPackageSha256 = '",
+            "\n            Invoke-WebRequest -UseBasicParsing \"https://community.chocolatey.org/api/v2/package/innosetup/$innoVersion\" -OutFile $package\n",
+            "\n    $hash = (Get-FileHash -Algorithm SHA256 $package).Hash\n",
+            "\n    if ($hash -ne $innoPackageSha256) { throw ",
+            "\n    choco install innosetup --version $innoVersion --source $feed --allow-downgrade --force ",
+            "\n    $installed = InnoVersion $iscc\n",
+            "\n    if (-not $installed -or $installed -ne $innoVersion) {\n        throw ",
+            "\n    & $iscc ",
+        ];
+        int at = 0;
+        foreach (string step in steps)
+        {
+            int next = publish.IndexOf(step, at, StringComparison.Ordinal);
+            Assert.True(next >= 0, $"publish.ps1 lacks, at the top level of the installer step and in this order: {step.Trim()}");
+            at = next + 1;
+        }
+        // The version is read once, after the install: never to decide whether to install.
+        Assert.Single(Regex.Matches(publish, @"InnoVersion \$iscc"));
+    }
+
     // Pascal Script's reserved words (its tokenizer's keyword table), and type names a declaration would hide.
     private static readonly HashSet<string> ReservedInCode = new(StringComparer.OrdinalIgnoreCase)
     {

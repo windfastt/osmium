@@ -68,8 +68,9 @@ Compress-Archive -Force -Path $portable -DestinationPath "artifacts/Osmium-$Vers
 
 if (-not $SkipInstaller) {
     Write-Host '== Installer'
-    # One Inno Setup version builds every installer. Unless that version is already installed, its Chocolatey package is
-    # downloaded, checked against the SHA-256 below and installed from that file (the package carries the installer).
+    # One Inno Setup version builds every installer, and always the copy checked here: its Chocolatey package is
+    # downloaded, checked against the SHA-256 below and installed from that file (the package carries the installer),
+    # over any Inno Setup already there, the same version included. Then the installed compiler must report that version.
     $innoVersion = '6.7.1'
     $innoPackageSha256 = 'A0DAD33DB33099D9CD2B89AC2D08B5D70C589B15118CED3B95F469F044F99950'
     $iscc = Join-Path ${env:ProgramFiles(x86)} 'Inno Setup 6\ISCC.exe'
@@ -110,22 +111,30 @@ if (-not $SkipInstaller) {
         if ($distinct.Count -gt 1) { Write-Host "  the sources disagree: $($distinct -join ', ')" }
         ''
     }
+    Write-Host "Installing Inno Setup $innoVersion from its checked package"
+    $feed = Join-Path ([IO.Path]::GetTempPath()) "osmium-innosetup-$innoVersion"
+    Remove-Item -Recurse -Force $feed -ErrorAction SilentlyContinue
+    New-Item -ItemType Directory -Force $feed | Out-Null
+    $package = Join-Path $feed "innosetup.$innoVersion.nupkg"
+    # A download that fails is tried again a few times; whatever arrives is checked against the pinned hash below.
+    for ($attempt = 1; ; $attempt++) {
+        try {
+            Invoke-WebRequest -UseBasicParsing "https://community.chocolatey.org/api/v2/package/innosetup/$innoVersion" -OutFile $package
+            break
+        } catch {
+            if ($attempt -ge 4) { throw }
+            Write-Host "  download attempt $attempt failed: $($_.Exception.Message)"
+            Start-Sleep -Seconds (5 * $attempt)
+        }
+    }
+    $hash = (Get-FileHash -Algorithm SHA256 $package).Hash
+    if ($hash -ne $innoPackageSha256) { throw "The Inno Setup $innoVersion package has SHA-256 $hash, not $innoPackageSha256" }
+    Write-Host "  the package's SHA-256 is $hash, as pinned"
+    choco install innosetup --version $innoVersion --source $feed --allow-downgrade --force -y --no-progress | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw "choco could not install Inno Setup $innoVersion" }
     $installed = InnoVersion $iscc
     if (-not $installed -or $installed -ne $innoVersion) {
-        Write-Host "Inno Setup $innoVersion is needed (found: '$installed')"
-        $feed = Join-Path ([IO.Path]::GetTempPath()) "osmium-innosetup-$innoVersion"
-        Remove-Item -Recurse -Force $feed -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force $feed | Out-Null
-        $package = Join-Path $feed "innosetup.$innoVersion.nupkg"
-        Invoke-WebRequest -UseBasicParsing "https://community.chocolatey.org/api/v2/package/innosetup/$innoVersion" -OutFile $package
-        $hash = (Get-FileHash -Algorithm SHA256 $package).Hash
-        if ($hash -ne $innoPackageSha256) { throw "The Inno Setup $innoVersion package has SHA-256 $hash, not $innoPackageSha256" }
-        choco install innosetup --version $innoVersion --source $feed --allow-downgrade --force -y --no-progress | Out-Host
-        if ($LASTEXITCODE -ne 0) { throw "choco could not install Inno Setup $innoVersion" }
-        $installed = InnoVersion $iscc
-        if (-not $installed -or $installed -ne $innoVersion) {
-            throw "Inno Setup is '$installed' after installing Inno Setup $innoVersion"
-        }
+        throw "Inno Setup is '$installed' after installing Inno Setup $innoVersion"
     }
     # The script itself also stops under any compiler but $innoVersion, by the version the compiler reports.
     & $iscc /Qp "/DAppVersion=$Version" "/DRequiredInnoVersion=$innoVersion" "/DNumericVersion=$numeric" "/DArch=$Arch" installer/osmium.iss
