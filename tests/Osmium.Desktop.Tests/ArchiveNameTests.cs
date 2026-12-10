@@ -1,4 +1,5 @@
 using Osmium.Core.Analysis;
+using Osmium.Core.Pipeline;
 using Osmium.Core.Planning;
 using Osmium.Desktop.Ipc;
 using Osmium.Desktop.Jobs;
@@ -170,6 +171,51 @@ public sealed class ArchiveNameTests : IDisposable
         var folder = CompressPreview.PatchRule("docs", isFolder: true, "store");
         Assert.True(folder.Matches("docs/deep/x.bin", 1, null));
         Assert.False(folder.Matches("docs2/x.bin", 1, null));
+    }
+
+    [Fact]
+    public void AFilePatchLeavesASameNamedFileInsideAnotherInputAlone()
+    {
+        var a = Analyse("some text");
+        Assert.Equal(["readme.txt", "docs"], CompressPreview.RootNames([Path.Combine(_root, "readme.txt"), Path.Combine(_root, "docs")]));
+        var exclude = CompressPreview.PatchRule("readme.txt", isFolder: false, "exclude");
+        Assert.Equal("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "readme.txt", 10, a, null));
+        Assert.NotEqual("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "docs/readme.txt", 10, a, null));
+    }
+
+    [Fact]
+    public void AFolderPatchLeavesASameNamedFolderInsideAnotherInputAlone()
+    {
+        var a = Analyse("some text");
+        var exclude = CompressPreview.PatchRule("docs", isFolder: true, "exclude");
+        Assert.Equal("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "docs/x", 10, a, null));
+        Assert.NotEqual("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "other/docs/x", 10, a, null));
+    }
+
+    [Fact]
+    public void PatchesOnAListOfInputsHoldToEachInputsArchivePath()
+    {
+        string readme = File("readme.txt");
+        File("docs", "readme.txt");
+        string docs = Path.Combine(_root, "docs");
+        string second = File("b", "readme.txt");
+        File("other", "docs", "x");
+        string other = Path.Combine(_root, "other");
+        var patches = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [readme] = "exclude", [second] = "store", [docs] = "exclude",
+        };
+        var rules = CompressPreview.PatchRules([readme, docs, second, other], patches);
+        Assert.Equal(3, rules.Count);
+        var ruleSet = new RuleSet { Rules = rules };
+        bool LeftOut(string rel) => ruleSet.Resolve(rel, 1, null, MethodRegistry.Default).Exclude;
+        Assert.True(LeftOut("readme.txt"));
+        Assert.True(LeftOut("docs/readme.txt"));
+        Assert.False(LeftOut("readme.txt (2)"));
+        Assert.False(LeftOut("other/docs/x"));
+        Assert.False(LeftOut("other/readme.txt"));
+        Assert.True(rules[2].Matches("readme.txt (2)", 1, null));
+        Assert.False(rules[2].Matches("other/readme.txt (2)", 1, null));
     }
 
     [Theory]

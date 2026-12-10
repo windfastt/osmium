@@ -175,32 +175,10 @@ internal sealed class CompressPage : UserControl, IPage
         var p = Selected().FirstOrDefault();
         if (p is null || !_patches.TryGetValue(p, out var patch)) { Ui.Info("Select a patched file first."); return; }
         var rs = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile) : new RuleSet();
-        rs.Rules.Add(MakeRule(p, patch, global: true));
+        rs.Rules.Add(CompressPreview.PatchRule(Path.GetFileName(p), Directory.Exists(p), patch, global: true));
         rs.Save(AppPaths.RulesFile);
         _app.LoadRules();
         Ui.Info($"Saved a rule for **/{Path.GetFileName(p)} to rules.json.");
-    }
-
-    private static Rule MakeRule(string fullPath, string patch, bool global)
-    {
-        bool dir = Directory.Exists(fullPath);
-        var match = new RuleMatch();
-        if (global) match.Globs = [dir ? $"**/{Path.GetFileName(fullPath)}/**" : $"**/{Path.GetFileName(fullPath)}"];
-        else if (dir) match.Globs = [$"{Path.GetFileName(fullPath)}/**"];
-        else match.Path = Path.GetFileName(fullPath);
-        var actions = patch switch
-        {
-            "store" => new RuleActions { Store = true },
-            "exclude" => new RuleActions { Exclude = true },
-            _ => new RuleActions { Pipeline = patch, Solid = "own" },
-        };
-        return new Rule
-        {
-            Id = (global ? "patch-" : "job-") + Path.GetFileName(fullPath).ToLowerInvariant(),
-            Description = "Manual patch from the Compress page",
-            Match = match, Actions = actions,
-            Origin = new RuleOrigin { Type = "manual", At = DateTime.UtcNow },
-        };
     }
 
     private void RefreshPlans()
@@ -273,7 +251,7 @@ internal sealed class CompressPage : UserControl, IPage
         var id = _app.Jobs.Enqueue(new JobRequest
         {
             Kind = JobKind.Compress, Inputs = paths, Output = output, Profile = profile, Password = password, Overwrite = overwrite,
-            Patches = _patches.Select(kv => MakeRule(kv.Key, kv.Value, global: false)).ToList(),
+            Patches = CompressPreview.PatchRules(paths, _patches),
         });
         _app.Main?.Navigate("Jobs");
         return id;
