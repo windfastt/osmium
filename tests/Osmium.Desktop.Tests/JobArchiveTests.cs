@@ -431,6 +431,7 @@ public sealed class JobArchiveTests : IDisposable
         using var jm = Manager(history: history);
         var j = Assert.Single(jm.Snapshot());
         Assert.Equal(0, j.LeftOut);
+        Assert.Equal(0, j.Warnings);
         Assert.Equal(1, j.Sequence);
     }
 
@@ -443,6 +444,33 @@ public sealed class JobArchiveTests : IDisposable
             await Run(jm, new JobRequest { Kind = JobKind.Test, Inputs = [a.Path] });
         using var again = Manager(history: history);
         Assert.Equal(2, Assert.Single(again.Snapshot()).Unverified);
+    }
+
+    [Fact]
+    public async Task ReaderWarningsReachTheLogAndTheJobStaysCompletedWithWarningsAfterARestart()
+    {
+        string history = Path.Combine(_root, "history.json");
+        var a = new FakeArchive
+        {
+            Path = Path.Combine(_root, "old.zip"), Entries = [new("a.txt", "a")],
+            ReaderWarnings = ["the central directory was damaged; entries were found by scanning", "an extra field was cut short"],
+        };
+        JobSnapshot j;
+        using (var jm = Manager(a, history: history))
+        {
+            j = await Run(jm, ExtractTo(a));
+            var log = jm.GetLog(j.Id);
+            Assert.Contains(log, l => l.Contains("warning: the central directory was damaged", StringComparison.Ordinal));
+            Assert.Contains(log, l => l.Contains("warning: an extra field was cut short", StringComparison.Ordinal));
+        }
+        Assert.Equal(JobState.Completed, j.State);
+        Assert.Equal(2, j.Warnings);
+        Assert.Equal("Completed with warnings", TrayText.FinishedStatus(j));
+        Assert.Equal("Extraction finished with warnings", TrayText.Completion(j).Title);
+        using var again = Manager(history: history);
+        var reloaded = Assert.Single(again.Snapshot());
+        Assert.Equal(2, reloaded.Warnings);
+        Assert.Equal("Completed with warnings", TrayText.FinishedStatus(reloaded));
     }
 
     [Fact]

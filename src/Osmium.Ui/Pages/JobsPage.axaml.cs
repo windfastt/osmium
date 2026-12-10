@@ -282,9 +282,10 @@ public partial class JobsPage : UserControl, IPage
         if (_logOf != j.Id || j.IsActive) _ = LoadLogAsync(j.Id);
     }
 
-    private static Tag TagOf(JobSnapshot j) => j.State switch
+    internal static Tag TagOf(JobSnapshot j) => j.State switch
     {
         JobState.Completed when j.LeftOut > 0 => new Tag { Text = TrayText.LeftOutText(j)!.ToUpperInvariant(), Kind = TagKind.Warning },
+        JobState.Completed when j.Warnings > 0 => new Tag { Text = TrayText.CompletedWithWarnings.ToUpperInvariant(), Kind = TagKind.Warning },
         JobState.Completed => new Tag { Text = "Done", Kind = TagKind.Success },
         JobState.Failed => new Tag { Text = "Failed", Kind = TagKind.Danger },
         JobState.Canceled => new Tag { Text = "Canceled", Kind = TagKind.Neutral },

@@ -63,6 +63,20 @@ public sealed class JobsPageTests : IDisposable
         w.Close();
     });
 
+    [Fact]
+    public Task ACompletedJobWithWarningsIsTaggedAsSuchAndNotAsDone() => Headless.Run(() =>
+    {
+        static JobSnapshot Done(int warnings) =>
+            new(Guid.NewGuid(), "old.zip", JobKind.Extract, JobState.Completed, "Done", 1, 1000, 1000, 1000, TimeSpan.FromSeconds(1), null, null, null, null, DateTime.UtcNow, [])
+            { Warnings = warnings };
+        var warned = JobsPage.TagOf(Done(2));
+        Assert.Equal("COMPLETED WITH WARNINGS", warned.Text);
+        Assert.Equal(TagKind.Warning, warned.Kind);
+        var plain = JobsPage.TagOf(Done(0));
+        Assert.Equal("Done", plain.Text);
+        Assert.Equal(TagKind.Success, plain.Kind);
+    });
+
     [Theory]
     [InlineData("light")]
     [InlineData("dark")]

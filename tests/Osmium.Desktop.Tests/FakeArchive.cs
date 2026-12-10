@@ -31,6 +31,8 @@ internal sealed class FakeArchive
     public int Unverified { get; init; }
     public int NotChecked { get; init; }
     public int NeedNewerVersion { get; init; }
+    /// <summary>What the reader says on opening (an unusual header, a damaged directory read around).</summary>
+    public IReadOnlyList<string> ReaderWarnings { get; init; } = [];
 
     public List<ArchiveOpenOptions> Opens { get; } = [];
     public int PasswordCalls;
@@ -61,7 +63,7 @@ internal sealed class FakeArchive
         public bool ItemsComplete => !a.Streamed;
         public IReadOnlyList<ArchiveItem> Items => a.Streamed ? [] : [.. a.Entries.Select(Item)];
         public IReadOnlyList<ArchiveDetail> Details => [];
-        public IReadOnlyList<string> Warnings => [];
+        public IReadOnlyList<string> Warnings => a.ReaderWarnings;
 
         private ArchiveItem Item(FakeEntry e) => new(a.Entries.IndexOf(e), e.Path, false, e.Size, null, null, a.Password is not null, "deflate");
 

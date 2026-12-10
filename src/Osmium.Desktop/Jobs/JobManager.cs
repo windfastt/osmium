@@ -1303,7 +1303,8 @@ public sealed class JobManager : IDisposable
         RecycleSummary? Recycle = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int LeftOut = 0,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Unverified = 0,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? LeftOutDetails = null);
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? LeftOutDetails = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Warnings = 0);
 
     private void SaveHistory()
     {
@@ -1314,7 +1315,7 @@ public sealed class JobManager : IDisposable
             lock (_lock)
                 h = _jobs.Where(j => j.Terminal).TakeLast(50)
                     .Select(j => new HistoryEntry(Snap(j, withLog: false).Name, j.Request.Kind, j.State, j.In, j.Out, j.Output, j.Created, j.Clock.Elapsed.TotalSeconds, j.Error, j.Recycle,
-                        j.LeftOut, j.Unverified, j.LeftOutDetails.Count == 0 ? null : j.LeftOutDetails)).ToList();
+                        j.LeftOut, j.Unverified, j.LeftOutDetails.Count == 0 ? null : j.LeftOutDetails, j.Warnings)).ToList();
             AtomicFile.WriteAllText(_historyFile, JsonSerializer.Serialize(h, DesktopJson.Default.ListHistoryEntry));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
@@ -1338,7 +1339,7 @@ public sealed class JobManager : IDisposable
             var j = new Job(new JobRequest { Kind = h.Kind, Name = h.Name, Output = h.Output ?? "" }, ++_seq)
             {
                 State = h.State, In = h.In, Out = h.Out, Output = h.Output, Created = h.Created, Error = h.Error, Phase = h.State.ToString(), Fraction = 1,
-                Recycle = h.Recycle, LeftOut = Math.Max(0, h.LeftOut), Unverified = Math.Max(0, h.Unverified),
+                Recycle = h.Recycle, LeftOut = Math.Max(0, h.LeftOut), Unverified = Math.Max(0, h.Unverified), Warnings = Math.Max(0, h.Warnings),
                 LeftOutDetails = h.LeftOutDetails?.Where(l => l is not null).Take(MaxLeftOutLines + 1).ToList() ?? [],
             };
             lock (_lock) _jobs.Add(j);

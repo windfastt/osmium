@@ -543,8 +543,13 @@ internal sealed class TrayApp : ApplicationContext
             if (_recentFinished.Count == 0) return;
             if (_recentFinished.Count == 1)
             {
-                var (title, body, error) = TrayText.Completion(_recentFinished[0]);
-                _icon.ShowBalloonTip(5000, title, body, error ? ToolTipIcon.Error : ToolTipIcon.Info);
+                var (title, body, _) = TrayText.Completion(_recentFinished[0]);
+                _icon.ShowBalloonTip(5000, title, body, TrayText.CompletionKind(_recentFinished[0]) switch
+                {
+                    Osmium.Desktop.Link.NotifyKind.Error => ToolTipIcon.Error,
+                    Osmium.Desktop.Link.NotifyKind.Warning => ToolTipIcon.Warning,
+                    _ => ToolTipIcon.Info,
+                });
             }
             else
             {

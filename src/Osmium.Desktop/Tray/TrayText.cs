@@ -98,30 +98,38 @@ public static class TrayText
         string name = Name(j, BalloonBodyMax / 2);
         string? left = j.State == JobState.Completed ? LeftOutText(j) : null;
         const string See = " Open Osmium to see the list.";
+        string warned = $"{name} — {Count(j.Warnings, "warning", "warnings")}. Open Osmium to see the log.";
         return j.State switch
         {
             JobState.Completed when j.Kind == JobKind.Compress && left is not null => (
                 Truncate("Compression finished — " + left, BalloonTitleMax), WithOriginals(name + "." + See, j.Recycle), false),
+            JobState.Completed when j.Kind == JobKind.Compress && j.Warnings > 0 => (
+                Truncate("Compression finished with warnings", BalloonTitleMax), WithOriginals(warned, j.Recycle), false),
             JobState.Completed when j.Kind == JobKind.Compress => (
                 Truncate("Compression finished", BalloonTitleMax),
                 WithOriginals($"{name} — {Bytes(j.BytesIn)} → {Bytes(j.BytesOut)} ({(1 - j.Ratio).ToString("P0", CultureInfo.InvariantCulture)} smaller) in {Duration(j.Elapsed)}", j.Recycle), false),
             JobState.Completed when j.Kind == JobKind.Test && left is not null =>
                 (Truncate("Archive read — " + left, BalloonTitleMax), Truncate(name + "." + See, BalloonBodyMax), false),
+            JobState.Completed when j.Kind == JobKind.Test && j.Warnings > 0 =>
+                (Truncate("Archive read with warnings", BalloonTitleMax), Truncate(warned, BalloonBodyMax), false),
             JobState.Completed when j.Kind == JobKind.Test && j.Unverified > 0 => ("Archive read",
                 Truncate($"{name} — read completely; {Count(j.Unverified, "file has", "files have")} no stored checksum.", BalloonBodyMax), false),
             JobState.Completed when j.Kind == JobKind.Test => ("Archive OK", Truncate($"{name} — every file verified.", BalloonBodyMax), false),
             JobState.Completed when left is not null =>
                 (Truncate("Extraction finished — " + left, BalloonTitleMax), Truncate(name + "." + See, BalloonBodyMax), false),
+            JobState.Completed when j.Warnings > 0 =>
+                (Truncate("Extraction finished with warnings", BalloonTitleMax), Truncate(warned, BalloonBodyMax), false),
             JobState.Completed => ("Extraction finished", Truncate($"{name} — {Bytes(j.BytesIn)} extracted in {Duration(j.Elapsed)}", BalloonBodyMax), false),
             JobState.Canceled => ("Job canceled", Truncate(j.Error is { } why ? $"{name}: {why}" : name, BalloonBodyMax), false),
             _ => (Truncate($"{j.Kind} failed", BalloonTitleMax), Truncate($"{name}: {j.Error}", BalloonBodyMax), true),
         };
     }
 
-    /// <summary>Which balloon a finished job gets: Error for a failure, Warning when items were left out, otherwise Info.</summary>
+    /// <summary>Which balloon a finished job gets: Error for a failure, Warning when items were left out or the job
+    /// gave warnings, otherwise Info.</summary>
     public static NotifyKind CompletionKind(JobSnapshot j) =>
         j.State == JobState.Failed ? NotifyKind.Error
-        : j.State == JobState.Completed && j.LeftOut > 0 ? NotifyKind.Warning
+        : j.State == JobState.Completed && (j.LeftOut > 0 || j.Warnings > 0) ? NotifyKind.Warning
         : NotifyKind.Info;
 
     /// <summary>The balloon for several jobs that finished close together, counted by how they ended: "3 jobs completed",
@@ -146,6 +154,9 @@ public static class TrayText
     /// <summary>What happened to the originals of a job that moves them to the Recycle Bin: "Originals: 2 moved to the Recycle Bin, 1 kept".</summary>
     public static string Originals(RecycleSummary r) => "Originals: " + r;
 
+    /// <summary>The outcome of a completed job that gave warnings (each is in its log).</summary>
+    public const string CompletedWithWarnings = "Completed with warnings";
+
     /// <summary>The Jobs page's and the recent-jobs menu's status of a finished job: its outcome or error, what it left
     /// out, and what happened to its originals.</summary>
     public static string FinishedStatus(JobSnapshot j)
@@ -154,7 +165,7 @@ public static class TrayText
         string status = j.State != JobState.Completed ? j.Phase
             : LeftOutText(j) is { } left ? "Completed — " + left
             : j.Kind == JobKind.Test && j.Unverified > 0 ? $"Read completely — {Count(j.Unverified, "file has", "files have")} no stored checksum"
-            : j.Warnings > 0 ? "Completed with warnings"
+            : j.Warnings > 0 ? CompletedWithWarnings
             : j.Phase;
         return j.Recycle is { } r ? $"{status}. {Originals(r)}" : status;
     }
