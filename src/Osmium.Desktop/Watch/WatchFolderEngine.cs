@@ -209,15 +209,25 @@ public sealed class WatchFolderEngine
         return false;
     }
 
-    private static readonly string[] s_systemFolders = ["$Recycle.Bin", "RECYCLER", "RECYCLED", "System Volume Information"];
-
     /// <summary>Whether <paramref name="path"/> lies in a Recycle Bin or in Windows' System Volume Information: a file
-    /// deleted from a watched drive moves into its Recycle Bin, and taking it from there would never end.</summary>
+    /// deleted from a watched drive moves into its Recycle Bin, and taking it from there would never end. "$Recycle.Bin"
+    /// and "System Volume Information" count anywhere; the older Recycle Bins, "RECYCLER" and "RECYCLED", only directly
+    /// below a drive's root, since elsewhere those are ordinary names a user may give a folder.</summary>
     public static bool IsInSystemFolder(string path)
     {
-        foreach (var part in path.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries))
-            foreach (var name in s_systemFolders)
-                if (part.Equals(name, StringComparison.OrdinalIgnoreCase)) return true;
+        string full;
+        try { full = Path.GetFullPath(path); }
+        catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+        string root = Path.GetPathRoot(full) ?? "";
+        var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+        for (int i = 0; i < parts.Length - 1; i++) // folders only: the last part is the file itself
+        {
+            string part = parts[i];
+            if (part.Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase) || part.Equals("System Volume Information", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (i == 0 && (part.Equals("RECYCLER", StringComparison.OrdinalIgnoreCase) || part.Equals("RECYCLED", StringComparison.OrdinalIgnoreCase)))
+                return true;
+        }
         return false;
     }
 

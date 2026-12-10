@@ -240,6 +240,25 @@ public class WatchTransientTests
     }
 
     [Fact]
+    public void AFolderNamedRecycledIsAnOrdinaryFolderExceptAtTheRootOfADrive()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(Root))!; // "/" here, such as "D:\" on Windows
+        var e = Engine();
+        // A user's own folders that happen to have those names.
+        var art = new WatchFolderConfig { Path = Path.Combine(root, "Art", "Recycled"), SettleSeconds = 10 };
+        Assert.True(e.Accepts(art, Path.Combine(art.Path, "a.txt")));
+        var projects = new WatchFolderConfig { Path = Path.Combine(root, "Projects"), SettleSeconds = 10 };
+        Assert.True(e.Accepts(projects, Path.Combine(projects.Path, "Recycled", "a.txt")));
+        Assert.True(e.Accepts(projects, Path.Combine(projects.Path, "RECYCLER", "S-1", "a.txt")));
+        // The old Recycle Bins sit directly below the root; the current one and System Volume Information anywhere.
+        var drive = new WatchFolderConfig { Path = root, SettleSeconds = 10 };
+        Assert.False(e.Accepts(drive, Path.Combine(root, "RECYCLER", "S-1", "a.txt")));
+        Assert.False(e.Accepts(drive, Path.Combine(root, "Recycled", "a.txt")));
+        Assert.False(e.Accepts(drive, Path.Combine(root, "x", "$Recycle.Bin", "a")));
+        Assert.False(e.Accepts(projects, Path.Combine(projects.Path, "System Volume Information", "a")));
+    }
+
+    [Fact]
     public void ANewFolderInsideOrAroundAWatchedOneIsWarnedAboutAndAListedOneIsRefused()
     {
         var parent = Folder("p");
