@@ -119,6 +119,9 @@ internal sealed class SettingsPage : UserControl, IPage
             {
                 using var d = new FolderBrowserDialog();
                 if (d.ShowDialog(this) != DialogResult.OK) return;
+                var (refusal, warning) = Osmium.Desktop.Watch.WatchFolderEngine.CheckNew(_working.Watch.Folders, d.SelectedPath);
+                if (refusal is not null) { Ui.Error(refusal, "Folder not added"); return; }
+                if (warning is not null && !Ui.Confirm(warning + "\n\nAdd it anyway?", "Folder inside a watched folder")) return;
                 _working.Watch.Folders.Add(new WatchFolderConfig { Path = d.SelectedPath, Profile = _working.Compression.Profile });
                 Fill();
                 MarkEdited(SettingsEdits.WatchFolders);
@@ -155,6 +158,11 @@ internal sealed class SettingsPage : UserControl, IPage
             return;
         }
         var merged = SettingsEdits.Apply(_app.Settings, _working, _edited);
+        if (_edited.Contains(SettingsEdits.WatchFolders) && Osmium.Desktop.Watch.WatchFolderEngine.CannotSave(merged.Watch.Folders) is { } refused)
+        {
+            Ui.Error(refused, "Settings not saved");
+            return;
+        }
         _applying = true;
         try { _app.SaveSettings(merged); }
         finally { _applying = false; }
