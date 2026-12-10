@@ -397,6 +397,56 @@ public class WatchTransientTests
         Assert.Equal(0, e.PendingCount);
     }
 
+    /// <summary>Ticks every 5 s (never a sleep gap) until <paramref name="path"/> is ready, and returns what else was.</summary>
+    private List<string> TickUntil(WatchFolderEngine e, string path, bool hold = false)
+    {
+        for (int i = 0; i < 1000; i++)
+        {
+            _now = _now.AddSeconds(5);
+            var ready = e.Tick(_ => (1, _mtime), hold).Select(r => r.Path).ToList();
+            if (ready.Contains(path)) return ready;
+        }
+        throw new InvalidOperationException(path + " never became ready");
+    }
+
+    [Fact]
+    public void AFileRememberedAgainAfterAFailedJobIsNotForgottenBeforeOlderOnes()
+    {
+        var c = Folder("w");
+        var e = new WatchFolderEngine(() => _now, _ => true) { DoneLimit = 3 };
+        string a = In(c, "a.txt"), b = In(c, "b.txt"), d = In(c, "d.txt"), f = In(c, "f.txt");
+        e.Touch(c, a, 1, _mtime);
+        TickUntil(e, a, hold: true);
+        Assert.Equal(1, e.Untake(a)); // no job could be made: a waits again and is forgotten meanwhile
+        e.Touch(c, b, 1, _mtime);
+        e.Touch(c, d, 1, _mtime);
+        Assert.Equal([b, d], TickUntil(e, b).Order(StringComparer.Ordinal));
+        Assert.Equal([a], TickUntil(e, a)); // remembered again, after b and d
+        e.Touch(c, f, 1, _mtime);
+        TickUntil(e, f);                     // one over the limit: the oldest, b, is forgotten
+        Assert.Equal(3, e.DoneCount);
+        e.Touch(c, a, 1, _mtime);
+        Assert.Equal(0, e.PendingCount);     // a's version is still known: not compressed twice
+        e.Touch(c, b, 1, _mtime);
+        Assert.Equal(1, e.PendingCount);
+    }
+
+    [Fact]
+    public void FailedAndReleasedFilesDoNotGrowTheMemoryOfCompressedVersions()
+    {
+        var c = Folder("w");
+        var e = new WatchFolderEngine(() => _now, _ => true) { DoneLimit = 3 };
+        string a = In(c, "a.txt");
+        e.Touch(c, a, 1, _mtime);
+        for (int i = 0; i < 400; i++)
+        {
+            TickUntil(e, a, hold: true);
+            if (i % 2 == 0) e.Untake(a); else e.Release(a);
+        }
+        Assert.Equal(0, e.DoneCount);
+        Assert.True(e.DoneOrderCount <= 100, $"the order queue holds {e.DoneOrderCount} entries for {e.DoneCount} versions");
+    }
+
     [Theory]
     [InlineData("_osmium", "_osmium")]
     [InlineData("archives", "archives")]

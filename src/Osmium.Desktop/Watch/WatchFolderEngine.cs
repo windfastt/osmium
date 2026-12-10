@@ -46,8 +46,11 @@ public sealed class WatchFolderEngine
     private readonly Func<string, bool> _probe;
     private readonly Dictionary<string, PendingFile> _pending = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, PendingFile> _taking = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Dictionary<string, (long Size, DateTime Mtime)> _done = new(StringComparer.OrdinalIgnoreCase);
-    private readonly Queue<string> _doneOrder = new();
+    // Each remembered version carries the stamp it was queued with: an entry of the order queue whose stamp is no longer
+    // current (forgotten by Untake or Release, then remembered again) evicts nothing.
+    private readonly Dictionary<string, (long Size, DateTime Mtime, long Stamp)> _done = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Queue<(string Path, long Stamp)> _doneOrder = new();
+    private long _doneStamp;
     private readonly HashSet<string> _announced = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string> _errors = new(StringComparer.OrdinalIgnoreCase);
     private readonly object _lock = new();
@@ -93,6 +96,12 @@ public sealed class WatchFolderEngine
 
     /// <summary>How many compressed versions are remembered.</summary>
     public int DoneCount { get { lock (_lock) return _done.Count; } }
+
+    /// <summary>Tests: how many versions are remembered before the oldest are forgotten.</summary>
+    internal int DoneLimit { get; init; } = DoneCapacity;
+
+    /// <summary>Tests: the length of the queue that orders remembered versions by age.</summary>
+    internal int DoneOrderCount { get { lock (_lock) return _doneOrder.Count; } }
 
     /// <summary>The state of <paramref name="folder"/>: off, watching, paused (encryption is on and the folder has no
     /// password of its own), not found, or the watcher's last error.</summary>
@@ -560,7 +569,7 @@ public sealed class WatchFolderEngine
                 if (away) { _pending[p.Path] = p with { LastChange = now, Settled = false }; continue; } // looked at again later
                 if (st is null) { _pending.Remove(p.Path); vanished.Add(p.Path); continue; }       // gone, or not eligible
                 if (busy) { _pending.Remove(p.Path); continue; }                                    // Osmium's own
-                if (_done.TryGetValue(p.Path, out var v) && v == st.Value) { _pending.Remove(p.Path); continue; }
+                if (_done.TryGetValue(p.Path, out var v) && (v.Size, v.Mtime) == st.Value) { _pending.Remove(p.Path); continue; }
                 if (st.Value.Size != p.Size || st.Value.Mtime != p.Mtime)                          // still changing
                 {
                     _pending[p.Path] = p with { LastChange = now, Size = st.Value.Size, Mtime = st.Value.Mtime, Settled = false, Failures = 0 };
@@ -586,12 +595,28 @@ public sealed class WatchFolderEngine
         return owner is not null && owner.Enabled && (ReferenceEquals(owner, c) || SameFolder(owner, c)) ? owner : null;
     }
 
-    private void Remember(string path, (long, DateTime) version)
+    private void Remember(string path, (long Size, DateTime Mtime) version)
     {
-        if (!_done.ContainsKey(path)) _doneOrder.Enqueue(path);
-        _done[path] = version;
-        while (_done.Count > DoneCapacity && _doneOrder.TryDequeue(out var oldest)) _done.Remove(oldest);
+        if (_done.TryGetValue(path, out var known)) _done[path] = (version.Size, version.Mtime, known.Stamp);
+        else
+        {
+            long stamp = ++_doneStamp;
+            _done[path] = (version.Size, version.Mtime, stamp);
+            _doneOrder.Enqueue((path, stamp));
+        }
+        while (_done.Count > DoneLimit && _doneOrder.TryDequeue(out var oldest))
+            if (IsCurrent(oldest)) _done.Remove(oldest.Path);
+        // Entries left behind by Untake and Release never outnumber the live ones by much: the queue stays bounded by
+        // the remembered versions however often a job fails or a file is released.
+        if (_doneOrder.Count > 2 * _done.Count + 64)
+        {
+            var live = _doneOrder.Where(IsCurrent).ToList();
+            _doneOrder.Clear();
+            foreach (var e in live) _doneOrder.Enqueue(e);
+        }
     }
+
+    private bool IsCurrent((string Path, long Stamp) entry) => _done.TryGetValue(entry.Path, out var v) && v.Stamp == entry.Stamp;
 
     /// <summary>Whether a file may be taken: it opens for reading while others may only read it, so no other program
     /// writes to it (a viewer that only reads does not hold it back).</summary>
