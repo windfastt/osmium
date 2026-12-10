@@ -296,14 +296,20 @@ public class WatchTransientTests
         foreach (var folder in new[] { Path.Combine(root, "$Recycle.Bin"), Path.Combine(root, "$RECYCLE.BIN", "S-1"), Path.Combine(root, "System Volume Information") })
         {
             var (refusal, warning) = WatchFolderEngine.CheckNew([], folder);
-            Assert.Contains("Recycle Bin", refusal, StringComparison.Ordinal);
+            Assert.Contains(folder.Contains("Volume", StringComparison.Ordinal) ? "System Volume Information" : "Recycle Bin", refusal, StringComparison.Ordinal);
             Assert.Contains(folder, refusal, StringComparison.Ordinal);
             Assert.Contains("Choose another folder", refusal, StringComparison.Ordinal);
             Assert.Null(warning);
             string? saved = WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = folder }]);
-            Assert.Contains("Recycle Bin", saved, StringComparison.Ordinal);
+            Assert.Contains(folder.Contains("Volume", StringComparison.Ordinal) ? "System Volume Information" : "Recycle Bin", saved, StringComparison.Ordinal);
             Assert.Contains("Remove it from the list of watch folders", saved, StringComparison.Ordinal);
         }
+        Assert.Contains("is a Recycle Bin.", WatchFolderEngine.CheckNew([], Path.Combine(root, "$Recycle.Bin")).Refusal, StringComparison.Ordinal);
+        Assert.Contains("is inside a Recycle Bin.", WatchFolderEngine.CheckNew([], Path.Combine(root, "$Recycle.Bin", "S-1")).Refusal, StringComparison.Ordinal);
+        Assert.Contains("is Windows' System Volume Information folder.",
+            WatchFolderEngine.CheckNew([], Path.Combine(root, "System Volume Information")).Refusal, StringComparison.Ordinal);
+        Assert.Contains("is inside Windows' System Volume Information folder.",
+            WatchFolderEngine.CheckNew([], Path.Combine(root, "System Volume Information", "x")).Refusal, StringComparison.Ordinal);
         Assert.Equal((null, null), WatchFolderEngine.CheckNew([], Path.Combine(root, "Recycled")));
         Assert.Null(WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = Path.Combine(root, "Recycled") }]));
     }
@@ -477,6 +483,8 @@ public class WatchOwnDataTests
                 Assert.Contains("Osmium's own", saved, StringComparison.Ordinal);
                 Assert.Contains("Remove it from the list of watch folders", saved, StringComparison.Ordinal);
             }
+            Assert.Contains("is one of Osmium's own data folders", WatchFolderEngine.CheckNew([], AppPaths.Local).Refusal, StringComparison.Ordinal);
+            Assert.Contains("is inside one of Osmium's own data folders", WatchFolderEngine.CheckNew([], AppPaths.LogDir).Refusal, StringComparison.Ordinal);
             Assert.Equal((null, null), WatchFolderEngine.CheckNew([], parent));
             Assert.Null(WatchFolderEngine.CannotSave([new WatchFolderConfig { Path = parent }]));
             Assert.Equal((null, null), WatchFolderEngine.CheckNew([], Path.Combine(parent, "osmium-data-other")));

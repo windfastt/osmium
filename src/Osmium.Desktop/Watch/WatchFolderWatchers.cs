@@ -114,6 +114,7 @@ public sealed class WatchFolderWatchers : IDisposable
     private readonly Func<string, (long Size, DateTime Mtime)?> _stat;
     private readonly Dictionary<string, Folder> _folders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _twice = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> _notWatched = new(StringComparer.OrdinalIgnoreCase);
     private readonly WatchRecords? _records;
     // Files that were waiting when Osmium last stopped and are not offered to their folder yet, and those being offered.
     private readonly HashSet<string> _carried = new(StringComparer.OrdinalIgnoreCase);
@@ -183,6 +184,13 @@ public sealed class WatchFolderWatchers : IDisposable
                 catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException)
                 {
                     _engine.ReportError(f.Path, e.Message);
+                    continue;
+                }
+                if (WatchFolderEngine.NotWatchable(f.Path) is { } why)
+                {
+                    // Its state shows why; the log says it once.
+                    _engine.ReportError(f.Path, why);
+                    if (_notWatched.Add(key)) _host.Log($"watch folder {f.Path} is not watched: {why}");
                     continue;
                 }
                 if (!desired.TryAdd(key, f) && _twice.Add(key)) _host.Log($"watch folder {f.Path} is listed twice; it is watched once");

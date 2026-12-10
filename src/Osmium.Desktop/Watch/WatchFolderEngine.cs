@@ -106,6 +106,7 @@ public sealed class WatchFolderEngine
             Announce(folder.Path);
             return new(WatchFolderStateKind.Paused, PausedForEncryption);
         }
+        if (NotWatchable(folder.Path) is { } why) return new(WatchFolderStateKind.Error, "Not watching: " + why);
         if (!Directory.Exists(folder.Path)) return new(WatchFolderStateKind.NotFound, "Folder not found");
         lock (_lock)
             if (_errors.TryGetValue(Key(folder.Path), out var error)) return new(WatchFolderStateKind.Error, "Not watching: " + error);
@@ -238,6 +239,7 @@ public sealed class WatchFolderEngine
 
     /// <summary>Why <paramref name="folder"/> cannot be a watch folder, or null when it can: it is, or lies inside, one
     /// of Osmium's own data folders, a Recycle Bin or System Volume Information, whose files a watch folder never takes.
+    /// Only the folder's own path counts, and RECYCLER and RECYCLED not at all (a user's folder may have those names).
     /// <paramref name="listed"/>: the folder is already in the list (it must be removed), not one being added.</summary>
     private static string? Unwatchable(string folder, bool listed)
     {
@@ -246,18 +248,53 @@ public sealed class WatchFolderEngine
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
         string? what = null;
         foreach (var f in OwnFolders())
-            if (full.Equals(f, StringComparison.OrdinalIgnoreCase) || IsBelow(full, f))
-                what = "holds Osmium's own settings, history, logs or temporary files";
-        string root = Path.GetPathRoot(full) ?? "";
-        if (what is null && full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries).Any(IsSystemName))
-            what = "is in a Recycle Bin or in System Volume Information";
+        {
+            if (full.Equals(f, StringComparison.OrdinalIgnoreCase)) what = "is one of Osmium's own data folders, which hold its settings, history, logs or temporary files";
+            else if (IsBelow(full, f)) what = "is inside one of Osmium's own data folders, which hold its settings, history, logs or temporary files";
+            if (what is not null) break;
+        }
+        if (what is null)
+        {
+            string root = Path.GetPathRoot(full) ?? "";
+            var parts = full[root.Length..].Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries);
+            for (int i = 0; i < parts.Length && what is null; i++)
+            {
+                if (!IsSystemName(parts[i])) continue;
+                bool bin = parts[i].Equals("$Recycle.Bin", StringComparison.OrdinalIgnoreCase);
+                bool itself = i == parts.Length - 1;
+                what = (itself, bin) switch
+                {
+                    (true, true) => "is a Recycle Bin",
+                    (false, true) => "is inside a Recycle Bin",
+                    (true, false) => "is Windows' System Volume Information folder",
+                    (false, false) => "is inside Windows' System Volume Information folder",
+                };
+            }
+        }
         if (what is null) return null;
-        return $"{folder} {what}, whose files a watch folder never takes. " + (listed ? "Remove it from the list of watch folders." : "Choose another folder.");
+        return $"{folder} {what}. A watch folder never takes files from there. " + (listed ? "Remove it from the list of watch folders." : "Choose another folder.");
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<(string? Override, string Folder), string?> s_unwatchable = new();
+
+    /// <summary>Why the configured watch folder <paramref name="folder"/> is not watched and none of its files is taken
+    /// (it is one of Osmium's own data folders, a Recycle Bin or System Volume Information, or inside one), or null when
+    /// it may be. A settings file saved by an earlier version, or edited by hand, may list such a folder. Worked out once
+    /// per folder.</summary>
+    public static string? NotWatchable(string folder)
+    {
+        // Keyed by the path as configured: a lookup per file, the path's work only once.
+        var id = (AppPaths.Override, folder);
+        if (s_unwatchable.TryGetValue(id, out var why)) return why;
+        why = Unwatchable(folder, listed: true);
+        if (s_unwatchable.Count >= 256) s_unwatchable.Clear();
+        s_unwatchable[id] = why;
+        return why;
     }
 
     public bool Accepts(WatchFolderConfig c, string path)
     {
-        if (IsOwnData(path) || IsInSystemFolder(c.Path, path)) return false;
+        if (NotWatchable(c.Path) is not null || IsOwnData(path) || IsInSystemFolder(c.Path, path)) return false;
         var name = Path.GetFileName(path);
         string rel = Path.GetRelativePath(c.Path, path).Replace('\\', '/');
         if (rel == "." || rel == ".." || rel.StartsWith("../", StringComparison.Ordinal) || Path.IsPathRooted(rel)) return false;

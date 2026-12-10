@@ -996,6 +996,27 @@ public sealed class WatchWatcherTests : IDisposable
     }
 
     [Theory]
+    [InlineData("$Recycle.Bin", "a Recycle Bin")]
+    [InlineData("System Volume Information", "System Volume Information")]
+    public void AWatchFolderInsideARecycleBinFromTheSettingsIsNotWatchedAndSaysWhy(string system, string said)
+    {
+        // Given as a settings file saved by an earlier version, or edited by hand, would give it: never checked on adding.
+        string root = Path.GetPathRoot(Path.GetFullPath(_root))!;
+        var c = new WatchFolderConfig { Path = Path.Combine(root, system, "S-1-5-21-1"), SettleSeconds = 10 };
+        _files[c.Path] = [];
+        var f = Add(c, "$R0A1B2C.txt", _old);
+        var (engine, _) = Start(c);
+        Assert.DoesNotContain(_watchers, w => w.Folder.Path == c.Path);
+        Assert.False(engine.Accepts(c, f));
+        engine.Touch(c, f, 100, _old); // as an event would, had a watcher run
+        Assert.Equal(0, engine.PendingCount);
+        var state = engine.StateOf(c);
+        Assert.Equal(WatchFolderStateKind.Error, state.Kind);
+        Assert.Contains(said, state.Text, StringComparison.Ordinal);
+        Assert.Contains("Remove it from the list of watch folders", state.Text, StringComparison.Ordinal);
+    }
+
+    [Theory]
     [InlineData("$Recycle.Bin")]
     [InlineData("$RECYCLE.BIN")]
     [InlineData("RECYCLER")]
