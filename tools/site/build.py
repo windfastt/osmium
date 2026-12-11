@@ -38,7 +38,7 @@ SHORT = {
 DATASETS = {
     "mixed-folder": ("Mixed folder", "{mib} MiB, {files} files: license texts, ELF and .NET binaries, PNG and gzip files and "
                      "duplicates, plus four files generated for the test: a CSV, 12-byte telemetry records, a WAV and a BMP."),
-    "windows-app": ("Folder of program files", "{mib} MiB, {files} files: Osmium's own self-contained Windows build, mostly .NET "
+    "windows-app": ("Folder of program files", "{mib} MiB, {files} files: Osmium 0.1.1's self-contained Windows build, mostly .NET "
                     "runtime DLLs (ReadyToRun) and native x64 DLLs and EXEs, the kind of payload an installer ships."),
 }
 # Gallery order and tab labels for screenshot ids (file name without extension and without "-dark").

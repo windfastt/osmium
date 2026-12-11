@@ -48,7 +48,9 @@ In scope:
   it is sent, or a wrong block from a worker that is accepted.
 - **The installer and uninstaller.** Privilege escalation, unsafe file, folder or registry permissions, the firewall
   rule, the PATH change and the Explorer registration.
-- **Local integration.** The named pipe between Explorer and the app, and how settings and the cluster key are stored.
+- **Local integration.** The named pipe between Explorer and the app, the link between the tray process and the window
+  process (a second pipe; each end checks that the other is the program folder's other executable, with the same
+  rights), and how settings and the cluster key are stored.
 
 Documented behavior, not a vulnerability:
 

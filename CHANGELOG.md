@@ -127,10 +127,11 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   with full license texts and copyright lines for ZstdSharp/Zstandard, SharpCompress and its Bouncy Castle notice, the
   code SharpCompress carries from other projects (DotNetZip and zlib, Apache Ant's BZip2 with Ant's NOTICE lines,
   Info-ZIP, UnRAR, PPMd, SharpZipLib's LZW decoder, ADC), the LZMA SDK and its NuGet packaging, System.IO.Hashing, the
-  .NET runtimes and Windows Forms, and Inno Setup) and the bundled .NET runtime's own license and notices
-  (`dotnet-LICENSE.txt`, `dotnet-THIRD-PARTY-NOTICES.txt`). Before, the portable ZIP and the command-line executable
-  shipped no license at all. The notices say which PPMd code serves which format, describe the window's fonts as
-  modified versions, and name the Inno Setup version that builds the installer.
+  .NET runtime, the window's Avalonia, SkiaSharp, HarfBuzzSharp, ANGLE and fonts, the native encoders' LZMA SDK and
+  Zstandard code, and Inno Setup) and the .NET runtime's own license and notices (`dotnet-LICENSE.txt`,
+  `dotnet-THIRD-PARTY-NOTICES.txt`). Before, the portable ZIP and the command-line executable shipped no license at
+  all. The notices say which PPMd code serves which format, describe the window's fonts as modified versions, and name
+  the Inno Setup version that builds the installer.
 - **Installer:** the optional firewall rule also opens UDP 46511, which LAN discovery of cluster workers needs, and
   the firewall rules cover the command-line tool too. An all-users upgrade, also a silent one run as SYSTEM by a
   deployment tool, first asks every signed-in user's Osmium to quit as Exit does; if a file is still in use, setup
@@ -166,11 +167,13 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   right away went to Explorer.
 - **Compress page:** the prompt for a new archive's password now stays open when the two entries do not match, instead
   of closing and reopening.
-- **Keyboard:** Enter in a single-line box beeped and did nothing; it now runs the box's action. The Tune dialog
-  takes Enter and Esc; focus moves into the page after navigating; `&` in names no longer shows as an underline;
-  every list selects all rows with Ctrl+A and copies the selected rows with Ctrl+C (as tab-separated text); on the
-  Compress page, Enter opens the Tune dialog for the selected file, as a double-click does, and Ctrl+V adds files
-  copied in Explorer; Ctrl+1–8 navigate with the numeric keypad's digits too.
+- **Keyboard:** Enter in a single-line box runs its action (the cluster key, the settings search, the rule test path).
+  The Tune dialog takes Enter and Esc, and Ctrl+Enter from any of its boxes; every list selects all rows with Ctrl+A,
+  copies the selected rows with Ctrl+C (as tab-separated text) and opens a row with Enter; on the Compress page, Enter
+  opens the Tune dialog for the selected file, as a double-click does, and Ctrl+V adds files copied in Explorer.
+  Ctrl+1–8 open the pages, also with the numeric keypad's digits, Ctrl+, opens Settings and Ctrl+Q exits, asking first
+  as Exit does. These take Ctrl alone: with Shift or Alt also held (AltGr types characters such as { on many
+  keyboard layouts) a digit no longer switches the page.
 - **Display:** ports and counts no longer show thousands separators ("46,510"). The Tune dialog shows each codec
   parameter with a fitting editor (checkbox, list of choices, sizes such as `64M`) instead of raw numbers. The Rules
   page no longer discards unsaved edits when shown again, and the settings search waits until you stop typing. Sizes
@@ -232,6 +235,61 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   `osmium explain`) is shown line by line, each line capped and at most 5,000 lines.
 
 ### Added
+- **A new window and tray.** The app is two programs in one folder: the tray (`Osmium.App.exe`, with the same name,
+  arguments, Explorer verbs and Start with Windows entry as before) and the window (`Osmium.Window.exe`), which the
+  tray starts when it is needed and which stays for three minutes after it closes, so it opens again at once. Both are
+  compiled to native code and the app no longer ships the .NET Windows Desktop runtime; beside them are the libraries
+  the window draws and shapes text with (`libSkiaSharp.dll`, `libHarfBuzzSharp.dll`, `av_libglesv2.dll`), the licences
+  of its fonts, and the command-line tool with its .NET runtime. The window follows the Windows theme, light or dark.
+  Setup first closes a running Osmium, its window included, and removes what the Windows Forms version shipped and
+  this one does not (its program, the .NET Windows Desktop runtime with its translations, debug symbols).
+- **Archives page:** browses every archive Osmium reads. Archives open in the background with progress and Cancel; the
+  password and protection questions come in order, each defaulting to Cancel. A folder tree sits beside the file list,
+  with a path bar; names sort naturally with folders first, and search covers every name (substring or glob). Extract
+  all, Extract selected and Test run as jobs. A double-click opens one file from a private temporary folder (asking
+  first for programs and scripts); changed copies are listed in one banner and can all be saved, and copies from
+  encrypted archives are kept apart and labelled as not encrypted. Drag and Ctrl+C hand out up to 1,000 files and
+  256 MB. Damaged .osa archives, and a file named .osa that no format recognises, offer Recover files. While a file
+  opens from a password-protected ZIP or 7z archive, its dialog shows "Checking the password" with its progress; dates
+  outside the calendar of the regional setting show in the Gregorian calendar; the planner log is shown line by line,
+  capped. Lists stay fast with 100,000 entries.
+- **Compress page:** choose an .osa archive or a ZIP file; the preview and per-file patches match the job that runs,
+  and a pipeline chosen in the Tune dialog becomes the file's patch. Its analysis follows Threads under Performance,
+  as the job does, at most eight files at once. **Jobs page:** the running job, outcomes and logs (long lines wrap;
+  Copy takes the whole log). **Password dialog:** strength hint, Caps Lock warning, retry line.
+- **Log page:** Osmium's log followed live as it is written (the tray's log, which also holds the window's lines). It
+  keeps the last 2,000 lines and says so once older ones are dropped. Pause holds the list while lines keep arriving;
+  the level choice and the search narrow it; Copy takes the selected lines or every line shown; Save as writes the
+  lines shown through a temporary file, under a suggested name with a Gregorian date under every regional setting;
+  Open log folder. Messages and levels are shown escaped.
+- **Settings page:** a warning banner shows what the last load of the settings file repaired or could not use: a
+  damaged or unreadable file and each value dropped or brought into range (at most twenty, the rest in the log).
+  Screen readers read its whole text and announce it; it goes away once a load has nothing to report. In Watch
+  folders, adding a folder inside or around another asks first, a folder listed twice is refused, and the Watched
+  folders list shows each folder's state.
+- **Cluster page and tray:** while this PC lends itself, the Cluster page shows how many coordinators are connected,
+  how many tasks run and are done and how much was received, and the status line names the coordinators and tasks
+  done; a portable copy says "Portable mode" there. The tray's Extract archive offers every archive type the Archives
+  page opens. Watch folders and Lend this PC say "(not running)" in the tray menu when they should run but do not, and
+  a notification's click opens the job, the Jobs, Cluster or Settings page it is about.
+- **Lab:** closing the window during a Lab run asks first, names the run with any unsaved pages and offers Keep
+  running; the tray's exit question names the run as well.
+- **Opening files and folders:** the window starts Explorer by its full path from the Windows folder, and every file,
+  folder, report, licence or link it opens has the Windows folder as its working folder, so a program started on a
+  file from an archive does not look for its libraries among the archive's other files.
+- **Explorer:** Osmium menu on ZIP, 7z and TAR files; Compress to ZIP (warns that a ZIP is not encrypted); Extract
+  here goes through a staging folder and never scatters files; Extract to uses a safe folder name; a retry prompt
+  after a wrong password. The installer adds Send to ZIP and removes every menu it ever registered.
+- **Encrypt new archives by default** now covers Explorer verbs (asks for a password) and watch folders (they pause,
+  visibly, instead of writing a plain archive).
+- **Jobs:** extract and test every archive type Osmium reads; warnings go into the job log ("Completed with
+  warnings"); jobs run one at a time so their memory never adds up; history and settings are written atomically and a
+  damaged history file no longer stops Osmium; tray texts say what really happened. A paused extraction of any type
+  stops writing until it is resumed, and while the password of a ZIP or 7z archive is checked, extract and test jobs
+  show "Checking the password" with its progress instead of sitting at 0%. Watch folders never miss, repeat or misname
+  a file, say why a folder is paused and recover a failed watcher.
+- **Shortened paths:** a path shortened in the middle is never cut inside a character made of two code units or inside
+  an escape marker; it uses the same cut rule as all other shortened text.
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
   (`a`, `lab`, `tune`, `worker`); `osmium version` names the encoders in use. After Osmium closes unexpectedly while
   compressing, the next session uses the built-in encoders and says why.
@@ -257,8 +315,8 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
 - **Open other archive types from the command line.** `osmium l`, `x`, `t` and `info` work with ZIP, 7z, TAR (also
   .tar.gz/.tgz, .tar.bz2/.tbz2, .tar.xz/.txz and .tar.zst) and single compressed files (.gz, .bz2, .xz, .zst).
   Password-protected ZIP (ZipCrypto and AES) and 7z archives are supported. Archives are recognised by their content,
-  so a renamed file still opens. RAR archives are not supported. The app's Archives page and Explorer menu gain these
-  formats with the new interface.
+  so a renamed file still opens. RAR archives are not supported. The app's Archives page and Explorer menu open them
+  too.
 - **Safe extraction for every format.** Osmium writes only inside the folder you chose, never creates or follows
   links, refuses reserved device names, and renames files whose names Windows does not allow, saying so. It checks
   each file against the checksum the format stores: CRC-32 for ZIP and 7z, the authentication code of AES-encrypted
@@ -368,12 +426,14 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   (`tools/bench`) are in the repository. ROADMAP lists what 0.2.0 is building.
 - **Tools:** `tools/crosscheck.py --only` runs selected tool families and accepts a relative path to Osmium;
   `tools/site/fetch_screenshots.py` imports the screenshots CI renders with the real app.
-- **CI:** tests also run natively on Windows ARM64 (with a CLI round trip on the ARM64 build); a failing test suite
-  on Windows could pass unnoticed when another suite ran after it, now every suite's result counts; the UI self-test
-  does real work on a generated sample folder (analysis, a compression job, the Lab, the Tune dialog) and renders
-  every page and dialog at a fixed size in light and dark; the product page and the settings reference are checked
-  against their generators. A compatibility check builds Osmium 0.1.1 from its tag and has it test and extract
-  archives made by this version, and refuse, writing nothing, those it cannot read.
+- **CI:** every test suite, the tray's and the window's included, also runs natively on Windows ARM64, where the
+  release's ARM64 downloads are checked to be ARM64 code and get the installer tests (upgrades over a running 0.1.1
+  included), the UI self-test and a CLI round trip; a failing test suite on Windows could pass unnoticed when another
+  suite ran after it, now every suite's result counts; the UI self-test runs the tray and the window, does real work
+  on a generated sample folder and renders every page, dialog and tray state at a fixed size in light and dark; the
+  product page and the settings reference are checked against their generators. A compatibility check builds Osmium
+  0.1.1 from its tag and has it test and extract archives made by this version, and refuse, writing nothing, those it
+  cannot read.
 - **Rules files** keep `&`, `<`, `+` and non-ASCII characters readable instead of writing `&`-style escapes.
 - **Compressing:** the check of a new archive now also fails when the archive opens with any warning or its spare
   copies do not check out; such an archive is never kept.
