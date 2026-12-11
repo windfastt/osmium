@@ -14,9 +14,9 @@ carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
 | ZstdSharp.Port | 0.9.1 | Zstandard codec | MIT; includes code ported from Zstandard (BSD-3-Clause) |
 | SharpCompress | 1.0.0 | BZip2 and PPMd codecs; LZMA, LZMA2 and Deflate64 decoders for ZIP, 7z and xz | MIT; includes a Bouncy Castle notice and code under Ms-PL, Apache-2.0, BSD, zlib, Info-ZIP, UnRAR and MIT licenses (see its section) |
 | LZMA-SDK (NuGet package) | 22.1.1 | LZMA codec | MIT (packaging); the LZMA SDK itself is public domain |
+| osmium_native (`osmium_native-<arch>.dll`, in builds that include it) | LZMA SDK 26.06, Zstandard 1.6.0 | Native LZMA and Zstandard encoders | LZMA SDK: public domain; Zstandard: BSD-3-Clause |
 | System.IO.Hashing | 10.0.15 | XXH3, XXH128 and CRC-32 checksums | MIT |
 | .NET runtime (Microsoft.NETCore.App) | 10.0.15 | Runtime, Brotli, Deflate, AES-GCM, ECDH, HKDF | MIT, plus the notices in `dotnet-THIRD-PARTY-NOTICES.txt` |
-| .NET Windows Desktop runtime (Microsoft.WindowsDesktop.App) | 10.0.15 | Windows Forms user interface | MIT, plus the Windows Forms notices below |
 | Inno Setup | 6.7.1 (installer only) | Builds and runs the setup program | Inno Setup License |
 | Avalonia (Avalonia, .Win32, .Skia, .HarfBuzz, .Themes.Fluent, .Remote.Protocol) | 12.2.0 | The window (`Osmium.Window.exe`): controls, layout, Windows platform, drawing and text shaping | MIT |
 | MicroCom.Runtime | 0.11.7 | COM interop used by Avalonia's Windows platform | MIT |
@@ -719,11 +719,76 @@ https://github.com/dotnet/runtime — part of .NET. Licensed under the .NET MIT 
 section. Its third-party notices (which include xxHash) are the .NET runtime notices shipped as
 `dotnet-THIRD-PARTY-NOTICES.txt`.
 
+## osmium_native (LZMA SDK 26.06 and Zstandard 1.6.0)
+
+Osmium's native encoders (`native/README.md`): `osmium_native-x64.dll` or `osmium_native-arm64.dll`, built by Osmium
+from the published upstream sources. A build that includes the library ships it beside the executables; without it,
+Osmium uses its built-in encoders. Osmium's interface layer (`native/src`) is under Osmium's MIT license; the library
+also contains the following code.
+
+### LZMA SDK 26.06 (`LzmaEnc.c`, `LzFind.c`, `LzFindMt.c`, `LzFindOpt.c`, `Threads.c`, `CpuArch.c`, `Alloc.c`)
+
+https://www.7-zip.org/sdk.html — the license section of `DOC/lzma-sdk.txt` of LZMA SDK 26.06:
+
+```
+LZMA SDK is written and placed in the public domain by Igor Pavlov.
+
+Some code in LZMA SDK is based on public domain code from another developers:
+  1) PPMd var.H (2001): Dmitry Shkarin
+  2) SHA-256: Wei Dai (Crypto++ library)
+
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute the
+original LZMA SDK code, either in source code form or as a compiled binary, for
+any purpose, commercial or non-commercial, and by any means.
+
+LZMA SDK code is compatible with open source licenses, for example, you can
+include it to GNU GPL or GNU LGPL code.
+```
+
+### Zstandard 1.6.0 (`lib/common`, `lib/compress`)
+
+https://github.com/facebook/zstd — `LICENSE` of Zstandard 1.6.0. Zstandard is offered under this BSD license or the
+GPLv2; Osmium uses it under the BSD license.
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## .NET runtime 10.0.15 (Microsoft.NETCore.App)
 
-https://github.com/dotnet/runtime — the self-contained downloads include the .NET runtime. Its license is shipped as
-`dotnet-LICENSE.txt` and its third-party notices (zlib-ng, Brotli, MsQuic, xxHash and others) as
-`dotnet-THIRD-PARTY-NOTICES.txt`.
+https://github.com/dotnet/runtime — the command-line tool ships the .NET runtime (self-contained), and the tray
+(`Osmium.App.exe`) and the window (`Osmium.Window.exe`) contain the parts of it they use, compiled to native code by
+the .NET native compiler of the same version. Its license is shipped as `dotnet-LICENSE.txt` and its third-party
+notices (zlib-ng, Brotli, MsQuic, xxHash and others) as `dotnet-THIRD-PARTY-NOTICES.txt`.
 
 ```
 The MIT License (MIT)
@@ -749,58 +814,6 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
-```
-
-## .NET Windows Desktop runtime 10.0.15 (Microsoft.WindowsDesktop.App)
-
-https://github.com/dotnet/winforms and https://github.com/dotnet/wpf — the Windows app uses Windows Forms. Licensed
-under the same .NET MIT license as above.
-
-Windows Forms third-party notices (from https://github.com/dotnet/winforms/blob/main/THIRD-PARTY-NOTICES.TXT):
-
-```
-.NET Core uses third-party libraries or other resources that may be
-distributed under licenses different than the .NET Core software.
-
-In the event that we accidentally failed to list a required notice, please
-bring it to our attention. Post an issue or email us:
-
-           dotnet@microsoft.com
-
-The attached notices are provided for information only.
-
-License notice for Ookie.Dialogs
---------------------------------
-
-http://www.ookii.org/software/dialogs/
-
-Copyright © Sven Groot (Ookii.org) 2009
-All rights reserved.
-
-
-Redistribution and use in source and binary forms, with or without 
-modification, are permitted provided that the following conditions are met:
-
-1) Redistributions of source code must retain the above copyright notice, 
-   this list of conditions and the following disclaimer. 
-2) Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution. 
-3) Neither the name of the ORGANIZATION nor the names of its contributors
-   may be used to endorse or promote products derived from this software
-   without specific prior written permission. 
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
-THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## Inno Setup 6.7.1 (installer only)
