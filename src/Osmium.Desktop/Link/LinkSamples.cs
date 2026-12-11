@@ -78,6 +78,8 @@ public static class LinkSamples
         yield return N(new ForgetPassword(text));
         yield return N(new NotifyRequest(NotifyKind.Warning, text, text, text));
         yield return N(new FingerprintRequest());
+        yield return N(new EncodersRequest());
+        yield return N(new EncodersReply(text));
         yield return N(new SelfTestRequest(text, text));
         yield return N(new TextReply(text));
         yield return N(new ExitAppRequest(true));

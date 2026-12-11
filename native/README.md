@@ -101,22 +101,27 @@ one can replace the other.
 | `native` | Native encoders required: if the library does not load, LZMA and Zstandard compression fail with the reason (used by CI, so a missing library can never pass unnoticed) |
 | `managed` | Built-in encoders; the library is never loaded |
 
-The mode is chosen once per process, before the first compression, and never changes afterwards, so one archive
-never mixes encoders: `NativeEncoders.Configure(mode)` (the app calls it with its setting *Use only the built-in
-encoders* when its first job starts; the command line with `--encoders auto|native|managed`), or else the
-`OSMIUM_ENCODERS` environment variable (`auto`, `native`, `managed`). `Configure` after the first use throws, so a program can never believe a setting applied when it did
-not. Asking which encoders are active (the cluster's engine check, `osmium version`, About) also decides the mode.
+The mode is chosen once per process, before the first compression, and never changes afterwards, so one archive never
+mixes encoders: `NativeEncoders.Configure(mode)` (the app calls it with its setting *Use only the built-in encoders*
+when its first job or its cluster worker starts, whichever comes first, and the window with the jobs' choice before
+its Lab first runs; the command line with `--encoders auto|native|managed`), or else the `OSMIUM_ENCODERS` environment
+variable (`auto`, `native`, `managed`). `Configure` after the first use throws, so a program can never believe a
+setting applied when it did not. Asking which encoders are active (the cluster's engine check, `osmium version`,
+About) also decides the mode.
 
 Everything that compresses with LZMA or Zstandard uses the active encoders: blocks, the planner's trial
 compressions and the archive's index.
 
 ## If Osmium closes while compressing
 
-An access violation in native code ends the whole process, which .NET cannot catch, so every running job is lost.
-The app therefore keeps a small file, `encoding.state` in the user's Local data folder (process id, start time), while
-a native encode runs. If the first job after the next start finds that file from a process that is gone, the app
-uses the built-in encoders until it is restarted, writes the reason in the Log and shows it once in that job's
-warnings. The command line has no such file; there `--encoders managed` chooses the built-in encoders.
+An access violation in native code ends the whole process, which .NET cannot catch, so every running job is lost. The
+app therefore keeps a small file, `encoding.state` in the user's Local data folder (process id, start time), while a
+native encode runs. If, when the app next chooses its encoders (its first job or its cluster worker starting), it
+finds that file from a process that is gone, it uses the built-in encoders until it is restarted, writes the reason in
+the Log and shows it once in the first job's warnings. The window's Lab compresses in the window process: before its
+first run it takes the encoders the jobs use, and it keeps `encoding-window.state` the same way, so a crash there
+makes the Lab use the built-in encoders the next time the window starts. The command line has no such file; there
+`--encoders managed` chooses the built-in encoders.
 
 What an interrupted compression leaves: the archive being written, `<name>.partial-<8 hex digits>`, next to the
 destination. It never has the destination's name, so it is never mistaken for a finished archive, and an existing

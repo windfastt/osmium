@@ -89,6 +89,8 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(ForgetPassword), "forget-password")]
 [JsonDerivedType(typeof(NotifyRequest), "notify")]
 [JsonDerivedType(typeof(FingerprintRequest), "fingerprint")]
+[JsonDerivedType(typeof(EncodersRequest), "encoders")]
+[JsonDerivedType(typeof(EncodersReply), "encoders-reply")]
 [JsonDerivedType(typeof(TextReply), "text")]
 [JsonDerivedType(typeof(ExitAppRequest), "exit-app")]
 [JsonDerivedType(typeof(MayExitRequest), "may-exit")]
@@ -217,6 +219,12 @@ public sealed record RememberPassword(string Path, string Password) : LinkMessag
 public sealed record ForgetPassword(string Path) : LinkMessage;
 public sealed record NotifyRequest(NotifyKind Kind, string Title, string Body, string? Tag) : LinkMessage;
 public sealed record FingerprintRequest : LinkMessage;
+/// <summary>Which LZMA and Zstandard encoders the tray's jobs use, asked before the window's Lab first compresses, so
+/// that it measures what jobs produce.</summary>
+public sealed record EncodersRequest : LinkMessage;
+/// <summary>The answer to <see cref="EncodersRequest"/>: why the jobs use the built-in encoders (the setting, a crash
+/// in a native encoder), or null when they may use the native ones.</summary>
+public sealed record EncodersReply(string? BuiltInReason) : LinkMessage;
 public sealed record TextReply(string Text) : LinkMessage;
 /// <summary>Exit Osmium, asking first when <see cref="Confirm"/> is set (the tray's question names the pages with
 /// unsaved changes).</summary>

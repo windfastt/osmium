@@ -6,6 +6,7 @@ using System.Security.Principal;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Osmium.Core.Serialization;
+using Osmium.Desktop.Jobs;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
 using Osmium.Ui.Host;
@@ -90,6 +91,7 @@ internal static partial class Program
             AppPaths.Override = Path.Combine(Path.GetFullPath(runOut), "data");
         ModuleCheck.CheckThisProcess(trayProcess: false); // its lines reach the tray's log once the window runs
         var host = HostLink.ConnectBeforeUi(connection.Transport!, connection.Mode);
+        host.Encoders = new WindowEncoders(new EncoderChoice(WindowEncoders.DefaultMarkerPath));
         MainWindow.StartOsmium = () => ProgramStarter.Start(ProgramFiles.Tray, "--tray")?.Handle.Dispose();
         App.Startup = desktop =>
         {

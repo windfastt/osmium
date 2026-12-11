@@ -153,19 +153,26 @@ public sealed class JobManager : IDisposable
     /// wait until the settings that choose them have been applied.</summary>
     public event Action? FirstJobStarting;
     private int _firstJobStarted;
-    private int _encodersChosen;
+    private readonly object _encoderLock = new();
+    private volatile bool _encodersChosen;
     private string? _encoderNotice;
 
     /// <summary>
-    /// Chooses the process's encoders from the setting and the crash marker, once; later calls do nothing. The first
-    /// job calls it; so must anything that shows the engine fingerprint before a job ran (About), because reading the
-    /// fingerprint fixes the encoders. A notice about a crash goes into the first job's warnings.
+    /// Chooses the process's encoders from the setting and the crash marker, once; a call while the choice is being
+    /// made waits until it is, and later calls do nothing. The first job calls it; so must anything that shows the
+    /// engine fingerprint before a job ran (About), because reading the fingerprint fixes the encoders. A notice about
+    /// a crash goes into the first job's warnings.
     /// </summary>
     public void ChooseEncoders()
     {
-        if (_encoders is null || Interlocked.Exchange(ref _encodersChosen, 1) != 0) return;
-        try { _encoderNotice = _encoders.Apply(_settings().Compression.BuiltInEncodersOnly); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _encoderNotice = "the encoder choice could not be read: " + e.Message; }
+        if (_encoders is null || _encodersChosen) return;
+        lock (_encoderLock)
+        {
+            if (_encodersChosen) return;
+            try { _encoderNotice = _encoders.Apply(_settings().Compression.BuiltInEncodersOnly); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _encoderNotice = "the encoder choice could not be read: " + e.Message; }
+            finally { _encodersChosen = true; }
+        }
     }
     public event Action<bool>? BusyChanged;
 

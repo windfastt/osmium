@@ -296,6 +296,10 @@ public sealed class HostLink
     /// <summary>Asks the tray process to show a balloon; the click opens what <paramref name="tag"/> names.</summary>
     public void Notify(NotifyKind kind, string title, string body, string? tag) => _ = SendIfConnectedAsync(new NotifyRequest(kind, title, body, tag));
 
+    /// <summary>Chooses the Lab's encoders before its first run, as the tray process chose the jobs' (set by the window
+    /// process at start; null in tests and on an offline host keeps the process's default).</summary>
+    public WindowEncoders? Encoders { get; set; }
+
     /// <summary>The engine fingerprint (computed by the tray process when first asked).</summary>
     public async Task<string> EngineFingerprintAsync()
     {

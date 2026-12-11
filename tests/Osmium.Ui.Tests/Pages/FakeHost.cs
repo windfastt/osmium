@@ -1,3 +1,4 @@
+using Osmium.Desktop.Jobs;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
 using Osmium.Ui.Host;
@@ -79,6 +80,7 @@ internal sealed class FakeHost
                 FindWorkers => new NamesReply(Workers.ToList()),
                 RepairExplorer => new Done(),
                 FingerprintRequest => new TextReply("0000"),
+                EncodersRequest => new EncodersReply(Settings.Compression.BuiltInEncodersOnly ? EncoderChoice.SettingReason : null),
                 _ => null,
             };
             if (reply is not null) await _t.SendAsync(reply with { Id = Interlocked.Increment(ref _id), ReplyTo = m.Id });

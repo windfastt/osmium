@@ -2,10 +2,15 @@ using Avalonia;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Osmium.Core.Codecs.Native;
 using Osmium.Core.Planning;
+using Osmium.Desktop.Jobs;
+using Osmium.Desktop.Link;
 using Osmium.Desktop.Samples;
+using Osmium.Desktop.Settings;
 using Osmium.Ui.Controls;
 using Osmium.Ui.Dialogs;
+using Osmium.Ui.Host;
 using Osmium.Ui.Pages;
 using Osmium.Ui.Pages.Parts;
 using Osmium.Ui.Shell;
@@ -81,6 +86,44 @@ public class ToolPagesTests
             PageShots.ShootClean(w, "page-lab-narrow");
         }
         w.Close();
+    });
+
+    /// <summary>The Lab compresses with the encoders the jobs use: before its first candidate it asks the tray process
+    /// once, and with Use only the built-in encoders on, the built-in encoders are chosen for the window process.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task TheLabUsesTheEncodersTheJobsUse(bool builtInOnly) => Headless.Run(async () =>
+    {
+        string dir = TestFolder.Create("osm-lab-encoders-");
+        var configured = new List<(EncoderMode Mode, string Reason)>();
+        try
+        {
+            var settings = new OsmiumSettings();
+            settings.Compression.BuiltInEncodersOnly = builtInOnly;
+            var fake = new FakeHost(settings);
+            var encoders = new WindowEncoders(new EncoderChoice(Path.Combine(dir, "encoding-window.state"), () => false,
+                (mode, reason) => configured.Add((mode, reason)), (_, _) => false));
+            fake.Link.Encoders = encoders;
+            var w = PageShots.Open(PageNames.Lab, host: fake.Link);
+            var lab = w.Page<LabPage>(PageNames.Lab);
+            lab.SetFile(Tone);
+            lab.SelectProfile("max");
+            var run = lab.RunAsync();
+            await PageShots.Until(() => run.IsCompleted, 120_000);
+            Assert.NotEmpty(lab.Results);
+            Assert.Equal(1, fake.Count<EncodersRequest>());
+            if (builtInOnly) Assert.Equal([(EncoderMode.Managed, EncoderChoice.SettingReason)], configured);
+            else Assert.Empty(configured);
+            await encoders.ChooseAsync(fake.Link); // chosen once for the process
+            Assert.Equal(1, fake.Count<EncodersRequest>());
+            w.Close();
+        }
+        finally
+        {
+            NativeEncoders.NativeEncodeRunning = null;
+            TestFolder.Delete(dir);
+        }
     });
 
     [Fact]

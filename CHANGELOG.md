@@ -292,7 +292,8 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   an escape marker; it uses the same cut rule as all other shortened text.
 - **Use only the built-in encoders** (Settings → Compression) and `--encoders auto|native|managed` on the command line
   (`a`, `lab`, `tune`, `worker`); `osmium version` names the encoders in use. After Osmium closes unexpectedly while
-  compressing, the next session uses the built-in encoders and says why.
+  compressing, the next session uses the built-in encoders and says why. The window's Lab measures with the encoders
+  the jobs use.
 - **Spare copy of the file list and header.** Archives of 1 MiB and more whose file list is small next to their data
   (at most 2 % of it) keep a second copy of their file list and header at the end, which costs the size of the file
   list plus 4 KiB. If the main copy is damaged or unreadable, as with a bad sector, Osmium opens the archive from the

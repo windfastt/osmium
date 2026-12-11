@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Osmium.Core.Codecs.Native;
 using Osmium.Core.Planning;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
@@ -275,6 +276,10 @@ internal sealed class WindowSession
                 // Reading the fingerprint fixes the encoders: they are chosen first (the setting, the crash marker).
                 _host.Jobs.ChooseEncoders();
                 return new TextReply(Desktop.AboutInfo.EngineFingerprint());
+            case EncodersRequest:
+                // The window's Lab compresses with the encoders the jobs use: chosen here first, as for the fingerprint.
+                _host.Jobs.ChooseEncoders();
+                return new EncodersReply(NativeEncoders.Mode == EncoderMode.Managed ? NativeEncoders.StatusMessage : null);
             case ExitAppRequest x:
                 _host.ExitApp(x.Confirm);
                 return null;

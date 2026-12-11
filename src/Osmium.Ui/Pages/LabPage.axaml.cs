@@ -241,6 +241,10 @@ public partial class LabPage : UserControl, IPage, IStopsOnClose
         _progressPipeline.Text = "";
         try
         {
+            // The encoders the jobs use (Use only the built-in encoders, the crash fallback), chosen before anything here
+            // compresses.
+            if (Host.Encoders is { } encoders) await encoders.ChooseAsync(Host);
+            if (run != _runId) return;
             var (an, data, total) = await Task.Run(() =>
             {
                 var a = Sniffer.Analyze(path, profile.SampleWindows);
