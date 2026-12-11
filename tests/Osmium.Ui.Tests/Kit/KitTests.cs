@@ -299,6 +299,44 @@ public class MiddleEllipsisTests
     });
 }
 
+public class MiddleEllipsisCutTests
+{
+    /// <summary>The text when each character is one unit wide and <paramref name="width"/> units fit.</summary>
+    private static string Fit(string full, int width) => MiddleEllipsis.Fit(full, width, t => t.Length);
+
+    [Theory]
+    [InlineData(@"C:\Users\a<U+202E>bcdefgh\report.osa", 25)]
+    [InlineData(@"C:\Users\a<U+202E>bcdefgh\report.osa", 28)]
+    [InlineData(@"C:\Users\a\u001bcdefgh\report.osa", 24)]
+    [InlineData(@"C:\Users\a\u001bcdefgh\report.osa", 26)]
+    [InlineData("abcdefghij<U+E0001>klmnopqrstuvwxyz", 18)]
+    [InlineData("abcdefghijkl<U+202E>mnopqrstuvwxyz", 20)]
+    [InlineData(@"abcdefghij\u001bklmnopqrstuvwxyz", 29)]
+    [InlineData("abcdefg\U0001F600hijklmn", 15)]
+    [InlineData("ab\U0001F600cdefghijklmnopqrstu", 16)]
+    public void NeitherSideOfTheEllipsisCutsAMarkerOrASurrogatePair(string full, int width)
+    {
+        var shown = Fit(full, width);
+        Assert.True(shown.Length <= width, shown);
+        int dot = shown.IndexOf('…', StringComparison.Ordinal);
+        Assert.True(dot >= 0, shown);
+        string head = shown[..dot], tail = shown[(dot + 1)..];
+        Assert.StartsWith(head, full, StringComparison.Ordinal);
+        Assert.EndsWith(tail, full, StringComparison.Ordinal);
+        Assert.True(CutsNothing(full, head.Length), shown);
+        Assert.True(CutsNothing(full, full.Length - tail.Length), shown);
+    }
+
+    /// <summary>A cut at <paramref name="at"/> is between two characters and outside every marker.</summary>
+    private static bool CutsNothing(string full, int at)
+    {
+        if (at > 0 && at < full.Length && char.IsLowSurrogate(full[at])) return false;
+        foreach (System.Text.RegularExpressions.Match m in System.Text.RegularExpressions.Regex.Matches(full, @"\\u[0-9a-f]{4}|<U\+[0-9A-F]{4,6}>"))
+            if (m.Index < at && at < m.Index + m.Length) return false;
+        return true;
+    }
+}
+
 public class LayoutAuditTests
 {
     [Fact]

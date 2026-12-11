@@ -13,7 +13,8 @@ public sealed record ModuleFinding(bool Error, string Path, string Reason)
 /// <summary>
 /// Native libraries load from the exact install folder only. Each loaded module is compared by whole normalised path
 /// (never a prefix: <c>C:\Osmium</c> must not match <c>C:\Osmium-evil</c>): a module whose file name is one the app ships
-/// must be the program folder's file; the tray process must load none of the window's rendering libraries; any other
+/// must be the program folder's file; a module with the name of a System32 library must come from Windows' folder; the
+/// tray process must load none of the window's rendering libraries; any other
 /// module outside Windows' folder (input methods, antivirus or shell extensions) is noted once, never an error.
 /// </summary>
 public static partial class ModuleCheck
@@ -24,11 +25,11 @@ public static partial class ModuleCheck
     /// <summary>The findings for <paramref name="loaded"/> module paths (final paths), given the program folder, the
     /// file names shipped in it, Windows' folder, and the names this process must not load.</summary>
     public static IReadOnlyList<ModuleFinding> Classify(IEnumerable<string> loaded, string programFolder, IEnumerable<string> shipped,
-        string windowsFolder, IEnumerable<string> forbidden)
+        string windowsFolder, IEnumerable<string> forbidden, Func<string, bool>? isSystemName = null)
     {
         var shippedNames = new HashSet<string>(shipped, StringComparer.OrdinalIgnoreCase);
         var forbiddenNames = new HashSet<string>(forbidden, StringComparer.OrdinalIgnoreCase);
-        string windows = Path.TrimEndingDirectorySeparator(Path.GetFullPath(windowsFolder)) + Path.DirectorySeparatorChar;
+        string windows = Path.GetFullPath(windowsFolder);
         var findings = new List<ModuleFinding>();
         foreach (var raw in loaded.Distinct(StringComparer.OrdinalIgnoreCase))
         {
@@ -41,7 +42,9 @@ public static partial class ModuleCheck
                 if (!ProgramFiles.IsWholePath(path, programFolder, name))
                     findings.Add(new ModuleFinding(true, path, "a library Osmium ships, loaded from outside the program folder"));
             }
-            else if (!path.StartsWith(windows, StringComparison.OrdinalIgnoreCase)
+            else if (isSystemName?.Invoke(name) == true && !Archives.PathContainment.IsBelowByName(windows, path))
+                findings.Add(new ModuleFinding(true, path, "a Windows library's name, loaded from outside Windows' folder"));
+            else if (!Archives.PathContainment.IsBelowByName(windows, path)
                 && !string.Equals(Path.GetDirectoryName(path), Path.TrimEndingDirectorySeparator(Path.GetFullPath(programFolder)), StringComparison.OrdinalIgnoreCase))
                 findings.Add(new ModuleFinding(false, path, "loaded by the system from outside Windows' folder"));
         }
@@ -56,7 +59,7 @@ public static partial class ModuleCheck
             ? Directory.EnumerateFiles(ProgramFiles.Folder, "*.dll").Select(Path.GetFileName).OfType<string>().ToList()
             : [];
         var findings = Classify(LoadedModules(), ProgramFiles.Folder, shipped, Environment.GetFolderPath(Environment.SpecialFolder.Windows),
-            trayProcess ? WindowOnly : []);
+            trayProcess ? WindowOnly : [], name => File.Exists(Path.Combine(Environment.SystemDirectory, name)));
         foreach (var f in findings)
             if (f.Error) AppLog.Error("Module check: " + f);
             else AppLog.Info("Module check: " + f);

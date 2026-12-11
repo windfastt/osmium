@@ -14,13 +14,13 @@ namespace Osmium.Ui.Tests.Compress;
 [Collection(nameof(CompressPageTests))]
 public sealed class JobsPageTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-jobs-page-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-jobs-page-");
 
     public JobsPageTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private static MainWindow Open(HostLink host, string theme)
@@ -61,6 +61,20 @@ public sealed class JobsPageTests : IDisposable
         Assert.Contains("chose", log.Text, StringComparison.Ordinal);
         Assert.DoesNotContain(w.GetVisualDescendants().OfType<Avalonia.Controls.Primitives.ScrollBar>(), b => b.IsEffectivelyVisible && b.Orientation == Avalonia.Layout.Orientation.Horizontal);
         w.Close();
+    });
+
+    [Fact]
+    public Task ACompletedJobWithWarningsIsTaggedAsSuchAndNotAsDone() => Headless.Run(() =>
+    {
+        static JobSnapshot Done(int warnings) =>
+            new(Guid.NewGuid(), "old.zip", JobKind.Extract, JobState.Completed, "Done", 1, 1000, 1000, 1000, TimeSpan.FromSeconds(1), null, null, null, null, DateTime.UtcNow, [])
+            { Warnings = warnings };
+        var warned = JobsPage.TagOf(Done(2));
+        Assert.Equal("COMPLETED WITH WARNINGS", warned.Text);
+        Assert.Equal(TagKind.Warning, warned.Kind);
+        var plain = JobsPage.TagOf(Done(0));
+        Assert.Equal("Done", plain.Text);
+        Assert.Equal(TagKind.Success, plain.Kind);
     });
 
     [Theory]

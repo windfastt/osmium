@@ -7,7 +7,8 @@ public interface ITrayEvents
     /// <summary><c>TaskbarCreated</c>: Explorer restarted; the icon is added again.</summary>
     void OnTaskbarCreated();
 
-    /// <summary>The app theme, high contrast or the system colours changed.</summary>
+    /// <summary>The app theme, high contrast, the system colours, the displays or the DPI changed: the menu and the
+    /// frames follow.</summary>
     void OnThemeChanged();
 
     /// <summary><c>WM_QUERYENDSESSION</c> (also Restart Manager's close request): answers yes and starts the clean stop.</summary>
@@ -28,6 +29,9 @@ public interface ITrayEvents
     void OnBalloonGone();
 
     void OnBalloonClicked();
+
+    /// <summary><c>WM_POWERBROADCAST</c> with a resume: the PC woke from sleep or hibernation.</summary>
+    void OnResumed();
 }
 
 /// <summary>
@@ -38,7 +42,11 @@ public static class TrayMessages
 {
     public const uint WM_NULL = 0x0000, WM_QUERYENDSESSION = 0x0011, WM_ENDSESSION = 0x0016, WM_SETTINGCHANGE = 0x001A,
         WM_SYSCOLORCHANGE = 0x0015, WM_THEMECHANGED = 0x031A, WM_CONTEXTMENU = 0x007B, WM_LBUTTONUP = 0x0202,
-        WM_LBUTTONDBLCLK = 0x0203, WM_TIMER = 0x0113, WM_APP = 0x8000;
+        WM_LBUTTONDBLCLK = 0x0203, WM_TIMER = 0x0113, WM_APP = 0x8000, WM_DISPLAYCHANGE = 0x007E, WM_DPICHANGED = 0x02E0,
+        WM_POWERBROADCAST = 0x0218;
+
+    /// <summary><c>WM_POWERBROADCAST</c>'s resume events: after any wake, and after a wake by the user.</summary>
+    public const uint PBT_APMRESUMEAUTOMATIC = 0x0012, PBT_APMRESUMESUSPEND = 0x0007;
 
     public const uint NIN_SELECT = 0x0400, NIN_KEYSELECT = 0x0401, NIN_BALLOONSHOW = 0x0402, NIN_BALLOONHIDE = 0x0403,
         NIN_BALLOONTIMEOUT = 0x0404, NIN_BALLOONUSERCLICK = 0x0405;
@@ -65,9 +73,14 @@ public static class TrayMessages
                 // "ImmersiveColorSet" (light or dark), and SPI_SETHIGHCONTRAST (0x0043) in wParam.
                 if (settingName == "ImmersiveColorSet" || wParam == 0x0043) events.OnThemeChanged();
                 return null;
+            case WM_DISPLAYCHANGE:
+            case WM_DPICHANGED:
             case WM_SYSCOLORCHANGE:
             case WM_THEMECHANGED:
                 events.OnThemeChanged();
+                return null;
+            case WM_POWERBROADCAST:
+                if (wParam is PBT_APMRESUMEAUTOMATIC or PBT_APMRESUMESUSPEND) events.OnResumed();
                 return null;
             case WM_QUERYENDSESSION:
                 return events.OnQueryEndSession() ? 1 : 0;

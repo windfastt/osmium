@@ -15,7 +15,7 @@ namespace Osmium.Desktop.Tests;
 public sealed class EncoderChoiceTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osm-encoders-" + Guid.NewGuid().ToString("N"));
+    private readonly string _dir = TestFolder.Create("osm-encoders-");
     private readonly List<(EncoderMode Mode, string Reason)> _configured = [];
 
     public EncoderChoiceTests() => Directory.CreateDirectory(_dir);
@@ -23,7 +23,7 @@ public sealed class EncoderChoiceTests : IDisposable
     public void Dispose()
     {
         NativeEncoders.NativeEncodeRunning = null;
-        try { Directory.Delete(_dir, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string Marker => Path.Combine(_dir, "local", "encoding.state");
@@ -122,6 +122,36 @@ public sealed class EncoderChoiceTests : IDisposable
         Assert.Equal(["configure", "first job"], order);
         Assert.Contains("warning: " + EncoderChoice.CrashNotice, logs[0]);
         Assert.DoesNotContain("warning: " + EncoderChoice.CrashNotice, logs[1]);
+    }
+
+    [Fact]
+    public async Task ACallWhileTheChoiceIsBeingMadeReturnsOnlyOnceItIsMade()
+    {
+        var s = new OsmiumSettings();
+        s.Compression.BuiltInEncodersOnly = true;
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var order = new List<string>();
+        var choice = new EncoderChoice(Marker, () => false, (m, r) =>
+        {
+            entered.Set();
+            release.Wait(Ct);
+            lock (order) { _configured.Add((m, r)); order.Add("configured"); }
+        }, (_, _) => false);
+        using var jm = new JobManager(() => s, () => new Osmium.Core.Planning.RuleSet(), encoders: choice);
+
+        var first = Task.Run(jm.ChooseEncoders, Ct);
+        Assert.True(entered.Wait(TimeSpan.FromSeconds(30), Ct));   // the first call is inside the choice
+        var second = Task.Run(() => { jm.ChooseEncoders(); lock (order) order.Add("second returned"); }, Ct);
+        // The second call has had every chance to return; it must still be waiting for the first.
+        Assert.NotSame(second, await Task.WhenAny(second, Task.Delay(300, Ct)));
+        release.Set();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(30), Ct);
+
+        Assert.Equal(["configured", "second returned"], order);
+        Assert.Equal([(EncoderMode.Managed, EncoderChoice.SettingReason)], _configured);
+        jm.ChooseEncoders();   // later calls choose nothing again
+        Assert.Single(_configured);
     }
 }
 

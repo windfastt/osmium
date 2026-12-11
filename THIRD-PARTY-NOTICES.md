@@ -4,19 +4,20 @@ Osmium is licensed under the MIT License (see `LICENSE`). Its own code — the O
 filters, the `.osa` container, the planner, the cluster protocol, the command-line tool and the Windows app — is
 original. Osmium CM uses techniques from the PAQ/lpaq family of compressors but contains no code from them.
 
-The Osmium downloads also contain the third-party software listed below, used unmodified. Each entry gives the
-version that ships, where it comes from, its license, and the license text. Every distribution (installer, portable
-ZIP, command-line executable) carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
+The Osmium downloads also contain the third-party software listed below. The libraries, runtimes and Inno Setup are
+used unmodified; the fonts are modified versions (see "Fonts"). Each entry gives the version that ships, where it
+comes from, its license, and the license text. Every distribution (installer, portable ZIP, command-line executable)
+carries this file as `THIRD-PARTY-NOTICES.txt`, and `osmium license` prints it.
 
 | Component | Version | Used for | License |
 |---|---|---|---|
-| ZstdSharp.Port | 0.8.8 | Zstandard codec | MIT; includes code ported from Zstandard (BSD-3-Clause) |
+| ZstdSharp.Port | 0.9.1 | Zstandard codec | MIT; includes code ported from Zstandard (BSD-3-Clause) |
 | SharpCompress | 1.0.0 | BZip2 and PPMd codecs; LZMA, LZMA2 and Deflate64 decoders for ZIP, 7z and xz | MIT; includes a Bouncy Castle notice and code under Ms-PL, Apache-2.0, BSD, zlib, Info-ZIP, UnRAR and MIT licenses (see its section) |
 | LZMA-SDK (NuGet package) | 22.1.1 | LZMA codec | MIT (packaging); the LZMA SDK itself is public domain |
+| osmium_native (`osmium_native-<arch>.dll`, in builds that include it) | LZMA SDK 26.06, Zstandard 1.6.0 | Native LZMA and Zstandard encoders | LZMA SDK: public domain; Zstandard: BSD-3-Clause |
 | System.IO.Hashing | 10.0.15 | XXH3, XXH128 and CRC-32 checksums | MIT |
 | .NET runtime (Microsoft.NETCore.App) | 10.0.15 | Runtime, Brotli, Deflate, AES-GCM, ECDH, HKDF | MIT, plus the notices in `dotnet-THIRD-PARTY-NOTICES.txt` |
-| .NET Windows Desktop runtime (Microsoft.WindowsDesktop.App) | 10.0.15 | Windows Forms user interface | MIT, plus the Windows Forms notices below |
-| Inno Setup | 6 (installer only) | Builds and runs the setup program | Inno Setup License |
+| Inno Setup | 6.7.1 (installer only) | Builds and runs the setup program | Inno Setup License |
 | Avalonia (Avalonia, .Win32, .Skia, .HarfBuzz, .Themes.Fluent, .Remote.Protocol) | 12.2.0 | The window (`Osmium.Window.exe`): controls, layout, Windows platform, drawing and text shaping | MIT |
 | MicroCom.Runtime | 0.11.7 | COM interop used by Avalonia's Windows platform | MIT |
 | SkiaSharp (with `libSkiaSharp.dll`) | 3.119.4 | Drawing in the window | MIT; the native library contains Skia and further components under their own licenses, including the Adobe DNG SDK (see its section) |
@@ -26,7 +27,7 @@ ZIP, command-line executable) carries this file as `THIRD-PARTY-NOTICES.txt`, an
 
 ---
 
-## ZstdSharp.Port 0.8.8
+## ZstdSharp.Port 0.9.1
 
 https://github.com/oleg-st/ZstdSharp — a C# port of Zstandard.
 
@@ -606,11 +607,18 @@ SharpCompress source, applies to all of it. Osmium does not use this code to cre
 
 ### SharpCompress: PPMd (`Compressors/PPMd/I1/`, `Compressors/PPMd/H/`)
 
-`I1/Model.cs`: "This is a port of Dmitry Shkarin's PPMd Variant I Revision 1. Ported by Michael Bone
-(mjbone03@yahoo.com.au)." This is the PPMd codec Osmium uses for 7z/Zip PPMd. `H/` (PPMd variant H, used inside RAR) is
-Dmitry Shkarin's PPMd, through junrar and UnRAR as described in the previous section; UnRAR's acknowledgments
-describe the RAR text algorithm as "based on Dmitry Shkarin PPMII and Dmitry Subbotin carryless rangecoder public domain
-source code". Shkarin's PPMd source is public domain.
+SharpCompress has two PPMd implementations, and Osmium uses both:
+
+- Variant I revision 1 (`I1/`) serves Osmium's own `.osa` method `ppmd` (compressing and decompressing) and PPMd in
+  ZIP archives (method 98, decompressing). `I1/Model.cs` says: "This is a port of Dmitry Shkarin's PPMd Variant I
+  Revision 1. Ported by Michael Bone (mjbone03@yahoo.com.au)." That is the only statement about its origin: no file in
+  `I1/` carries a copyright notice or a license of its own. The port ships inside SharpCompress, under SharpCompress's
+  MIT license above, and Osmium has no other license for it.
+- Variant H (`H/`) serves PPMd in 7z archives (decompressing): SharpCompress reads 7z's five-byte PPMd properties as
+  variant H with 7-Zip's range decoder. The same code decodes RAR's text compression in SharpCompress's RAR reader,
+  which Osmium does not use. It comes through junrar and UnRAR as described in the previous section; its files carry
+  no notice of their own. UnRAR's acknowledgments (`reference/unrar/acknow.txt`) say: "RAR text compression algorithm
+  is based on Dmitry Shkarin PPMII and Dmitry Subbotin carryless rangecoder public domain source code."
 
 ### SharpCompress: LZW (`Compressors/Lzw/LzwStream.cs`)
 
@@ -711,11 +719,76 @@ https://github.com/dotnet/runtime — part of .NET. Licensed under the .NET MIT 
 section. Its third-party notices (which include xxHash) are the .NET runtime notices shipped as
 `dotnet-THIRD-PARTY-NOTICES.txt`.
 
+## osmium_native (LZMA SDK 26.06 and Zstandard 1.6.0)
+
+Osmium's native encoders (`native/README.md`): `osmium_native-x64.dll` or `osmium_native-arm64.dll`, built by Osmium
+from the published upstream sources. A build that includes the library ships it beside the executables; without it,
+Osmium uses its built-in encoders. Osmium's interface layer (`native/src`) is under Osmium's MIT license; the library
+also contains the following code.
+
+### LZMA SDK 26.06 (`LzmaEnc.c`, `LzFind.c`, `LzFindMt.c`, `LzFindOpt.c`, `Threads.c`, `CpuArch.c`, `Alloc.c`)
+
+https://www.7-zip.org/sdk.html — the license section of `DOC/lzma-sdk.txt` of LZMA SDK 26.06:
+
+```
+LZMA SDK is written and placed in the public domain by Igor Pavlov.
+
+Some code in LZMA SDK is based on public domain code from another developers:
+  1) PPMd var.H (2001): Dmitry Shkarin
+  2) SHA-256: Wei Dai (Crypto++ library)
+
+Anyone is free to copy, modify, publish, use, compile, sell, or distribute the
+original LZMA SDK code, either in source code form or as a compiled binary, for
+any purpose, commercial or non-commercial, and by any means.
+
+LZMA SDK code is compatible with open source licenses, for example, you can
+include it to GNU GPL or GNU LGPL code.
+```
+
+### Zstandard 1.6.0 (`lib/common`, `lib/compress`)
+
+https://github.com/facebook/zstd — `LICENSE` of Zstandard 1.6.0. Zstandard is offered under this BSD license or the
+GPLv2; Osmium uses it under the BSD license.
+
+```
+BSD License
+
+For Zstandard software
+
+Copyright (c) Meta Platforms, Inc. and affiliates. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without modification,
+are permitted provided that the following conditions are met:
+
+ * Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+ * Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+ * Neither the name Facebook, nor Meta, nor the names of its contributors may
+   be used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND
+ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE FOR
+ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+(INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON
+ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+(INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
 ## .NET runtime 10.0.15 (Microsoft.NETCore.App)
 
-https://github.com/dotnet/runtime — the self-contained downloads include the .NET runtime. Its license is shipped as
-`dotnet-LICENSE.txt` and its third-party notices (zlib-ng, Brotli, MsQuic, xxHash and others) as
-`dotnet-THIRD-PARTY-NOTICES.txt`.
+https://github.com/dotnet/runtime — the command-line tool ships the .NET runtime (self-contained), and the tray
+(`Osmium.App.exe`) and the window (`Osmium.Window.exe`) contain the parts of it they use, compiled to native code by
+the .NET native compiler of the same version. Its license is shipped as `dotnet-LICENSE.txt` and its third-party
+notices (zlib-ng, Brotli, MsQuic, xxHash and others) as `dotnet-THIRD-PARTY-NOTICES.txt`.
 
 ```
 The MIT License (MIT)
@@ -743,62 +816,11 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## .NET Windows Desktop runtime 10.0.15 (Microsoft.WindowsDesktop.App)
+## Inno Setup 6.7.1 (installer only)
 
-https://github.com/dotnet/winforms and https://github.com/dotnet/wpf — the Windows app uses Windows Forms. Licensed
-under the same .NET MIT license as above.
-
-Windows Forms third-party notices (from https://github.com/dotnet/winforms/blob/main/THIRD-PARTY-NOTICES.TXT):
-
-```
-.NET Core uses third-party libraries or other resources that may be
-distributed under licenses different than the .NET Core software.
-
-In the event that we accidentally failed to list a required notice, please
-bring it to our attention. Post an issue or email us:
-
-           dotnet@microsoft.com
-
-The attached notices are provided for information only.
-
-License notice for Ookie.Dialogs
---------------------------------
-
-http://www.ookii.org/software/dialogs/
-
-Copyright © Sven Groot (Ookii.org) 2009
-All rights reserved.
-
-
-Redistribution and use in source and binary forms, with or without 
-modification, are permitted provided that the following conditions are met:
-
-1) Redistributions of source code must retain the above copyright notice, 
-   this list of conditions and the following disclaimer. 
-2) Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution. 
-3) Neither the name of the ORGANIZATION nor the names of its contributors
-   may be used to endorse or promote products derived from this software
-   without specific prior written permission. 
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
-ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
-LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
-CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
-SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
-INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
-CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
-ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
-THE POSSIBILITY OF SUCH DAMAGE.
-```
-
-## Inno Setup (installer only)
-
-https://jrsoftware.org/isinfo.php — the Windows installer is built with Inno Setup, and the setup program contains
-Inno Setup's runtime code.
+https://jrsoftware.org/isinfo.php — the Windows installer is built with Inno Setup 6.7.1, and the setup program
+contains Inno Setup's runtime code. The license below is `license.txt` of Inno Setup 6.7.1 (tag `is-6_7_1` of
+https://github.com/jrsoftware/issrc).
 
 ```
 Inno Setup License
@@ -845,8 +867,8 @@ RAR and 7-Zip are trademarks of their respective owners; Deflate64 and ZIP64 are
 is not affiliated with or endorsed by them. Osmium cannot create RAR archives.
 
 The fonts used on the project website (Anybody, Instrument Sans, Martian Mono) are licensed under the SIL Open Font
-License 1.1, with their license files next to them in `docs/fonts/`. The window ships static subsets of them; see
-"Fonts".
+License 1.1, with their license files next to them in `docs/fonts/`. The window ships modified versions of them
+(static instances, subset to Latin); see "Fonts".
 
 ## Avalonia 12.2.0
 
@@ -4327,10 +4349,13 @@ THE SOFTWARE.
 
 ## Fonts
 
-The window shows Osmium's own words in static, Latin-only subsets of three typefaces from the product page, built by
-`tools/fonts` from the google/fonts repository (the commit and hashes are in `tools/fonts/fonts.json`). They are
-modified versions under the SIL Open Font License 1.1 (no Reserved Font Names); each file keeps its copyright notice,
-and its license text ships next to it.
+The window shows Osmium's own words in static, Latin-only versions of three typefaces from the product page, built by
+`tools/fonts` from the variable fonts in the google/fonts repository (the commit and hashes are in
+`tools/fonts/fonts.json`). Each file is a Modified Version in the license's sense: `tools/fonts` made a static
+instance of the variable font at fixed axis coordinates, subset it to the characters the window's own words use, and
+gave it a family name of its own (for example "Anybody Title"). They are distributed under the SIL Open Font License
+1.1 (the fonts have no Reserved Font Names); each file keeps its copyright notice, and its license text ships next to
+it.
 
 ### Anybody (`AnybodyTitle.ttf`, `AnybodyHeading.ttf`)
 

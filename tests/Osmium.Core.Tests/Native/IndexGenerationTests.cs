@@ -60,7 +60,7 @@ public sealed class IndexGenerationTests
         };
         long managedAllocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(index, m.Decode(managed, index.Length, p, CodecContext.None));
-        _out.WriteLine($"{pipeline} on a {index.Length >> 10} KiB index: managed-1 {managed.Length} bytes, " +
+        _out.WriteLine($"{pipeline} on a {index.Length >> 10} KiB index: managed-2 {managed.Length} bytes, " +
                        $"{managedAllocated >> 10} KiB allocated by the managed encoder");
 
         if (NativeEncoders.Status != NativeStatus.Active && NativeEncoders.Mode != EncoderMode.Native) return;
@@ -68,7 +68,7 @@ public sealed class IndexGenerationTests
         var native = m.Encode(index, p, CodecContext.None);
         long nativeManaged = GC.GetAllocatedBytesForCurrentThread() - before;
         Assert.Equal(index, m.Decode(native, index.Length, p, CodecContext.None));
-        _out.WriteLine($"{pipeline}: native-1 {native.Length} bytes, native peak {NativeEncode.LastStats.PeakBytes >> 10} KiB " +
+        _out.WriteLine($"{pipeline}: native-2 {native.Length} bytes, native peak {NativeEncode.LastStats.PeakBytes >> 10} KiB " +
                        $"plus {nativeManaged >> 10} KiB of managed buffers");
     }
 }

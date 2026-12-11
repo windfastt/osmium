@@ -26,6 +26,12 @@ public abstract class OsmiumListColumn(string header, ColumnClass @class, double
     public double Width { get; } = width;
     /// <summary>Whether the header sorts by this column.</summary>
     public abstract bool CanSort { get; }
+
+    /// <summary>The column hides while the list is narrower than this (DIPs); 0 keeps it always.</summary>
+    public double HideBelow { get; init; }
+
+    /// <summary>For the flexible column: the narrowest it gets (DIPs); 0 for no minimum.</summary>
+    public double MinWidth { get; init; }
     internal abstract string TextOf(object row);
     internal abstract int Compare(object a, object b);
     internal abstract Control? CellOf(object row);
@@ -48,7 +54,9 @@ public sealed class OsmiumListColumn<T>(string header, Func<T, string> text, Com
 
 /// <summary>
 /// The kit's virtualised list (it stays fast at 100,000 rows: only the rows on screen have controls, and they are
-/// reused while scrolling): 30-DIP rows, no grid lines, header text in TextSecondary with a sort indicator (a header is
+/// reused while scrolling): 32-DIP rows (30 inside the row's 1-DIP border, which carries the focus outline), no grid lines,
+/// columns that hide below a width the page gives (<see cref="OsmiumListColumn.HideBelow"/>) and a minimum width for
+/// the flexible one, header text in TextSecondary with a sort indicator (a header is
 /// a button: click, Enter or Space sorts by it, and its automation peer has the Invoke pattern), numbers right-aligned,
 /// one flexible column taking the spare width, selection in Accent at about an eighth over Card with the text colour
 /// unchanged, hover Subtle. Ctrl+A selects all and Ctrl+C copies the selected rows' text (<see cref="RowText"/>, by
@@ -103,7 +111,7 @@ public sealed class OsmiumList : UserControl
     public IReadOnlyList<OsmiumListColumn> Columns
     {
         get => _columns;
-        set { _columns = value; BuildHeader(); Refresh(); }
+        set { _columns = value; _layoutVersion++; _shownKey = ""; BuildHeader(); Refresh(); }
     }
 
     /// <summary>The rows; a collection that raises change notifications is followed.</summary>
@@ -226,8 +234,34 @@ public sealed class OsmiumList : UserControl
         if (_empty is not null) _empty.IsVisible = _rows.Count == 0;
     }
 
-    internal ColumnDefinitions Definitions() =>
-        new(string.Join(',', _columns.Select(c => c.Class == ColumnClass.Flex ? "*" : c.Width.ToString(System.Globalization.CultureInfo.InvariantCulture))));
+    internal ColumnDefinitions Definitions()
+    {
+        var d = new ColumnDefinitions();
+        foreach (var c in _columns)
+            d.Add(!Shown(c) ? new ColumnDefinition(0, GridUnitType.Pixel)
+                : c.Class == ColumnClass.Flex ? new ColumnDefinition(1, GridUnitType.Star) { MinWidth = c.MinWidth }
+                : new ColumnDefinition(c.Width, GridUnitType.Pixel));
+        return d;
+    }
+
+    /// <summary>Whether a column shows at the list's current width.</summary>
+    internal bool Shown(OsmiumListColumn c) => c.HideBelow <= 0 || Bounds.Width <= 0 || Bounds.Width >= c.HideBelow;
+
+    /// <summary>Changes each time the set of shown columns changes; rows rebuild their cells when theirs is older.</summary>
+    private int _layoutVersion;
+    private string _shownKey = "";
+    private readonly HashSet<OsmiumListRow> _rowControls = [];
+
+    protected override void OnSizeChanged(SizeChangedEventArgs e)
+    {
+        base.OnSizeChanged(e);
+        string key = string.Concat(_columns.Select(c => Shown(c) ? '1' : '0'));
+        if (key == _shownKey) return;
+        _shownKey = key;
+        _layoutVersion++;
+        BuildHeader();
+        foreach (var row in _rowControls) row.Refill();
+    }
 
     private void BuildHeader()
     {
@@ -252,22 +286,27 @@ public sealed class OsmiumList : UserControl
             AutomationProperties.SetName(b, column.Header);
             AutomationProperties.SetHelpText(b, sorted ? (SortDescending ? "sorted, descending" : "sorted, ascending") : column.CanSort ? "sorts by this column" : "");
             b.Click += (_, _) => SortBy(column);
+            b.IsVisible = Shown(column);
             Grid.SetColumn(b, i);
             _header.Children.Add(b);
         }
     }
 
     /// <summary>One row's control, reused for whichever row scrolls into view.</summary>
-    private sealed class OsmiumListRow : Grid
+    private sealed class OsmiumListRow : Grid, IListRow
     {
         private readonly OsmiumList _owner;
-        private ColumnDefinitions? _built;
+        private int _builtVersion = -1;
 
         public OsmiumListRow(OsmiumList owner)
         {
             _owner = owner;
             Height = 30;
+            owner._rowControls.Add(this);
         }
+
+        /// <summary>The shown columns changed: the cells are built again.</summary>
+        internal void Refill() => Fill();
 
         protected override void OnDataContextChanged(EventArgs e)
         {
@@ -279,11 +318,16 @@ public sealed class OsmiumList : UserControl
         {
             Children.Clear();
             if (DataContext is not { } row) return;
-            if (!ReferenceEquals(_built, ColumnDefinitions)) { ColumnDefinitions = _owner.Definitions(); _built = ColumnDefinitions; }
+            if (_builtVersion != _owner._layoutVersion || ColumnDefinitions.Count != _owner._columns.Count)
+            {
+                ColumnDefinitions = _owner.Definitions();
+                _builtVersion = _owner._layoutVersion;
+            }
             var columns = _owner._columns;
             for (int i = 0; i < columns.Count; i++)
             {
                 var column = columns[i];
+                if (!_owner.Shown(column)) continue;
                 string text = column.TextOf(row);
                 Control cell = column.CellOf(row) ?? new TextBlock
                 {

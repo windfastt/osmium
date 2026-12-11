@@ -9,13 +9,13 @@ namespace Osmium.Cli.Tests;
 [Collection(ConsoleCollection.Name)]
 public sealed class ForeignFormatTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-cli-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-cli-");
 
     public ForeignFormatTests() => Directory.CreateDirectory(_dir);
 
     public void Dispose()
     {
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);
@@ -37,6 +37,45 @@ public sealed class ForeignFormatTests : IDisposable
             s.Write(Encoding.UTF8.GetBytes(text));
         }
         return path;
+    }
+
+    [Fact]
+    public async Task ATarWithADotRootFolderExtractsItsOneFileAndSucceeds()
+    {
+        string path = P("dot.tar");
+        using (var f = File.Create(path))
+        using (var w = new TarWriter(f, TarEntryFormat.Ustar))
+        {
+            w.WriteEntry(new UstarTarEntry(TarEntryType.Directory, "./"));
+            w.WriteEntry(new UstarTarEntry(TarEntryType.RegularFile, "./hello.txt") { DataStream = new MemoryStream("hello"u8.ToArray()) });
+        }
+        var r = await CliRunner.RunAsync(["x", path, P("out"), "-q"]);
+        Assert.True(r.ExitCode == 0, r.Error);
+        Assert.Equal("hello", File.ReadAllText(P("out", "hello.txt")));
+        Assert.Single(Directory.GetFileSystemEntries(P("out")));
+    }
+
+    [Fact]
+    public async Task ListingADateOutsideTheCalendarOfTheRegionalSettingWorks()
+    {
+        string path = P("dates.tar");
+        using (var f = File.Create(path))
+        using (var w = new TarWriter(f, TarEntryFormat.Pax))
+            foreach (var (name, year) in new[] { ("old.txt", 1850), ("late.txt", 2100) })
+            {
+                var entry = new PaxTarEntry(TarEntryType.RegularFile, name) { ModificationTime = new DateTimeOffset(year, 6, 1, 12, 0, 0, TimeSpan.Zero) };
+                entry.DataStream = new MemoryStream("x"u8.ToArray());
+                w.WriteEntry(entry);
+            }
+        // Arabic (Saudi Arabia) uses the Umm al-Qura calendar, which covers 1900 to 2077 only.
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-SA");
+        CliResult r;
+        try { r = await CliRunner.RunAsync(["l", path]); }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
+        Assert.True(r.ExitCode == 0, r.Error);
+        Assert.Contains("1850-", r.Output);
+        Assert.Contains("2100-", r.Output);
     }
 
     private string TarGz(string name)
@@ -148,6 +187,20 @@ public sealed class ForeignFormatTests : IDisposable
     }
 
     [Fact]
+    public async Task TheCommentIsShownEscapedOnceAndCapped()
+    {
+        string path = Zip("comment.zip", Tree);
+        using (var zip = ZipFile.Open(path, ZipArchiveMode.Update))
+            zip.Comment = "made \u001b[31mred \u200b" + new string('x', 5000);
+        var r = await CliRunner.RunAsync(["info", path]);
+        Assert.Equal(0, r.ExitCode);
+        string line = r.Output.Split('\n').Single(l => l.StartsWith("Comment:", StringComparison.Ordinal)).TrimEnd('\r');
+        Assert.StartsWith("Comment:      made \\u001b[31mred <U+200B>xxx", line);
+        Assert.EndsWith("x…", line);
+        Assert.Equal(14 + Osmium.Core.Text.DisplayText.MetadataMax, line.Length);
+    }
+
+    [Fact]
     public async Task ControlCharactersInNamesAreShownEscaped()
     {
         string path = Zip("esc.zip", [("bad\u001b[2Jname.txt", "x"), ("‮txt.exe", "y")]);
@@ -157,6 +210,25 @@ public sealed class ForeignFormatTests : IDisposable
         Assert.DoesNotContain('‮', r.Output);
         Assert.Contains("bad\\u001b[2Jname.txt", r.Output);
         Assert.Contains("<U+202E>txt.exe", r.Output);
+    }
+
+    [Fact]
+    public async Task AnErrorLineShowsTheEscapedNameOnce()
+    {
+        string path = Zip("crc.zip", [("bad\u001b[2J​name.txt", "some text that will not match its checksum")]);
+        var bytes = File.ReadAllBytes(path);
+        for (int i = 0; i + 4 <= bytes.Length; i++)
+        {
+            uint sig = BinaryPrimitives.ReadUInt32LittleEndian(bytes.AsSpan(i));
+            if (sig == 0x04034b50) bytes[i + 14] ^= 0xFF;
+            if (sig == 0x02014b50) bytes[i + 16] ^= 0xFF;
+        }
+        File.WriteAllBytes(path, bytes);
+        var r = await CliRunner.RunAsync(["t", path]);
+        Assert.NotEqual(0, r.ExitCode);
+        Assert.Contains("bad\\u001b[2J<U+200B>name.txt", r.Error);
+        Assert.DoesNotContain("u005c", r.Error);
+        Assert.DoesNotContain("<U+003C>", r.Error);
     }
 
     [Fact]
@@ -212,6 +284,9 @@ public sealed class ForeignFormatTests : IDisposable
             if (sig == 0x02014b50) BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(i + 24), 0x7FFFFFFF);
         }
         File.WriteAllBytes(path, bytes);
+        // The 2 GiB claim must reach the expansion rule, not the free-space check that comes first: the destination has
+        // room for it here, whatever this machine's disk has free (--force never lifts the free-space check).
+        using var room = Osmium.Core.Archives.Foreign.FreeSpace.Simulate(_ => (1L << 40, 1L << 40));
         // The message formats its number for the user's culture; this test reads it in a fixed one.
         var culture = System.Globalization.CultureInfo.CurrentCulture;
         System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.InvariantCulture;

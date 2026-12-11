@@ -7,7 +7,7 @@
 # encoder generation (see README.md, "Upgrading an upstream library"); a hash is never "just bumped".
 
 lzma-sdk 26.06 https://github.com/ip7z/7zip/releases/download/26.06/lzma2606.7z 1d9da340870b12712e9068be178a4436fbad785486b62aed6e2aa88ea1e3bb65 1784871 26.06 d3296e39e1f1f92c7b41c0c3848e65640428d42d
-zstd 1.5.7 https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.tar.gz eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3 2434947 v1.5.7 f8745da6ff1ad1e7bab384bd1f9d742439278e99
+zstd 1.6.0 https://github.com/facebook/zstd/releases/download/v1.6.0/zstd-1.6.0.tar.gz 2ba599ae2a257976278e7e71e998433a387bfd18aa7b78678229fd5d84f5e9b8 2564432 v1.6.0 916e8e70b33317d469a41ee837e47317807815c8
 
 # ---------------------------------------------------------------------------------------------------------------------
 # How the pins were checked (2026-11-26)
@@ -23,17 +23,25 @@ zstd 1.5.7 https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.
 #   - Change notes: 26.02 to 26.04 "some bugs and vulnerabilities were fixed", 26.05 minor changes, 26.06 concerns
 #     split files in the 7-Zip program only.
 #
-# zstd 1.5.7 (lib/zstd.h: ZSTD_VERSION 1.5.7; released 2025-02-19)
-#   - The release's own zstd-1.5.7.tar.gz.sha256 gives the same SHA-256.
-#   - Signature: zstd-1.5.7.tar.gz.sig from the same release, made 2025-02-19 by
+# zstd 1.6.0 (lib/zstd.h: ZSTD_VERSION 1.6.0; released 2026-11-23, 10 days before the pin on 2026-12-03; the 14 days
+# of "Upgrading an upstream library" end on 2026-12-07)
+#   - The release's own zstd-1.6.0.tar.gz.sha256 gives the same SHA-256.
+#   - Signature: zstd-1.6.0.tar.gz.sig from the same release, made 2026-11-23 by
 #       4EF4 AC63 455F C9F4 545D  9B7D EF8F E995 28B5 2FFD  "Zstandard Release Signing Key <signing@zstd.net>"
-#     The key was fetched from keyserver.ubuntu.com, and the same fingerprint is pinned independently by Arch
-#     Linux's zstd package (validpgpkeys in its PKGBUILD); gpgv reports a good signature over the archive.
-#   - Git: tag v1.5.7 of https://github.com/facebook/zstd is tag object ac66b19e6bd6b83238bf008eecc1298105298532 on
-#     commit f8745da6ff1ad1e7bab384bd1f9d742439278e99; lib/common, lib/compress, lib/zstd.h and lib/zstd_errors.h
-#     (56 files) are byte-identical to the tag.
-#   - zstd 1.6.0 (2026-11-23) is not pinned: a release is pinned only once it is at least 14 days old and its notes
-#     are read.
+#     the fingerprint pinned for 1.5.7 (fetched again from keyserver.ubuntu.com); gpg reports a good signature over
+#     the archive.
+#   - Git: tag v1.6.0 of https://github.com/facebook/zstd is tag object f51e6be603b4a801bff221f18929e93bd8d0eff5 on
+#     commit 916e8e70b33317d469a41ee837e47317807815c8; lib/common, lib/compress, lib/decompress, lib/zstd.h,
+#     lib/zstd_errors.h and LICENSE are byte-identical to the tag. LICENSE is unchanged since 1.5.7.
+#   - Compiled files: the same list as 1.5.7, plus the new header lib/common/bmi2.h.
+#   - Change notes (CHANGELOG, v1.6.0) that touch compiled code: the out-of-bounds read with ZSTD_c_stableInBuffer
+#     after an abandoned frame or a changed input buffer (#4943; the library uses one context per call and never
+#     abandons or resumes a frame), less memory with long-distance matching and small windows (#4626), the
+#     custom-allocator crash (#4613), and the decoder fix for CVE-2026-124851 (#5023, test programs only).
+#
+# zstd 1.5.7, pinned before (2026-11-26) for generation native-1: zstd-1.5.7.tar.gz, SHA-256
+#   eb33e51f49a15e023950cd7825ca74a4a2b43db8354825ac24fc1b7ee09e6fa3, 2434947 bytes, tag v1.5.7 (tag object
+#   ac66b19e6bd6b83238bf008eecc1298105298532) on commit f8745da6ff1ad1e7bab384bd1f9d742439278e99, checked the same way.
 #
 # Advisories, queried 2026-11-26:
 #   - OSV (api.osv.dev/v1/query): by commit for both pinned commits, zstd as GIT v1.5.7, Debian, Ubuntu and Alpine
@@ -57,8 +65,8 @@ zstd 1.5.7 https://github.com/facebook/zstd/releases/download/v1.5.7/zstd-1.5.7.
 #     entries past blockSplitCtx.partitions[196] into blockSplitCtx.entropyMetadata, inside the compression
 #     context. With DEBUGLEVEL 0 nothing reads that field before it is rewritten, so output and state are not
 #     affected; the build never defines DEBUGLEVEL (check_sources.py). The managed ZstdSharp 0.8.8 encoder has the
-#     same code. Fixed in 1.6.0.
+#     same code. Fixed in 1.6.0 (native-2) and in ZstdSharp 0.9.1 (managed-2).
 #   - 3f8f9b3f8 "NULL pointer dereference in ZSTD_customCalloc when a custom allocator fails": reached only through
 #     ZSTD_createCCtxParams, thread pools and zstdmt, which the library never calls (check_sources.py).
 #   - cf2bae0bf "preserve the reset LDM gear hash": a compression-ratio fix that changes LDM output; no safety
-#     effect.
+#     effect. In 1.6.0.

@@ -1,4 +1,5 @@
 using Osmium.Core.Analysis;
+using Osmium.Core.Pipeline;
 using Osmium.Core.Planning;
 using Osmium.Desktop.Ipc;
 using Osmium.Desktop.Jobs;
@@ -9,13 +10,13 @@ namespace Osmium.Desktop.Tests;
 /// <summary>New archives' names, and the Compress page's preview computed as the job computes it.</summary>
 public sealed class ArchiveNameTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-names-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-names-");
 
     public ArchiveNameTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private string File(params string[] segments)
@@ -24,6 +25,24 @@ public sealed class ArchiveNameTests : IDisposable
         Directory.CreateDirectory(Path.GetDirectoryName(p)!);
         System.IO.File.WriteAllText(p, "x");
         return p;
+    }
+
+    [Fact]
+    public void TheDatedNameUsesTheGregorianCalendarUnderEveryRegionalSetting()
+    {
+        string a = File("one", "a.txt"), b = File("two", "b.txt");
+        var culture = System.Globalization.CultureInfo.CurrentCulture;
+        try
+        {
+            System.Globalization.CultureInfo.CurrentCulture = System.Globalization.CultureInfo.GetCultureInfo("ar-SA");
+            int year = DateTime.Now.Year;
+            Assert.StartsWith($"Archive {year}-", Path.GetFileName(InvocationCoalescer.ArchiveNameFor([a, b], ".osa")));
+            string settings = Path.Combine(_root, "settings.json");
+            System.IO.File.WriteAllText(settings, "{ not json");
+            new SettingsStore(settings).Load();
+            Assert.StartsWith($"settings.json.bad-{year}", Path.GetFileName(Assert.Single(Directory.GetFiles(_root, "settings.json.bad-*"))));
+        }
+        finally { System.Globalization.CultureInfo.CurrentCulture = culture; }
     }
 
     [Fact]
@@ -76,7 +95,7 @@ public sealed class ArchiveNameTests : IDisposable
 
     private static FileAnalysis Analyse(string text)
     {
-        string p = Path.Combine(Path.GetTempPath(), "osm-preview-" + Guid.NewGuid().ToString("N")[..8] + ".txt");
+        string p = Path.Combine(Path.GetTempPath(), "osm-preview-" + Guid.NewGuid().ToString("N") + ".txt");
         System.IO.File.WriteAllText(p, text);
         try { return Sniffer.Analyze(p, 16); }
         finally { System.IO.File.Delete(p); }
@@ -116,6 +135,20 @@ public sealed class ArchiveNameTests : IDisposable
         Assert.Equal(chosen.Order(), previews.Order());
     }
 
+    [Theory]
+    [InlineData(1, 1)]
+    [InlineData(2, 2)]
+    [InlineData(64, 8)]
+    [InlineData(0, -1)] // all logical processors, at most eight
+    public void ThePreviewAnalysesAsManyFilesAtOnceAsTheJobsPlanner(int threads, int expected)
+    {
+        var s = new OsmiumSettings();
+        s.Performance.Threads = threads;
+        if (expected < 0) expected = Math.Clamp(Environment.ProcessorCount, 1, 8);
+        Assert.Equal(expected, CompressPreview.AnalysisDegree(s));
+        Assert.Equal(expected, Planner.AnalysisDegree(JobManager.BuildPlanOptions(s, new JobRequest(), new RuleSet(), null).Threads));
+    }
+
     [Fact]
     public void ARuleOrAPatchShowsInThePlan()
     {
@@ -138,6 +171,51 @@ public sealed class ArchiveNameTests : IDisposable
         var folder = CompressPreview.PatchRule("docs", isFolder: true, "store");
         Assert.True(folder.Matches("docs/deep/x.bin", 1, null));
         Assert.False(folder.Matches("docs2/x.bin", 1, null));
+    }
+
+    [Fact]
+    public void AFilePatchLeavesASameNamedFileInsideAnotherInputAlone()
+    {
+        var a = Analyse("some text");
+        Assert.Equal(["readme.txt", "docs"], CompressPreview.RootNames([Path.Combine(_root, "readme.txt"), Path.Combine(_root, "docs")]));
+        var exclude = CompressPreview.PatchRule("readme.txt", isFolder: false, "exclude");
+        Assert.Equal("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "readme.txt", 10, a, null));
+        Assert.NotEqual("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "docs/readme.txt", 10, a, null));
+    }
+
+    [Fact]
+    public void AFolderPatchLeavesASameNamedFolderInsideAnotherInputAlone()
+    {
+        var a = Analyse("some text");
+        var exclude = CompressPreview.PatchRule("docs", isFolder: true, "exclude");
+        Assert.Equal("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "docs/x", 10, a, null));
+        Assert.NotEqual("Left out by a rule", CompressPreview.PlanText(new OsmiumSettings(), "balanced", [exclude], new RuleSet(), "other/docs/x", 10, a, null));
+    }
+
+    [Fact]
+    public void PatchesOnAListOfInputsHoldToEachInputsArchivePath()
+    {
+        string readme = File("readme.txt");
+        File("docs", "readme.txt");
+        string docs = Path.Combine(_root, "docs");
+        string second = File("b", "readme.txt");
+        File("other", "docs", "x");
+        string other = Path.Combine(_root, "other");
+        var patches = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [readme] = "exclude", [second] = "store", [docs] = "exclude",
+        };
+        var rules = CompressPreview.PatchRules([readme, docs, second, other], patches);
+        Assert.Equal(3, rules.Count);
+        var ruleSet = new RuleSet { Rules = rules };
+        bool LeftOut(string rel) => ruleSet.Resolve(rel, 1, null, MethodRegistry.Default).Exclude;
+        Assert.True(LeftOut("readme.txt"));
+        Assert.True(LeftOut("docs/readme.txt"));
+        Assert.False(LeftOut("readme.txt (2)"));
+        Assert.False(LeftOut("other/docs/x"));
+        Assert.False(LeftOut("other/readme.txt"));
+        Assert.True(rules[2].Matches("readme.txt (2)", 1, null));
+        Assert.False(rules[2].Matches("other/readme.txt (2)", 1, null));
     }
 
     [Theory]

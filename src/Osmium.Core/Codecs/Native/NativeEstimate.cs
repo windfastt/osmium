@@ -16,7 +16,7 @@ internal static class NativeEstimate
     /// tag byte per hash entry instead; for the optimal strategies the 3-byte hash table and the parser's state; the
     /// long-distance tables when they are asked for or zstd turns them on (optimal strategies at window 27 and above),
     /// 2^(window - 4) bytes for fast and dfast, 2^(window - 3) for greedy, lazy and lazy2, 2^(window - 2) for btlazy2 to
-    /// btultra and 2^(window - 1) for btultra2 (as measured with Zstandard 1.5.7); an eighth more and 2 MiB for the
+    /// btultra and 2^(window - 1) for btultra2 (as measured with Zstandard 1.5.7 and 1.6.0); an eighth more and 2 MiB for the
     /// per-block buffers. Blocks of up to 256 KiB use other zstd parameter tables, so for
     /// them every table is counted. The wrapper's bound-sized output comes on top, and the exact-length copy is made
     /// after the library's memory is freed, so the result is the larger of the two plus the output.

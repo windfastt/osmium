@@ -5,13 +5,13 @@ namespace Osmium.Desktop.Tests.Archives;
 /// <summary>Where an archive extracts by default.</summary>
 public sealed class ExtractDestinationTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-dest-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-dest-");
 
     public ExtractDestinationTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     [Theory]
@@ -89,13 +89,13 @@ public sealed class DragLimitsTests
 /// <summary>Whole-path containment.</summary>
 public sealed class PathContainmentTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-contain-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-contain-");
 
     public PathContainmentTests() => Directory.CreateDirectory(Path.Combine(_root, "tmp"));
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private string Tmp => Path.Combine(_root, "tmp");
@@ -118,6 +118,23 @@ public sealed class PathContainmentTests : IDisposable
         Assert.False(PathContainment.IsInside(Tmp, Path.Combine(_root, "tmp-x")));
         Assert.False(PathContainment.IsInside(Tmp, Path.Combine(_root, "tmp-x", "f.txt")));
         Assert.False(PathContainment.IsInside(Tmp, Path.Combine(_root, "tmpx")));
+    }
+
+    [Fact]
+    public void ByNameADriveRootContainsItsPathsAndAFolderNotItsPrefixTwin()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(_root))!;
+        string x = Path.Combine(root, "x");
+        Assert.True(PathContainment.IsBelowByName(root, x));
+        Assert.True(PathContainment.IsBelowByName(root, Path.Combine(x, "a.txt")));
+        Assert.False(PathContainment.IsBelowByName(root, root));
+        Assert.True(PathContainment.IsBelowByName(x, Path.Combine(x, "a.txt")));
+        Assert.True(PathContainment.IsBelowByName(x + Path.DirectorySeparatorChar, Path.Combine(x, "a.txt")));
+        Assert.False(PathContainment.IsBelowByName(x, x));
+        Assert.False(PathContainment.IsBelowByName(x, Path.Combine(root, "x-y")));
+        Assert.False(PathContainment.IsBelowByName(x, Path.Combine(root, "x-y", "a.txt")));
+        Assert.False(PathContainment.IsBelowByName(x, Path.Combine(root, "X", "a.txt"), StringComparison.Ordinal));
+        Assert.True(PathContainment.IsBelowByName(x, Path.Combine(root, "X", "a.txt")));
     }
 
     [Fact]

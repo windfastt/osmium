@@ -67,6 +67,10 @@ public sealed class RuleMatch
     public long? MaxSize { get; set; }
     /// <summary>FileKind or CompatClass names (e.g. "Text", "CodeX86", "Compressed").</summary>
     public string[]? Kinds { get; set; }
+    /// <summary>When true, <see cref="Path"/> and <see cref="Globs"/> name the whole archive path from its first name
+    /// only, never the part below it: a rule for the chosen file "readme.txt" then leaves "docs/readme.txt" alone.
+    /// Unset, they also match below the first name.</summary>
+    public bool? Rooted { get; set; }
 }
 
 public sealed class RuleActions
@@ -109,10 +113,12 @@ public sealed class Rule
 
     public bool NeedsAnalysis => Match.Kinds is { Length: > 0 };
 
-    /// <summary>A rule's path names the whole archive path, or the path below the chosen folder.</summary>
-    private static bool PathMatches(string path, string relPath)
+    /// <summary>A rule's path names the whole archive path, or (unless the rule is rooted) the path below the chosen
+    /// folder.</summary>
+    private static bool PathMatches(string path, string relPath, bool rooted)
     {
         if (string.Equals(path, relPath, StringComparison.OrdinalIgnoreCase)) return true;
+        if (rooted) return false;
         int slash = relPath.IndexOf('/');
         return slash >= 0 && relPath.AsSpan(slash + 1).Equals(path, StringComparison.OrdinalIgnoreCase);
     }
@@ -121,15 +127,18 @@ public sealed class Rule
     {
         if (!Enabled) return false;
         var m = Match;
-        if (m.Path is not null && !PathMatches(Glob.Normalize(m.Path), relPath)) return false;
+        bool rooted = m.Rooted == true;
+        if (m.Path is not null && !PathMatches(Glob.Normalize(m.Path), relPath, rooted)) return false;
         if (m.Globs is { Length: > 0 })
         {
             _globs ??= m.Globs.Select(Glob.ToRegex).ToArray();
-            if (!_globs.Any(g => Glob.IsMatch(g, relPath))) return false;
+            if (!_globs.Any(g => rooted ? g.IsMatch(relPath) : Glob.IsMatch(g, relPath))) return false;
         }
         if (m.Regex is not null)
         {
-            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.NonBacktracking, TimeSpan.FromMilliseconds(100));
+            // No time limit: the engine is linear in the path's length, and a limit counts the wall clock, so on a busy
+            // machine the first match (which builds the matcher's states) could throw instead of answering.
+            _regex ??= new Regex(m.Regex, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.NonBacktracking, Regex.InfiniteMatchTimeout);
             if (!_regex.IsMatch(relPath)) return false;
         }
         if (m.Extensions is { Length: > 0 })
@@ -329,6 +338,7 @@ public sealed class RuleSet
         foreach (var kv in r.Actions.Params ?? [])
         {
             try { ParamValues.ParseNumber(kv.Value); }
+            catch (ValueOutOfRangeException) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is out of range"); }
             catch (Exception) { problems.Add($"{r.Id}: param {kv.Key}: '{kv.Value}' is not a number/size"); }
             if (!kv.Key.Contains('.')) problems.Add($"{r.Id}: param '{kv.Key}' must be method.param (e.g. lzma.dict)");
         }

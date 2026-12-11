@@ -1,7 +1,7 @@
 # osmium_native: native LZMA and Zstandard encoders
 
 `osmium_native` is a small C library that compresses LZMA and Zstandard blocks with the original C code of the
-**LZMA SDK 26.06** (`LzmaEnc`) and of **Zstandard 1.5.7** (`lib/compress`), built by Osmium's CI from the published
+**LZMA SDK 26.06** (`LzmaEnc`) and of **Zstandard 1.6.0** (`lib/compress`), built by Osmium's CI from the published
 upstream sources. Osmium.Core calls it through function pointers. When it is missing, cannot be loaded, or is not
 exactly the file Osmium.Core was built with, Osmium uses its built-in (managed) encoders, as before.
 
@@ -101,22 +101,27 @@ one can replace the other.
 | `native` | Native encoders required: if the library does not load, LZMA and Zstandard compression fail with the reason (used by CI, so a missing library can never pass unnoticed) |
 | `managed` | Built-in encoders; the library is never loaded |
 
-The mode is chosen once per process, before the first compression, and never changes afterwards, so one archive
-never mixes encoders: `NativeEncoders.Configure(mode)` (the app calls it with its setting *Use only the built-in
-encoders* when its first job starts; the command line with `--encoders auto|native|managed`), or else the
-`OSMIUM_ENCODERS` environment variable (`auto`, `native`, `managed`). `Configure` after the first use throws, so a program can never believe a setting applied when it did
-not. Asking which encoders are active (the cluster's engine check, `osmium version`, About) also decides the mode.
+The mode is chosen once per process, before the first compression, and never changes afterwards, so one archive never
+mixes encoders: `NativeEncoders.Configure(mode)` (the app calls it with its setting *Use only the built-in encoders*
+when its first job or its cluster worker starts, whichever comes first, and the window with the jobs' choice before
+its Lab first runs; the command line with `--encoders auto|native|managed`), or else the `OSMIUM_ENCODERS` environment
+variable (`auto`, `native`, `managed`). `Configure` after the first use throws, so a program can never believe a
+setting applied when it did not. Asking which encoders are active (the cluster's engine check, `osmium version`,
+About) also decides the mode.
 
 Everything that compresses with LZMA or Zstandard uses the active encoders: blocks, the planner's trial
 compressions and the archive's index.
 
 ## If Osmium closes while compressing
 
-An access violation in native code ends the whole process, which .NET cannot catch, so every running job is lost.
-The app therefore keeps a small file, `encoding.state` in the user's Local data folder (process id, start time), while
-a native encode runs. If the first job after the next start finds that file from a process that is gone, the app
-uses the built-in encoders until it is restarted, writes the reason in the Log and shows it once in that job's
-warnings. The command line has no such file; there `--encoders managed` chooses the built-in encoders.
+An access violation in native code ends the whole process, which .NET cannot catch, so every running job is lost. The
+app therefore keeps a small file, `encoding.state` in the user's Local data folder (process id, start time), while a
+native encode runs. If, when the app next chooses its encoders (its first job or its cluster worker starting), it
+finds that file from a process that is gone, it uses the built-in encoders until it is restarted, writes the reason in
+the Log and shows it once in the first job's warnings. The window's Lab compresses in the window process: before its
+first run it takes the encoders the jobs use, and it keeps `encoding-window.state` the same way, so a crash there
+makes the Lab use the built-in encoders the next time the window starts. The command line has no such file; there
+`--encoders managed` chooses the built-in encoders.
 
 What an interrupted compression leaves: the archive being written, `<name>.partial-<8 hex digits>`, next to the
 destination. It never has the destination's name, so it is never mistaken for a finished archive, and an existing
@@ -153,10 +158,14 @@ block* is on (the default). With it off, an encoder fault would go unnoticed, as
 
 An encoder generation is a fixed set of encoder implementations and settings with its own golden vectors:
 
-- `managed-1`: the built-in encoders (LZMA SDK for C# 22.1.1, ZstdSharp 0.8.8).
-- `native-1`: this library, LZMA SDK 26.06 and Zstandard 1.5.7, with the settings in `src/osmium_native.c`.
+- `managed-1`: the built-in encoders of Osmium 0.1.1 (LZMA SDK for C# 22.1.1, ZstdSharp 0.8.8).
+- `managed-2`: the built-in encoders (LZMA SDK for C# 22.1.1, ZstdSharp 0.9.1). Only Zstandard with long-distance
+  matching writes other bytes than `managed-1`.
+- `native-1`: this library with LZMA SDK 26.06 and Zstandard 1.5.7 (never shipped).
+- `native-2`: this library, LZMA SDK 26.06 and Zstandard 1.6.0, with the settings in `src/osmium_native.c`. Only
+  Zstandard with long-distance matching writes other bytes than `native-1`.
 
-The two generations write different bytes for the same block (native LZMA blocks are usually slightly smaller;
+The managed and native generations write different bytes for the same block (native LZMA blocks are usually slightly smaller;
 native Zstandard frames record the content size, 3 bytes more), and both decode to the same data with any
 decoder. Within a generation the output never changes, on any platform: the same vectors (small and large) and the
 same 2,000-case sweep per codec must pass on Linux x64, Windows x64 and Windows ARM64, for every Zstandard chunk

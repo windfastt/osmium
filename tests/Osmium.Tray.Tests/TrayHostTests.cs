@@ -17,6 +17,20 @@ public class TrayHostTests
     private static void WaitForJobs(TrayRig rig) =>
         rig.Until(() => rig.Host.Jobs.Snapshot().All(j => !j.IsActive), "the jobs to end");
 
+    /// <summary>Whatever copy runs (installed, portable or unpacked anywhere), starting it writes no Run value and no
+    /// Explorer key: they are written by setup, or when the user changes them in Settings or repairs them.</summary>
+    [Fact]
+    public void StartingWritesNeitherTheRunValueNorExplorerKeys()
+    {
+        using var rig = new TrayRig(s =>
+        {
+            s.General.StartWithWindows = true;
+            s.Integration.ContextMenu = true;
+            s.Integration.FileAssociation = true;
+        });
+        Assert.DoesNotContain(rig.Platform.Calls, c => c == "integration" || c.StartsWith("startup", StringComparison.Ordinal));
+    }
+
     [Fact]
     public void EachVerbReachesTheJobManagerAsToday()
     {
@@ -73,6 +87,90 @@ public class TrayHostTests
         rig.Events.OnBalloonClicked();
         rig.Loop.Pump();
         Assert.Equal("show: Jobs / " + job.Id.ToString("D"), window.Requests[^1]);
+    }
+
+    [Fact]
+    public void AToggleWhileTheSettingsCouldNotBeReadKeepsTheUsersValues()
+    {
+        SettingsStore? store = null;
+        using var rig = new TrayRig(window: new RecordingWindow(), store: folder =>
+        {
+            string file = Path.Combine(folder, "settings.json");
+            var mine = new OsmiumSettings();
+            mine.Compression.Profile = ProfileName.Ultra;
+            mine.General.Theme = ThemeMode.Dark;
+            new SettingsStore(file).Save(mine);
+            store = new SettingsStore(file);
+            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) store.Load();
+            Assert.True(store.Unreadable);
+            return store;
+        });
+        // The lock is gone; the tray still runs on the defaults it had to use. One toggle is saved over the real file.
+        var edit = rig.Host.Settings.Clone();
+        edit.Watch.Enabled = !edit.Watch.Enabled;
+        rig.Host.SaveSettings(edit);
+        var saved = new SettingsStore(store!.Path).Load();
+        Assert.Equal(ProfileName.Ultra, saved.Compression.Profile);
+        Assert.Equal(ThemeMode.Dark, saved.General.Theme);
+        Assert.True(saved.Watch.Enabled);
+        Assert.Equal(ProfileName.Ultra, rig.Host.Settings.Compression.Profile);
+        Assert.True(rig.Host.Settings.Watch.Enabled);
+    }
+
+    [Fact]
+    public void AToggleIsNotSavedWhileTheSettingsStillCannotBeRead()
+    {
+        SettingsStore? store = null;
+        FileStream? held = null;
+        using var rig = new TrayRig(window: new RecordingWindow(), store: folder =>
+        {
+            string file = Path.Combine(folder, "settings.json");
+            var mine = new OsmiumSettings();
+            mine.Compression.Profile = ProfileName.Ultra;
+            new SettingsStore(file).Save(mine);
+            store = new SettingsStore(file);
+            held = new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            store.Load();
+            return store;
+        });
+        try
+        {
+            var item = rig.Host.TrayMenu.Items.Single(i => i.Text == "Default &profile").Submenu!.Single(i => i.Text == "Fast");
+            item.Invoke!();
+            Assert.Contains(rig.Platform.Calls, e => e.StartsWith("error: ", StringComparison.Ordinal) && e.Contains("settings", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal(ProfileName.Balanced, rig.Host.Settings.Compression.Profile);
+        }
+        finally { held!.Dispose(); }
+        Assert.Equal(ProfileName.Ultra, new SettingsStore(store!.Path).Load().Compression.Profile);
+    }
+
+    [Fact]
+    public void AWorkerThatFailsGivesTheBusyStateBack()
+    {
+        using var taken = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Any, 0);
+        taken.Start();
+        int port = ((System.Net.IPEndPoint)taken.LocalEndpoint).Port;
+        using var key = Osmium.Core.Distributed.ClusterKey.Generate();
+        using var rig = new TrayRig(s => { s.Cluster.LendThisPc = true; s.Cluster.ClusterKey = key.ToString(); s.Cluster.WorkerPort = port; },
+            window: new RecordingWindow());
+        rig.Until(() => rig.Host.WorkerError is not null, "the worker to fail");
+        Assert.StartsWith("busy: False", rig.Platform.Calls.Last(e => e.StartsWith("busy: ", StringComparison.Ordinal)), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TurningKeepAwakeOffDuringAJobTakesEffectAtOnce()
+    {
+        using var rig = new TrayRig(window: new RecordingWindow());
+        rig.Host.Jobs.PauseAll(); // the job stays queued
+        rig.Loop.Run(() => rig.Host.HandleBatchAsync(new InvocationBatch("test", null, [In(rig.Folder, "missing.osa")])));
+        Assert.True(rig.Host.Jobs.AnyActive);
+        int before = rig.Platform.Calls.Count;
+        var s = rig.Host.Settings.Clone();
+        s.Performance.KeepAwake = false;
+        rig.Host.SaveSettings(s);
+        Assert.Contains("busy: True keep awake: False", rig.Platform.Calls.Skip(before));
+        rig.Host.Jobs.ResumeAll();
+        WaitForJobs(rig);
     }
 
     [Fact]
@@ -135,6 +233,41 @@ public class TrayHostTests
         Assert.Null(rig.Host.CachedPassword(archive));
         Assert.DoesNotContain(AppLog.Snapshot(), e => e.Message.Contains(secret, StringComparison.Ordinal));
         Assert.DoesNotContain(rig.Icon.Balloons, b => b.Title.Contains(secret, StringComparison.Ordinal) || b.Body.Contains(secret, StringComparison.Ordinal));
+    }
+
+    /// <summary>A damaged rules.json never stops Osmium from starting, and a rule that cannot be used is left out (and
+    /// logged) instead of failing every job it matches.</summary>
+    [Fact]
+    public void ADamagedRulesFileOrAnUnusableRuleNeitherStopsTheTrayNorFailsJobs()
+    {
+        Work.Isolate();
+        string rules = AppPaths.RulesFile;
+        Directory.CreateDirectory(Path.GetDirectoryName(rules)!);
+        try
+        {
+            foreach (var damaged in new[] { "{ \"rules\": [", "{ \"rules\": [ null ] }" })
+            {
+                File.WriteAllText(rules, damaged);
+                AppLog.Reset();
+                using var rig = new TrayRig(window: new RecordingWindow());
+                Assert.Empty(rig.Host.GlobalRules.Rules);
+                Assert.Contains(AppLog.Snapshot(), e => e.Level == "error" && e.Message.StartsWith("rules.json could not be read", StringComparison.Ordinal));
+            }
+
+            File.WriteAllText(rules, """
+                { "rules": [
+                  { "id": "good", "match": { "globs": ["*.txt"] }, "actions": { "pipeline": "store" } },
+                  { "id": "bad", "match": { "globs": ["*.log"] }, "actions": { "pipeline": "no-such-method" } }
+                ] }
+                """);
+            AppLog.Reset();
+            using (var rig = new TrayRig(window: new RecordingWindow()))
+            {
+                Assert.Equal(["good"], rig.Host.GlobalRules.Rules.Select(r => r.Id));
+                Assert.Contains(AppLog.Snapshot(), e => e.Level == "error" && e.Message.StartsWith("rules.json: bad: pipeline", StringComparison.Ordinal));
+            }
+        }
+        finally { File.Delete(rules); }
     }
 
     [Fact]

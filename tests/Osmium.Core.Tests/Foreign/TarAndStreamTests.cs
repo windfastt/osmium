@@ -348,6 +348,14 @@ public class TarAndStreamTests
         }
     }
 
+    /// <summary>.zst files and Zstandard entries in ZIP files are read with the streaming decoder. Before Zstandard
+    /// 1.6.0 it could copy uninitialized memory or stale literals into the output of a crafted frame
+    /// (CVE-2026-124851); the port must be of 1.6.0 or later.</summary>
+    [Fact]
+    public void TheStreamingZstdDecoderIsAPortOfZstandard160OrLater() =>
+        Assert.True(ZstdSharp.Unsafe.Methods.ZSTD_versionNumber() >= 10600,
+            $"ZstdSharp ports Zstandard {ZstdSharp.Unsafe.Methods.ZSTD_versionNumber()}");
+
     [Fact]
     public void ZstdFramesWithoutAChecksumAreUnverified()
     {

@@ -128,4 +128,22 @@ public class RuleMatchTests
         Assert.True(rules.Resolve("game/data/a.pak", 10, null, Reg).Pipeline?.IsStore);
         Assert.Null(rules.Resolve("game/other/a.pak", 10, null, Reg).Pipeline);
     }
+
+    [Fact]
+    public void ARootedRuleNamesTheWholeArchivePathOnly()
+    {
+        var file = new Rule { Match = new RuleMatch { Path = "readme.txt", Rooted = true } };
+        Assert.True(file.Matches("readme.txt", 1, null));
+        Assert.False(file.Matches("docs/readme.txt", 1, null));
+        var folder = new Rule { Match = new RuleMatch { Globs = ["docs/**"], Rooted = true } };
+        Assert.True(folder.Matches("docs/deep/x.bin", 1, null));
+        Assert.False(folder.Matches("other/docs/x", 1, null));
+
+        // Unset, a rule keeps matching below the first name, and rules.json written without it stays as it was.
+        Assert.True(new Rule { Match = new RuleMatch { Path = "readme.txt" } }.Matches("docs/readme.txt", 1, null));
+        Assert.True(new Rule { Match = new RuleMatch { Globs = ["docs/**"] } }.Matches("other/docs/x", 1, null));
+        Assert.DoesNotContain("rooted", new RuleSet { Rules = [new Rule { Match = new RuleMatch { Path = "a" } }] }.ToJson());
+        var parsed = RuleSet.Parse("""{ "rules": [ { "match": { "path": "readme.txt", "rooted": true } } ] }""");
+        Assert.False(parsed.Rules[0].Matches("docs/readme.txt", 1, null));
+    }
 }

@@ -6,7 +6,7 @@ namespace Osmium.Desktop.Tests;
 /// <summary>staging.json after a crash: pending folders, Finish and Leave, and records that must not be trusted.</summary>
 public sealed class StagingRecoveryTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-staging-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-staging-");
     private readonly string _dest;
     private readonly string _file;
     private readonly List<string> _log = [];
@@ -20,7 +20,7 @@ public sealed class StagingRecoveryTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private StagingRecords Records() => new(_file, _log.Add);
@@ -183,6 +183,21 @@ public sealed class StagingRecoveryTests : IDisposable
         File.WriteAllText(keep, "x");
         AssertDroppedAndUntouched(Crafted(staging, _dest), keep);
         Assert.False(StagingRecords.IsInside(staging, _dest));
+    }
+
+    [Fact]
+    public void APathIsInsideADriveRootButNotInsideAPrefixTwin()
+    {
+        string root = Path.GetPathRoot(Path.GetFullPath(_root))!; // "/" here, such as "C:\" on Windows
+        string staging = Path.Combine(root, ExtractTarget.NewStagingName());
+        Assert.True(StagingRecords.IsInside(staging, root));
+        Assert.True(StagingRecords.IsInside(Path.Combine(root, "x", "a.txt"), root));
+        Assert.False(StagingRecords.IsInside(root, root));
+        string x = Path.Combine(root, "x");
+        Assert.True(StagingRecords.IsInside(Path.Combine(x, "a.txt"), x));
+        Assert.False(StagingRecords.IsInside(Path.Combine(root, "x-y", "a.txt"), x));
+        Assert.False(StagingRecords.IsInside(Path.Combine(root, "x-y"), x));
+        Assert.Null(StagingRecords.Problem(new StagingRecord("r", staging, Path.Combine(root, "a.osa"), root, Guid.NewGuid(), DateTime.UtcNow)));
     }
 
     [Fact]

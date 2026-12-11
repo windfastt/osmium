@@ -4,8 +4,9 @@ namespace Osmium.Core.Crypto;
 
 /// <summary>
 /// The key derivation needs more memory than the limit allows (<see cref="LimitBytes"/>; the caller may ask the user
-/// and try again with a limit of <see cref="NeededBytes"/>), or than the system could give
-/// (<see cref="NotEnoughFreeMemory"/>; a higher limit does not help). Raised before the password is used.
+/// and try again with a limit of <see cref="NeededBytes"/>), than this PC has (<see cref="MoreThanThisPcHas"/>), or
+/// than the system could give (<see cref="NotEnoughFreeMemory"/>); in the last two cases a higher limit does not help.
+/// Raised before the password is used.
 /// </summary>
 public sealed class KdfMemoryLimitException : IOException
 {
@@ -14,22 +15,27 @@ public sealed class KdfMemoryLimitException : IOException
         : this($"Checking the password of this archive needs {SizeText.Format(neededBytes)} of memory, more than the {SizeText.Format(limitBytes)} Osmium may use.",
             neededBytes, limitBytes, notEnoughFree: false) { }
 
-    private KdfMemoryLimitException(string message, long neededBytes, long limitBytes, bool notEnoughFree) : base(message)
+    private KdfMemoryLimitException(string message, long neededBytes, long limitBytes, bool notEnoughFree, bool moreThanThisPcHas = false)
+        : base(message)
     {
         NeededBytes = neededBytes;
         LimitBytes = limitBytes;
         NotEnoughFreeMemory = notEnoughFree;
+        MoreThanThisPcHas = moreThanThisPcHas;
     }
 
     public long NeededBytes { get; }
     public long LimitBytes { get; }
     /// <summary>The memory was within the limit, but the system had too little free memory to give it.</summary>
     public bool NotEnoughFreeMemory { get; }
+    /// <summary>Making an archive: the protection needs more memory than this PC has (<see cref="LimitBytes"/> is
+    /// what it has).</summary>
+    public bool MoreThanThisPcHas { get; }
 
     /// <summary>Making an archive: the protection needs more memory than this PC has.</summary>
-    internal static KdfMemoryLimitException MoreThanThisPcHas(long neededBytes, long totalBytes) =>
+    internal static KdfMemoryLimitException MoreThanThisPc(long neededBytes, long totalBytes) =>
         new($"This password protection needs {SizeText.Format(neededBytes)} of memory to make the archive, more than this PC has.",
-            neededBytes, totalBytes, notEnoughFree: false);
+            neededBytes, totalBytes, notEnoughFree: false, moreThanThisPcHas: true);
 
     /// <summary>Making an archive: the protection needs more memory than the configured limit.</summary>
     internal static KdfMemoryLimitException MoreThanTheLimit(long neededBytes, long limitBytes) =>
@@ -45,15 +51,23 @@ public sealed class KdfMemoryLimitException : IOException
 }
 
 /// <summary>
-/// The archive's key derivation asks for more work than any Osmium preset (more than
-/// <see cref="KdfLimits.QuestionWorkKiB"/>). The caller may ask the user and open again with the slow derivation
-/// allowed. Raised before the password is used.
+/// The key derivation asks for more work than any Osmium preset (more than <see cref="KdfLimits.QuestionWorkKiB"/>).
+/// Reading, the caller may ask the user and open again with the slow derivation allowed; making an archive, it is
+/// refused. Raised before the password is used.
 /// </summary>
-public sealed class KdfCostException(KdfParameters parameters)
-    : IOException($"Checking the password of this archive takes more work than any Osmium preset asks for ({parameters.CostText()}). "
-        + "It can take a long time on this PC, and the archive may have been made by modified software.")
+public sealed class KdfCostException : IOException
 {
-    public KdfParameters Parameters { get; } = parameters;
+    public KdfCostException(KdfParameters parameters)
+        : this($"Checking the password of this archive takes more work than any Osmium preset asks for ({parameters.CostText()}). "
+            + "It can take a long time on this PC, and the archive may have been made by modified software.", parameters) { }
+
+    private KdfCostException(string message, KdfParameters parameters) : base(message) => Parameters = parameters;
+
+    public KdfParameters Parameters { get; }
+
+    /// <summary>Making an archive with more work than the strongest preset.</summary>
+    internal static KdfCostException Creating(KdfParameters p) =>
+        new($"This password protection ({p.CostText()}) takes more work than any Osmium preset; Osmium does not make archives with it.", p);
 }
 
 /// <summary>
@@ -97,11 +111,13 @@ public class ModifiedArchiveException : CorruptDataException
 /// <summary>
 /// An encrypted archive holds data outside its protected parts (a plaintext header record, bytes between frames, a
 /// spare copy that differs). Refused unless the caller allows it (<see cref="ProtectionPolicy.AllowWeak"/>, after the
-/// user agreed); then the archive opens and says so in its warnings.
+/// user agreed); then the archive opens and says so in its warnings. It is the only refusal of an encrypted archive
+/// that an override lifts, so it is not a <see cref="ModifiedArchiveException"/>, which nothing lifts; nor is it
+/// damage that a spare copy could stand in for.
 /// </summary>
-public sealed class UnprotectedDataException : ModifiedArchiveException
+public sealed class UnprotectedDataException : CorruptDataException
 {
-    public const string ModifiedMessage = DefaultMessage;
+    public const string ModifiedMessage = ModifiedArchiveException.DefaultMessage;
     public const string MayBeDamageMessage = "This encrypted archive holds data outside its protected parts. It may be damaged, or it may "
         + "have been changed by other software. Nothing was extracted.";
     public const string CopiesDifferMessage = "The header of this encrypted archive and its spare copy differ. It may be damaged, or it may "

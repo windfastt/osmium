@@ -32,6 +32,21 @@ public class ShellContractTests
     });
 
     [Fact]
+    public void KeyboardShortcutsOpenPagesSettingsAndExit()
+    {
+        for (int d = 0; d < 8; d++)
+        {
+            Assert.Equal(PageNames.All[d], MainWindow.ShortcutFor(Avalonia.Input.Key.D1 + d, Avalonia.Input.KeyModifiers.Control));
+            Assert.Equal(PageNames.All[d], MainWindow.ShortcutFor(Avalonia.Input.Key.NumPad1 + d, Avalonia.Input.KeyModifiers.Control));
+        }
+        Assert.Equal(PageNames.Settings, MainWindow.ShortcutFor(Avalonia.Input.Key.OemComma, Avalonia.Input.KeyModifiers.Control));
+        Assert.Equal(MainWindow.ExitShortcut, MainWindow.ShortcutFor(Avalonia.Input.Key.Q, Avalonia.Input.KeyModifiers.Control));
+        Assert.Null(MainWindow.ShortcutFor(Avalonia.Input.Key.D9, Avalonia.Input.KeyModifiers.Control));
+        Assert.Null(MainWindow.ShortcutFor(Avalonia.Input.Key.D1, Avalonia.Input.KeyModifiers.None));
+        Assert.Null(MainWindow.ShortcutFor(Avalonia.Input.Key.Q, Avalonia.Input.KeyModifiers.Control | Avalonia.Input.KeyModifiers.Shift));
+    }
+
+    [Fact]
     public Task TheShellRendersInBothThemes() => Headless.Run(() =>
     {
         foreach (var theme in new[] { Avalonia.Styling.ThemeVariant.Light, Avalonia.Styling.ThemeVariant.Dark })
