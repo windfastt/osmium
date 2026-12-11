@@ -1,3 +1,4 @@
+using Osmium.Core.Codecs.Native;
 using Osmium.Core.Container;
 using Osmium.Core.Distributed;
 using Osmium.Core.Planning;
@@ -61,8 +62,10 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <param name="window">Makes the window process's requests (the real launcher, or a fake in tests).</param>
     /// <param name="historyFile">The job history; null keeps none.</param>
     /// <param name="watchFile">The watch folders' records across runs; null keeps none.</param>
+    /// <param name="encoders">Chooses the encoders when the first job starts, from the setting and the crash marker
+    /// (Use only the built-in encoders); null keeps the process's default (tests).</param>
     public TrayHost(SettingsStore store, OsmiumSettings settings, AppCommand command, string? pipeName, TrayParts parts,
-        Func<TrayHost, IWindow> window, string? historyFile = null, string? watchFile = null)
+        Func<TrayHost, IWindow> window, string? historyFile = null, string? watchFile = null, EncoderChoice? encoders = null)
     {
         _store = store;
         Settings = settings;
@@ -74,10 +77,10 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _balloons = new BalloonQueue(_icon, _loop);
         _coalescer = new InvocationCoalescer(TimeSpan.FromMilliseconds(settings.Integration.CoalesceMs), TimeSpan.FromSeconds(4), clock: () => _loop.Now);
         LoadRules();
-        Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile, _platform.Recycler);
-        // The engine fingerprint names the encoders, and computing it chooses them for the process: it is logged with
-        // the first job, never at start.
-        Jobs.FirstJobStarting += () => AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
+        Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile, _platform.Recycler, encoders);
+        // The engine fingerprint names the encoders, and computing it fixes them for the process: it is logged with the
+        // first job, after the job manager chose them, never at start.
+        Jobs.FirstJobStarting += () => AppLog.Info($"Encoders: {NativeEncoders.Describe()}; engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         Jobs.JobFinished += j => _loop.Post(() => Guard("job", () => OnJobFinished(j)));
         Jobs.BusyChanged += busy => _loop.Post(() => Guard("busy", () => OnBusyChanged(busy)));
         Jobs.PasswordPrompt = AskPassword;
@@ -173,10 +176,17 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <summary>rules.json was saved: the window loads it again where it shows it.</summary>
     public void RulesSaved() => Pushed?.Invoke(new RulesChanged());
 
+    /// <summary>Loads rules.json. A rule that cannot be used (an unknown method, a bad pattern) is left out and logged,
+    /// so it fails no job; a file that cannot be read or parsed leaves no global rules, and Osmium starts all the same.</summary>
     public void LoadRules()
     {
-        try { GlobalRules = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet(); }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException)
+        try
+        {
+            var loaded = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet();
+            GlobalRules = loaded.WithoutInvalid(Osmium.Core.Pipeline.MethodRegistry.Default, out var leftOut);
+            foreach (var problem in leftOut) AppLog.Error("rules.json: " + problem);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or FormatException)
         {
             AppLog.Error("rules.json could not be read: " + e.Message);
             GlobalRules = new RuleSet();
@@ -377,7 +387,10 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         WorkerError = null;
         _platform.SetBusy(true, Settings.Performance.Priority, Jobs.AnyActive && Settings.Performance.KeepAwake); // serving workers runs at the set priority
         _workerWarning = null;
-        AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
+        // The worker encodes with the process's encoders: they are chosen (setting, crash marker) before the fingerprint
+        // fixes them.
+        Jobs.ChooseEncoders();
+        AppLog.Info($"Encoders: {NativeEncoders.Describe()}; engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         _workerCts = new CancellationTokenSource();
         _worker = new WorkerServer(new WorkerOptions
         {

@@ -235,6 +235,41 @@ public class TrayHostTests
         Assert.DoesNotContain(rig.Icon.Balloons, b => b.Title.Contains(secret, StringComparison.Ordinal) || b.Body.Contains(secret, StringComparison.Ordinal));
     }
 
+    /// <summary>A damaged rules.json never stops Osmium from starting, and a rule that cannot be used is left out (and
+    /// logged) instead of failing every job it matches.</summary>
+    [Fact]
+    public void ADamagedRulesFileOrAnUnusableRuleNeitherStopsTheTrayNorFailsJobs()
+    {
+        Work.Isolate();
+        string rules = AppPaths.RulesFile;
+        Directory.CreateDirectory(Path.GetDirectoryName(rules)!);
+        try
+        {
+            foreach (var damaged in new[] { "{ \"rules\": [", "{ \"rules\": [ null ] }" })
+            {
+                File.WriteAllText(rules, damaged);
+                AppLog.Reset();
+                using var rig = new TrayRig(window: new RecordingWindow());
+                Assert.Empty(rig.Host.GlobalRules.Rules);
+                Assert.Contains(AppLog.Snapshot(), e => e.Level == "error" && e.Message.StartsWith("rules.json could not be read", StringComparison.Ordinal));
+            }
+
+            File.WriteAllText(rules, """
+                { "rules": [
+                  { "id": "good", "match": { "globs": ["*.txt"] }, "actions": { "pipeline": "store" } },
+                  { "id": "bad", "match": { "globs": ["*.log"] }, "actions": { "pipeline": "no-such-method" } }
+                ] }
+                """);
+            AppLog.Reset();
+            using (var rig = new TrayRig(window: new RecordingWindow()))
+            {
+                Assert.Equal(["good"], rig.Host.GlobalRules.Rules.Select(r => r.Id));
+                Assert.Contains(AppLog.Snapshot(), e => e.Level == "error" && e.Message.StartsWith("rules.json: bad: pipeline", StringComparison.Ordinal));
+            }
+        }
+        finally { File.Delete(rules); }
+    }
+
     [Fact]
     public void TheEngineFingerprintIsNotComputedAtStartup()
     {

@@ -272,6 +272,8 @@ internal sealed class WindowSession
                 _host.Notify(n.Kind, n.Title, n.Body, n.Tag);
                 return null;
             case FingerprintRequest:
+                // Reading the fingerprint fixes the encoders: they are chosen first (the setting, the crash marker).
+                _host.Jobs.ChooseEncoders();
                 return new TextReply(Desktop.AboutInfo.EngineFingerprint());
             case ExitAppRequest x:
                 _host.ExitApp(x.Confirm);
