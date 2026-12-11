@@ -2,9 +2,10 @@
 .SYNOPSIS
   Installs, upgrades and uninstalls Osmium with its setup program on this Windows machine and checks what each step
   leaves behind: per user, for all users (refused outside Program Files, replacing a per-user copy, with and without
-  the firewall task, into a folder of its own inside Program Files) and silently as SYSTEM while Osmium runs; after each
-  all-users install, that standard users cannot change the installed files. Meant for a disposable machine such as a CI runner: it
-  changes HKCU, HKLM, PATH and the firewall, and removes Osmium at the end.
+  the firewall task, into a folder of its own inside Program Files), silently as SYSTEM while Osmium runs (its tray and
+  window, or a window left alone after its tray ended), and over Osmium 0.1.1 while it runs, per user and as SYSTEM for
+  all users; after each all-users install, that standard users cannot change the installed files. Meant for a
+  disposable machine such as a CI runner: it changes HKCU, HKLM, PATH and the firewall, and removes Osmium at the end.
 .EXAMPLE
   pwsh build/installer-tests.ps1 -Setup artifacts/installer/Osmium-1.2.3-win-x64-setup.exe
 #>
@@ -59,9 +60,32 @@ function Uninstall([string] $dir, [string] $log = (Join-Path $work 'uninstall.lo
     $p = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=`"$log`"" -Wait -PassThru
     Write-Host "  the uninstaller exited with $($p.ExitCode)"
     if ($p.ExitCode -ne 0 -and (Test-Path $log)) { Get-Content $log -Tail 30 | ForEach-Object { Write-Host "    $_" } }
-    for ($i = 0; $p.ExitCode -eq 0 -and $i -lt 30 -and (Test-Path (Join-Path $dir 'Osmium.App.exe')); $i++) { Start-Sleep -Seconds 1 }
+    for ($i = 0; $p.ExitCode -eq 0 -and $i -lt 30 -and ((Test-Path (Join-Path $dir 'Osmium.App.exe')) -or (Test-Path (Join-Path $dir 'Osmium.Window.exe'))); $i++) { Start-Sleep -Seconds 1 }
     $p.ExitCode
 }
+# Starts the tray of $dir as Start with Windows does, then opens its window as a second start does (it forwards "show");
+# returns both processes.
+function StartOsmium([string] $dir) {
+    $tray = Start-Process -FilePath (Join-Path $dir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
+    Start-Sleep -Seconds 5
+    Start-Process -FilePath (Join-Path $dir 'Osmium.App.exe') -Wait | Out-Null
+    $windowPath = Join-Path $dir 'Osmium.Window.exe'
+    $window = $null
+    for ($i = 0; $i -lt 60 -and -not $window; $i++) {
+        $window = Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $windowPath } | Select-Object -First 1
+        if (-not $window) { Start-Sleep -Milliseconds 500 }
+    }
+    Check ($null -ne $window) "the window of $dir opened from its tray"
+    [pscustomobject]@{ Tray = $tray; Window = $window }
+}
+# The program files every install must have: the tray, the window and the command-line tool.
+function HasProgram([string] $dir) {
+    @('Osmium.App.exe', 'Osmium.Window.exe', 'osmium.exe' | Where-Object { -not (Test-Path (Join-Path $dir $_)) }).Count -eq 0
+}
+function NoProgram([string] $dir) {
+    @('Osmium.App.exe', 'Osmium.Window.exe', 'osmium.exe' | Where-Object { Test-Path (Join-Path $dir $_) }).Count -eq 0
+}
+function StopAllOsmium { Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue }
 function RegValue([string] $hive, [string] $key, [string] $name) {
     (Get-ItemProperty "${hive}:\$key" -Name $name -ErrorAction SilentlyContinue).$name
 }
@@ -82,13 +106,13 @@ function RuleProgram($rule) { ($rule | Get-NetFirewallApplicationFilter).Program
 $outside = Join-Path $work 'outside'
 $code = Install 'All users into a folder outside Program Files' @('/ALLUSERS', "/DIR=$outside")
 Check ($code -ne 0) 'setup refuses an all-users folder outside Program Files'
-Check (-not (Test-Path (Join-Path $outside 'Osmium.App.exe'))) 'nothing was installed outside Program Files'
+Check (NoProgram $outside) 'nothing was installed outside Program Files'
 Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no all-users installation was registered'
 
 # 2. Per user, with start-up and PATH; then an upgrade with both turned off.
 $code = Install 'Per user, with start-up and PATH' @('/CURRENTUSER', '/TASKS=startup,contextmenu,assoc,addtopath')
 Check ($code -eq 0) 'the per-user install succeeds'
-Check (Test-Path (Join-Path $perUserDir 'Osmium.App.exe')) 'the per-user install has its files'
+Check (HasProgram $perUserDir) 'the per-user install has its files: the tray, the window and the command-line tool'
 Check (-not (Get-ChildItem $perUserDir -Recurse -Filter *.pdb)) 'no debug symbols are installed'
 Check ($null -ne (RegValue 'HKCU' $uninstallKey 'UninstallString')) 'the per-user install is registered under HKCU'
 Check ($null -eq (RegValue 'HKLM' $runKey 'Osmium')) 'no all-users Run value'
@@ -119,7 +143,7 @@ $code = Install 'All users, replacing the per-user copy' @('/ALLUSERS', '/TASKS=
 if ($uacOff) {
     Check ($code -eq 0) 'the all-users install succeeds'
     Check ($null -eq (RegValue 'HKCU' $uninstallKey 'UninstallString')) 'the per-user installation is gone'
-    Check (-not (Test-Path (Join-Path $perUserDir 'Osmium.App.exe'))) 'the per-user files are gone'
+    Check (NoProgram $perUserDir) 'the per-user files are gone'
     Check ($null -ne (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the all-users install is registered under HKLM'
     Check ($null -eq (RegValue 'HKLM' $runKey 'Osmium')) 'the earlier all-users Run value is gone and none was written'
     Check ((RegValue 'HKCU' $runKey 'Osmium') -like "*$allUsersDir\Osmium.App.exe*") 'the start-up entry is the installing user''s own Run value'
@@ -194,8 +218,7 @@ foreach ($module in $plants.Keys) {
     $body = @("Add-Content -LiteralPath '$marker' '$module was loaded'") + @($plants[$module] | ForEach-Object { "function $_ { Add-Content -LiteralPath '$marker' '$_ was called' }" })
     Set-Content -LiteralPath (Join-Path $folder "$module.psm1") ($body -join "`r`n")
 }
-$tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
-Start-Sleep -Seconds 5
+$running = StartOsmium $allUsersDir
 try {
     $code = Install 'All-users upgrade, elevated, with modules planted in the user''s module folder' @('/ALLUSERS', '/TASKS=contextmenu,assoc')
 } finally {
@@ -203,21 +226,35 @@ try {
 }
 Check ($code -eq 0) 'the elevated upgrade succeeds'
 CheckNoStandardWrite $allUsersDir 'the elevated all-users upgrade'
-Check ($tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ($running.Tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ($null -eq $running.Window -or $running.Window.HasExited) 'its window closed with it'
 Check (-not (Test-Path $marker)) "no planted module was loaded$(if (Test-Path $marker) { ': ' + ((Get-Content $marker) -join '; ') })"
 
 # 6. Silently as SYSTEM while the user's Osmium runs: setup asks it to quit as the user, then upgrades.
-$tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
-Start-Sleep -Seconds 5
+$running = StartOsmium $allUsersDir
 $log = Join-Path $work 'setup-system.log'
 $code = SystemRun 'All-users upgrade, silently as SYSTEM, while Osmium runs' $setupExe '/ALLUSERS /TASKS=contextmenu,assoc' $log
 Check ($code -eq 0) 'the silent install as SYSTEM succeeds'
 CheckNoStandardWrite $allUsersDir 'the silent all-users upgrade as SYSTEM'
-Check (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')) 'the program is in Program Files'
-$system = @(Get-CimInstance Win32_Process -Filter "Name = 'Osmium.App.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq 'SYSTEM' })
+Check (HasProgram $allUsersDir) 'the program is in Program Files'
+$system = @(Get-CimInstance Win32_Process -Filter "Name = 'Osmium.App.exe' OR Name = 'Osmium.Window.exe'" | Where-Object { (Invoke-CimMethod -InputObject $_ -MethodName GetOwner).User -eq 'SYSTEM' })
 Check ($system.Count -eq 0) 'setup started no Osmium as SYSTEM'
-Check ($tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ($running.Tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ($null -eq $running.Window -or $running.Window.HasExited) 'its window closed with it'
 Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Osmium was closed for' -Quiet)) 'the log says whose Osmium was closed and that it starts at the next sign-in'
+
+# 6a. Silently as SYSTEM while only a window runs, its tray having ended (as after a crash): the window holds files in
+# the folder; setup asks it to quit through the tray's --quit, as the user, then upgrades.
+$running = StartOsmium $allUsersDir
+Stop-Process -Id $running.Tray.Id -Force
+Start-Sleep -Seconds 3
+Check ($null -ne $running.Window -and -not $running.Window.HasExited) 'the window outlives its tray'
+$log = Join-Path $work 'setup-system-window-alone.log'
+$code = SystemRun 'All-users upgrade, silently as SYSTEM, while a window runs without its tray' $setupExe '/ALLUSERS /TASKS=contextmenu,assoc' $log
+Check ($code -eq 0) 'the silent install as SYSTEM succeeds while a window runs alone'
+CheckNoStandardWrite $allUsersDir 'the silent all-users upgrade as SYSTEM over a window left alone'
+Check ($null -eq $running.Window -or $running.Window.HasExited) 'the window left alone was asked to quit and did'
+StopAllOsmium
 
 # 6b. Silently as SYSTEM while another program holds a file in the folder: setup stops before changing anything.
 $held = Join-Path $allUsersDir 'osmium.exe'
@@ -225,7 +262,7 @@ $holder = StartHolder $held
 # Each check finds the file in use on its own and names it; Restart Manager also names the process. The open check
 # prints its outcome for the held file.
 $checks = @(
-    @{ Script = 'close-running.ps1'; Arguments = @('-Tray', 'Osmium.App.exe'); Finds = @("in use: $held") },
+    @{ Script = 'close-running.ps1'; Arguments = @('-Tray', 'Osmium.App.exe', '-Window', 'Osmium.Window.exe'); Finds = @("in use: $held") },
     @{ Script = 'files-in-use.ps1'; Arguments = @(); Finds = @("in use: $held", 'used by: ') })
 $env:OSMIUM_CHECK_TRACE = '1'
 try {
@@ -262,15 +299,14 @@ try {
 }
 Check ($code -ne 0) 'the uninstaller stops with a non-zero exit code when a file stays in use'
 Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Uninstall stopped' -Quiet) -and (Select-String -LiteralPath $log -SimpleMatch "in use: $held" -Quiet)) 'the uninstall log says why and names the file in use'
-Check ((Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')) -and (Test-Path $held) -and (Test-Path (Join-Path $allUsersDir 'close-running.ps1'))) 'no program file was deleted'
+Check ((HasProgram $allUsersDir) -and (Test-Path $held) -and (Test-Path (Join-Path $allUsersDir 'close-running.ps1'))) 'no program file was deleted'
 Check ($null -ne (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the installation is still registered'
 Check (Test-Path 'HKLM:\Software\Classes\Osmium.Archive') 'the Explorer keys are still there'
 
 # 8. Uninstall silently as SYSTEM while the user's Osmium runs: it is asked to quit as the user, and nothing is left.
 # The user's Run value that starts this installation goes; another loaded profile's value that starts a different copy
 # stays.
-$tray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
-Start-Sleep -Seconds 5
+$running = StartOsmium $allUsersDir
 Set-ItemProperty "HKCU:\$runKey" -Name Osmium -Value "`"$allUsersDir\Osmium.App.exe`" --tray"
 $otherRun = "Registry::HKEY_USERS\S-1-5-18\$runKey"
 $otherValue = "`"$work\other\Osmium.App.exe`" --tray"
@@ -279,19 +315,20 @@ $hadOther = $null -ne (Get-ItemProperty -LiteralPath $otherRun -Name Osmium -Err
 if (-not $hadOther) { Set-ItemProperty -LiteralPath $otherRun -Name Osmium -Value $otherValue }
 $log = Join-Path $work 'uninstall-system.log'
 $code = SystemRun 'Uninstall, silently as SYSTEM, while Osmium runs' (Join-Path $allUsersDir 'unins000.exe') '' $log
-for ($i = 0; $code -eq 0 -and $i -lt 30 -and (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe')); $i++) { Start-Sleep -Seconds 1 }
+for ($i = 0; $code -eq 0 -and $i -lt 30 -and -not (NoProgram $allUsersDir); $i++) { Start-Sleep -Seconds 1 }
 Check ($code -eq 0) 'the uninstaller as SYSTEM succeeds'
-Check ($tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ($running.Tray.HasExited) 'the user''s Osmium was asked to quit and did'
+Check ($null -eq $running.Window -or $running.Window.HasExited) 'its window closed with it'
 Check ($null -eq (RegValue 'HKCU' $runKey 'Osmium')) 'the user''s Run value that started this installation is gone'
 if (-not $hadOther) {
     Check ((Get-ItemProperty -LiteralPath $otherRun -Name Osmium -ErrorAction SilentlyContinue).Osmium -eq $otherValue) 'a Run value that starts another copy stays'
     Remove-ItemProperty -LiteralPath $otherRun -Name Osmium -ErrorAction SilentlyContinue
 }
-Check (-not (Test-Path (Join-Path $allUsersDir 'Osmium.App.exe'))) 'the program files are gone'
+Check (NoProgram $allUsersDir) 'the program files are gone'
 Check (-not (Test-Path (Join-Path $allUsersDir 'close-running.ps1'))) 'the kept script is gone'
 Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'the installation is no longer registered'
 Check (-not (Test-Path 'HKLM:\Software\Classes\Osmium.Archive')) 'the Explorer keys are gone'
-Get-Process -Name 'Osmium.App' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+StopAllOsmium
 
 # 9. All users into a folder of its own inside Program Files: the same ACLs as the default folder, and the uninstaller
 #    removes it.
@@ -299,16 +336,88 @@ $customDir = Join-Path $env:ProgramFiles 'Osmium installer test'
 Remove-Item -Recurse -Force $customDir -ErrorAction SilentlyContinue
 $code = Install 'All users into a folder of its own inside Program Files' @('/ALLUSERS', "/DIR=`"$customDir`"", '/TASKS=contextmenu')
 Check ($code -eq 0) 'the all-users install into a folder of its own succeeds'
-Check (Test-Path (Join-Path $customDir 'Osmium.App.exe')) 'the program is in that folder'
+Check (HasProgram $customDir) 'the program is in that folder'
 CheckNoStandardWrite $customDir 'the all-users install into a folder of its own'
 if (Test-Path (Join-Path $customDir 'unins000.exe')) {
     $code = Uninstall $customDir
     Check ($code -eq 0) 'the uninstaller of that folder succeeds'
-    Check (-not (Test-Path (Join-Path $customDir 'Osmium.App.exe'))) 'the program files of that folder are gone'
+    Check (NoProgram $customDir) 'the program files of that folder are gone'
 }
 Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no all-users installation is registered at the end'
-Get-Process -Name 'Osmium.App' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+StopAllOsmium
 Remove-Item -Recurse -Force $customDir -ErrorAction SilentlyContinue
+
+# 10. Upgrades over Osmium 0.1.1, the last release whose tray was a Windows Forms program, while its tray runs: per user,
+#     and silently as SYSTEM for all users. Setup closes the old tray first, deletes the files the new version no
+#     longer ships, and Explorer's verbs start the new tray. The 0.1.1 setup is the released file, checked against the
+#     SHA-256 published with it before it runs.
+$previous = Join-Path $work 'Osmium-0.1.1-win-x64-setup.exe'
+$previousSha256 = '688440FE5449382D5448CF66A1A38474FDFB1E42377789445AFB383977012B5E'
+try {
+    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/windfastt/osmium/releases/download/v0.1.1/Osmium-0.1.1-win-x64-setup.exe' -OutFile $previous
+} catch {
+    Write-Host "  could not download the 0.1.1 setup: $($_.Exception.Message)"
+}
+$previousOk = (Test-Path $previous) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $previous).Hash -eq $previousSha256
+Check $previousOk 'the 0.1.1 setup is the released file'
+function InstallPrevious([string] $what, [string[]] $arguments) {
+    Write-Host "== $what"
+    $p = Start-Process -FilePath $previous -ArgumentList (@('/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART') + $arguments) -Wait -PassThru
+    Write-Host "  0.1.1 setup exited with $($p.ExitCode)"
+    $p.ExitCode
+}
+# What an upgrade over 0.1.1 leaves in $dir: the new program, none of the old one's own files or its runtime's
+# translations, and Explorer's verbs of $hive start the new tray.
+function CheckOverPrevious([string] $dir, [string] $hive, $oldTray, [string] $what) {
+    Check ($oldTray.HasExited) "$what`: the running 0.1.1 tray was asked to quit and did"
+    Check (HasProgram $dir) "$what`: the tray, the window and the command-line tool are installed"
+    $stale = @('Osmium.App.dll', 'Osmium.App.runtimeconfig.json', 'System.Windows.Forms.dll', 'Microsoft.VisualBasic.Forms.dll', 'Osmium.Core.pdb' |
+        Where-Object { Test-Path (Join-Path $dir $_) })
+    Check ($stale.Count -eq 0) "$what`: the files 0.1.1 shipped and this version does not are gone ($($stale -join ', '))"
+    $cultures = @('de', 'fr', 'ja', 'zh-Hans' | Where-Object { Test-Path (Join-Path $dir $_) })
+    Check ($cultures.Count -eq 0) "$what`: the old translation folders are gone ($($cultures -join ', '))"
+    Check (-not (Get-ChildItem $dir -Recurse -Filter *.pdb)) "$what`: no debug symbols are left"
+    $open = (Get-ItemProperty -LiteralPath "${hive}:\Software\Classes\Osmium.Archive\shell\open\command" -ErrorAction SilentlyContinue).'(default)'
+    Check ($open -like "`"$dir\Osmium.App.exe`" --shell open*") "$what`: opening an archive from Explorer starts the new tray ($open)"
+}
+if ($previousOk) {
+    Check ($null -eq (RegValue 'HKCU' $uninstallKey 'UninstallString') -and $null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no installation is left before the upgrades over 0.1.1'
+
+    $code = InstallPrevious 'Osmium 0.1.1, per user' @('/CURRENTUSER', '/TASKS=contextmenu,assoc')
+    Check ($code -eq 0 -and (Test-Path (Join-Path $perUserDir 'System.Windows.Forms.dll'))) 'Osmium 0.1.1 is installed per user'
+    $oldTray = Start-Process -FilePath (Join-Path $perUserDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
+    Start-Sleep -Seconds 5
+    $code = Install 'Per-user upgrade over 0.1.1 while its tray runs' @('/CURRENTUSER', '/TASKS=contextmenu,assoc')
+    Check ($code -eq 0) 'the per-user upgrade over 0.1.1 succeeds'
+    if ($uacOff) {
+        CheckOverPrevious $perUserDir 'HKCU' $oldTray 'per user over 0.1.1'
+    } else {
+        Check ($oldTray.HasExited) 'per user over 0.1.1: the running 0.1.1 tray was asked to quit and did'
+        Check (HasProgram $perUserDir) 'per user over 0.1.1: the tray, the window and the command-line tool are installed'
+    }
+    StopAllOsmium
+    $code = Uninstall $perUserDir
+    Check ($code -eq 0 -and (NoProgram $perUserDir)) 'the per-user upgrade over 0.1.1 uninstalls'
+    Check (-not (Test-Path $perUserDir) -or @(Get-ChildItem -LiteralPath $perUserDir -Recurse -File).Count -eq 0) 'the uninstaller leaves no file of the per-user folder'
+
+    $code = InstallPrevious 'Osmium 0.1.1, all users' @('/ALLUSERS', '/TASKS=contextmenu,assoc')
+    Check ($code -eq 0 -and (Test-Path (Join-Path $allUsersDir 'System.Windows.Forms.dll'))) 'Osmium 0.1.1 is installed for all users'
+    $oldTray = Start-Process -FilePath (Join-Path $allUsersDir 'Osmium.App.exe') -ArgumentList '--tray' -PassThru
+    Start-Sleep -Seconds 5
+    $log = Join-Path $work 'setup-system-over-0.1.1.log'
+    $code = SystemRun 'All-users upgrade over 0.1.1, silently as SYSTEM, while its tray runs' $setupExe '/ALLUSERS /TASKS=contextmenu,assoc' $log
+    Check ($code -eq 0) 'the silent all-users upgrade over 0.1.1 as SYSTEM succeeds'
+    CheckNoStandardWrite $allUsersDir 'the silent all-users upgrade over 0.1.1 as SYSTEM'
+    CheckOverPrevious $allUsersDir 'HKLM' $oldTray 'all users over 0.1.1'
+    Check ((Test-Path $log) -and (Select-String -LiteralPath $log -SimpleMatch 'Osmium was closed for' -Quiet)) 'the log says whose 0.1.1 tray was closed'
+    StopAllOsmium
+    $code = Uninstall $allUsersDir
+    Check ($code -eq 0 -and (NoProgram $allUsersDir)) 'the all-users upgrade over 0.1.1 uninstalls'
+    Check (-not (Test-Path $allUsersDir) -or @(Get-ChildItem -LiteralPath $allUsersDir -Recurse -File).Count -eq 0) 'the uninstaller leaves no file of the all-users folder'
+    Check ($null -eq (RegValue 'HKLM' $uninstallKey 'UninstallString')) 'no all-users installation is registered at the end'
+    Check (-not (Test-Path 'HKLM:\Software\Classes\Osmium.Archive')) 'the Explorer keys are gone'
+}
+StopAllOsmium
 
 if ($failures.Count -gt 0) { throw "$($failures.Count) installer check(s) failed:`n$($failures -join "`n")" }
 Write-Host 'All installer checks passed.'

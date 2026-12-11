@@ -1,6 +1,7 @@
 ; Osmium installer (Inno Setup 6.4+). Built by CI:
 ;   ISCC /DAppVersion=1.2.3 /DNumericVersion=1.2.3.0 /DArch=x64 /DRequiredInnoVersion=6.7.1 installer\osmium.iss
-; Expects the co-published App + CLI folder at ..\artifacts\publish\win-<Arch>.
+; Expects the program folder build\publish.ps1 writes at ..\artifacts\publish\win-<Arch>: the tray process and the
+; window (native code), the command-line tool (self-contained) and their notices.
 
 #ifndef AppVersion
   #define AppVersion "0.0.0-dev"
@@ -20,6 +21,9 @@
 ; The tray executable: setup starts it, stops it, registers Explorer verbs with it and opens firewall rules for it.
 ; This is its only mention in the script.
 #define AppExe "Osmium.App.exe"
+; The window process, started by the tray only. Setup never starts it; the checks that close Osmium look for it too,
+; since a window can outlive a tray that crashed (the tray's --quit ends it then).
+#define WindowExe "Osmium.Window.exe"
 #define CliExe "osmium.exe"
 #define SourceDir "..\artifacts\publish\win-" + Arch
 ; Where Windows lists this installation (AppId below, with "_is1"): the same key under HKLM for all users, HKCU per user.
@@ -80,6 +84,87 @@ Name: sendto; Description: "Add Osmium to the ""Send to"" menu"; GroupDescriptio
 Name: addtopath; Description: "Add the 'osmium' command-line tool to PATH"; GroupDescription: "Command line:"; Flags: unchecked
 Name: firewall; Description: "Allow other PCs on private networks to use this PC as a cluster worker (firewall rules for Osmium and the 'osmium' command)"; GroupDescription: "Cluster:"; Flags: unchecked; Check: IsAdminInstallMode
 
+[InstallDelete]
+; Files Osmium 0.1.1 and the earlier Windows Forms builds shipped and this version does not: the app's own assemblies,
+; their debug symbols and the Windows Desktop runtime with its translations. Setup never removes files it does not
+; install, so an upgrade deletes them here, after Osmium was closed (PrepareToInstall) and before the new files are
+; copied. Each entry applies only when the folder holds such a build (HadWindowsFormsBuild): a fresh install, also into
+; a folder other programs use, deletes nothing. No file this version ships is named (build\publish.ps1 checks the
+; folder against this list).
+Type: files; Name: "{app}\Accessibility.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Microsoft.VisualBasic.Forms.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Microsoft.Win32.Registry.AccessControl.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Microsoft.Win32.SystemEvents.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Osmium.App.deps.json"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Osmium.App.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Osmium.App.runtimeconfig.json"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.CodeDom.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Configuration.ConfigurationManager.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Design.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Diagnostics.EventLog.Messages.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Diagnostics.EventLog.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Diagnostics.PerformanceCounter.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.DirectoryServices.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Drawing.Common.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Drawing.Design.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Formats.Nrbf.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.IO.Packaging.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Private.Windows.Core.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Private.Windows.GdiPlus.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Resources.Extensions.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Security.Cryptography.Pkcs.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Security.Cryptography.ProtectedData.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Security.Cryptography.Xml.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Security.Permissions.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Windows.Extensions.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Windows.Forms.Design.Editors.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Windows.Forms.Design.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Windows.Forms.Primitives.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\System.Windows.Forms.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Osmium.App.pdb"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Osmium.Core.pdb"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\Osmium.Desktop.pdb"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\osmium.pdb"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\cs\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\cs\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\cs"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\de\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\de\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\de"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\es\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\es\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\es"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\fr\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\fr\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\fr"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\it\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\it\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\it"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\ja\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\ja\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\ja"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\ko\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\ko\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\ko"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\pl\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\pl\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\pl"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\pt-BR\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\pt-BR\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\pt-BR"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\ru\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\ru\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\ru"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\tr\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\tr\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\tr"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\zh-Hans\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\zh-Hans\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\zh-Hans"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\zh-Hant\System.Windows.Forms*.resources.dll"; Check: HadWindowsFormsBuild
+Type: files; Name: "{app}\zh-Hant\Microsoft.VisualBasic.Forms.resources.dll"; Check: HadWindowsFormsBuild
+Type: dirifempty; Name: "{app}\zh-Hant"; Check: HadWindowsFormsBuild
+
 [Files]
 Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\assets\archive.ico"; DestDir: "{app}\icons"; Flags: ignoreversion
@@ -115,8 +200,32 @@ const
 
 var
   ElevationKnown, ElevatedOriginalUser: Boolean;
+  WindowsFormsBuildKnown, WindowsFormsBuild: Boolean;
   { The users whose Osmium an all-users upgrade closed (CloseRunningCopies), comma separated. }
   Closed: String;
+
+{ Whether the installation folder holds an earlier Osmium build that runs on .NET (0.1.1 and the other Windows Forms
+  builds): its tray's executable, assembly and runtime settings side by side. Only then does [InstallDelete] remove
+  anything. A fallback build of this version counts too: of the listed files it holds only its tray's three, which a
+  native build does not use and a fallback build copies again. Decided once, before the first entry deletes
+  Osmium.App.dll, and kept for the entries after it. }
+function HadWindowsFormsBuild(): Boolean;
+var
+  Dir: String;
+begin
+  if not WindowsFormsBuildKnown then
+  begin
+    Dir := AddBackslash(ExpandConstant('{app}'));
+    WindowsFormsBuild := FileExists(Dir + '{#AppExe}') and FileExists(Dir + 'Osmium.App.dll') and
+      FileExists(Dir + 'Osmium.App.runtimeconfig.json');
+    WindowsFormsBuildKnown := True;
+    if WindowsFormsBuild then
+      Log('The folder holds an earlier Osmium build that runs on .NET: its leftovers are removed.')
+    else
+      Log('The folder holds no earlier Osmium build that runs on .NET: nothing is removed before the copy.');
+  end;
+  Result := WindowsFormsBuild;
+end;
 
 function Scope(Param: String): String;
 begin
@@ -326,7 +435,7 @@ var
 begin
   Result := '';
   Problems := '';
-  if RunCheck(ScriptDir, 'close-running.ps1', '-Tray "{#AppExe}" -Skip "' + Skip + '"', Problems) and
+  if RunCheck(ScriptDir, 'close-running.ps1', '-Tray "{#AppExe}" -Window "{#WindowExe}" -Skip "' + Skip + '"', Problems) and
      RunCheck(ScriptDir, 'files-in-use.ps1', '-Skip "' + Skip + '"', Problems) then
     Exit;
   Result := 'Osmium is in use and could not be closed, or setup could not check, so nothing was changed. Close Osmium ' +

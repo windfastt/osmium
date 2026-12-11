@@ -422,7 +422,7 @@ runs quick tests or a budgeted deep auto-tune.
 
 ## 15. Testing strategy
 xUnit suites in `tests/`: `Osmium.Core.Tests` (1,068 test methods; 2,498 test cases on Linux, of which 113 run on
-Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (541 methods), `Osmium.Cli.Tests`
+Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (544 methods), `Osmium.Cli.Tests`
 (105), `Osmium.Ui.Tests` (178) and `Osmium.Tray.Tests` (107).
 - **Codecs and filters**: every method in the registry round-trips the same samples: empty, 1 byte, 5 bytes,
   odd-length random data, zeros, text, UTF-8, 32-bit records and x86-like and adversarial x86 bytes

@@ -66,6 +66,92 @@ public partial class InstallerSyncTests
     }
 
     [Fact]
+    public void TheWindowExecutableIsNamedOnceAndTheChecksThatCloseOsmiumLookForIt()
+    {
+        // A window can outlive a tray that crashed and holds files in the folder: closing Osmium looks for it too.
+        string iss = Script();
+        Assert.Single(Regex.Matches(iss, Regex.Escape("Osmium.Window.exe")));
+        Assert.Contains("#define WindowExe \"Osmium.Window.exe\"", iss, StringComparison.Ordinal);
+        Assert.Contains("'-Tray \"{#AppExe}\" -Window \"{#WindowExe}\" -Skip \"'", Body(iss, "CloseRunning"), StringComparison.Ordinal);
+        string script = RepoFile("installer", "close-running.ps1");
+        Assert.Contains("[string] $Window = 'Osmium.Window.exe'", script, StringComparison.Ordinal);
+        Assert.Contains("-Filter \"Name = '$Tray' OR Name = '$Window'\"", script, StringComparison.Ordinal);
+        Assert.Contains("$_.ExecutablePath -eq $windowPath", script, StringComparison.Ordinal);
+    }
+
+    /// <summary>The paths, relative to the installation folder, that [InstallDelete] names, with their entry types.</summary>
+    private static List<(string Type, string Path)> InstallDeletes(string iss)
+    {
+        int start = iss.IndexOf("\n[InstallDelete]\n", StringComparison.Ordinal);
+        Assert.True(start >= 0, "osmium.iss has no [InstallDelete] section");
+        int end = iss.IndexOf("\n[", start + 2, StringComparison.Ordinal);
+        var entries = new List<(string, string)>();
+        foreach (string line in iss[start..end].Split('\n').Skip(2))
+        {
+            if (line.Length == 0 || line.StartsWith(';')) continue;
+            // Every entry applies only over an earlier Osmium build: a fresh install deletes nothing.
+            var m = Regex.Match(line, @"^Type: (files|dirifempty); Name: ""\{app\}\\([^""]+)""; Check: HadWindowsFormsBuild$");
+            Assert.True(m.Success, "an [InstallDelete] entry that is not a file or empty folder in {app}, or that applies "
+                + "without an earlier build: " + line);
+            entries.Add((m.Groups[1].Value, m.Groups[2].Value));
+        }
+        return entries;
+    }
+
+    [Fact]
+    public void AnUpgradeDeletesWhatTheWindowsFormsBuildsShippedAndNothingThisVersionShips()
+    {
+        // Setup never removes a file it does not install: the files Osmium 0.1.1 shipped and this version does not are
+        // named one by one, or by a translation pattern no shipped file matches, and only folders that end up empty go.
+        // Nothing is removed unless the folder holds an earlier Osmium build, decided once before the first deletion.
+        string iss = Script();
+        var entries = InstallDeletes(iss);
+        var files = entries.Where(e => e.Type == "files").Select(e => e.Path).ToList();
+        foreach (string name in new[] { "Osmium.App.dll", "Osmium.App.deps.json", "Osmium.App.runtimeconfig.json",
+                     "System.Windows.Forms.dll", "System.Drawing.Common.dll", "Microsoft.VisualBasic.Forms.dll",
+                     "Osmium.App.pdb", "Osmium.Core.pdb", "Osmium.Desktop.pdb", "osmium.pdb" })
+            Assert.Contains(name, files);
+        int check = iss.IndexOf("function HadWindowsFormsBuild(): Boolean;", StringComparison.Ordinal);
+        Assert.True(check >= 0, "osmium.iss has no HadWindowsFormsBuild");
+        string body = iss[check..iss.IndexOf("\nend;\n", check, StringComparison.Ordinal)];
+        foreach (string required in new[] { "if not WindowsFormsBuildKnown then", "FileExists(Dir + '{#AppExe}')",
+                     "FileExists(Dir + 'Osmium.App.dll')", "FileExists(Dir + 'Osmium.App.runtimeconfig.json')",
+                     "WindowsFormsBuildKnown := True;" })
+            Assert.Contains(required, body, StringComparison.Ordinal);
+        foreach (string culture in new[] { "cs", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "tr", "zh-Hans", "zh-Hant" })
+        {
+            Assert.Contains(culture + "\\System.Windows.Forms*.resources.dll", files);
+            Assert.Contains(("dirifempty", culture), entries);
+        }
+        foreach (string path in entries.Select(e => e.Path))
+        {
+            Assert.DoesNotContain("..", path, StringComparison.Ordinal);
+            Assert.False(path.Contains('*', StringComparison.Ordinal)
+                && !Regex.IsMatch(path, @"^[A-Za-z-]+\\System\.Windows\.Forms\*\.resources\.dll$"),
+                "a pattern beyond the Windows Forms translations: " + path);
+        }
+        // What this version ships is never named; publish.ps1 checks the published folder against the list.
+        foreach (string shipped in new[] { "Osmium.App.exe", "Osmium.Window.exe", "osmium.exe", "osmium.dll", "Osmium.Core.dll",
+                     "Osmium.Desktop.dll", "THIRD-PARTY-NOTICES.txt", "close-running.ps1", "files-in-use.ps1" })
+            Assert.DoesNotContain(entries, e => string.Equals(e.Path, shipped, StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("if ($shipped.Count -gt 0) { throw ", RepoFile("build", "publish.ps1"), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void TheInstallerTestsUpgradeTheReleased011WhileItRuns()
+    {
+        // The 0.1.1 setup is downloaded and run only when its SHA-256 is the one published with it.
+        string tests = RepoFile("build", "installer-tests.ps1");
+        Assert.Contains("$previousSha256 = '688440FE5449382D5448CF66A1A38474FDFB1E42377789445AFB383977012B5E'", tests, StringComparison.Ordinal);
+        int check = tests.IndexOf("$previousOk = (Test-Path $previous) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $previous).Hash -eq $previousSha256", StringComparison.Ordinal);
+        int gate = tests.IndexOf("\nif ($previousOk) {\n", StringComparison.Ordinal);
+        Assert.True(check >= 0 && gate > check, "the 0.1.1 setup is not checked before it runs");
+        Assert.Equal(2, Regex.Matches(tests, @"InstallPrevious '").Count);
+        Assert.True(tests.IndexOf("InstallPrevious '", StringComparison.Ordinal) > gate);
+        Assert.Contains("SystemRun 'All-users upgrade over 0.1.1, silently as SYSTEM, while its tray runs' $setupExe", tests, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public void SetupAndUninstallStartInstalledFilesOnlyWhereThatIsSafe()
     {
         string iss = Script();
