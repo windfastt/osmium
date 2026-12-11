@@ -154,7 +154,10 @@ $deleted = @(foreach ($line in $iss) {
     if ($inDelete -and $line -match '^Type:\s*files;\s*Name:\s*"\{app\}\\([^"]+)"') { $Matches[1] }
 })
 if ($deleted.Count -eq 0) { throw 'installer/osmium.iss has no [InstallDelete] entries' }
-$shipped = @($deleted | Where-Object { Test-Path -Path (Join-Path $out $_) })
+# A fallback build's tray is a .NET program again and ships the three files of its own that 0.1.1 also shipped: setup
+# deletes them before it copies the new ones, so they are expected there.
+$expected = if ($Mode -eq 'fallback') { @('Osmium.App.dll', 'Osmium.App.deps.json', 'Osmium.App.runtimeconfig.json') } else { @() }
+$shipped = @($deleted | Where-Object { $expected -notcontains $_ -and (Test-Path -Path (Join-Path $out $_)) })
 if ($shipped.Count -gt 0) { throw "the installer would delete files this build ships: $($shipped -join ', ')" }
 # Native code: each executable's static imports are KnownDLLs or API sets, and what it delay-loads is a System32 library
 # (Windows resolves static imports before Main restricts the search order; src/NativeImports.props).
@@ -165,10 +168,12 @@ if ($Mode -eq 'aot') {
     $known = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs').PSObject.Properties |
         Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Value)".ToLowerInvariant() }
     $bad = @()
-    Remove-Item "artifacts/imports-$rid.txt" -ErrorAction SilentlyContinue
+    # Build logs go to artifacts/logs, away from the files a release collects from artifacts/.
+    New-Item -ItemType Directory -Force artifacts/logs | Out-Null
+    Remove-Item "artifacts/logs/imports-$rid.txt" -ErrorAction SilentlyContinue
     foreach ($exe in 'Osmium.App.exe', 'Osmium.Window.exe') {
         $lines = & $dumpbin /nologo /imports (Join-Path $out $exe)
-        $lines | Out-File -Append "artifacts/imports-$rid.txt"
+        $lines | Out-File -Append "artifacts/logs/imports-$rid.txt"
         # dumpbin lists the static imports, then (if any) the delay-load imports, each block under its own heading.
         $section = ''
         $static = @(); $delay = @()

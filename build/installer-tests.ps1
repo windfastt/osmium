@@ -6,10 +6,21 @@
   window, or a window left alone after its tray ended), and over Osmium 0.1.1 while it runs, per user and as SYSTEM for
   all users; after each all-users install, that standard users cannot change the installed files. Meant for a
   disposable machine such as a CI runner: it changes HKCU, HKLM, PATH and the firewall, and removes Osmium at the end.
+.PARAMETER PreviousSetupName
+  The 0.1.1 setup to upgrade over, as released (the x64 one by default; the ARM64 one on an ARM64 machine).
+.PARAMETER PreviousSha256
+  The SHA-256 published with that setup; it runs only when the downloaded file has it.
 .EXAMPLE
   pwsh build/installer-tests.ps1 -Setup artifacts/installer/Osmium-1.2.3-win-x64-setup.exe
+.EXAMPLE
+  pwsh build/installer-tests.ps1 -Setup artifacts/installer/Osmium-1.2.3-win-arm64-setup.exe `
+    -PreviousSetupName Osmium-0.1.1-win-arm64-setup.exe -PreviousSha256 45E274825588734A1EE077F3A0CE4E73464866615935F45F18F41CC30E00CC31
 #>
-param([Parameter(Mandatory)] [string] $Setup)
+param(
+    [Parameter(Mandatory)] [string] $Setup,
+    [ValidatePattern('^Osmium-0\.1\.1-win-(x64|arm64)-setup\.exe$')] [string] $PreviousSetupName = 'Osmium-0.1.1-win-x64-setup.exe',
+    [ValidatePattern('^[0-9A-Fa-f]{64}$')] [string] $PreviousSha256 = '688440FE5449382D5448CF66A1A38474FDFB1E42377789445AFB383977012B5E'
+)
 $ErrorActionPreference = 'Stop'
 
 $work = 'C:\osmium-installer-tests'
@@ -351,10 +362,10 @@ Remove-Item -Recurse -Force $customDir -ErrorAction SilentlyContinue
 #     and silently as SYSTEM for all users. Setup closes the old tray first, deletes the files the new version no
 #     longer ships, and Explorer's verbs start the new tray. The 0.1.1 setup is the released file, checked against the
 #     SHA-256 published with it before it runs.
-$previous = Join-Path $work 'Osmium-0.1.1-win-x64-setup.exe'
-$previousSha256 = '688440FE5449382D5448CF66A1A38474FDFB1E42377789445AFB383977012B5E'
+$previous = Join-Path $work $PreviousSetupName
+$previousSha256 = $PreviousSha256.ToUpperInvariant()
 try {
-    Invoke-WebRequest -UseBasicParsing -Uri 'https://github.com/windfastt/osmium/releases/download/v0.1.1/Osmium-0.1.1-win-x64-setup.exe' -OutFile $previous
+    Invoke-WebRequest -UseBasicParsing -Uri "https://github.com/windfastt/osmium/releases/download/v0.1.1/$PreviousSetupName" -OutFile $previous
 } catch {
     Write-Host "  could not download the 0.1.1 setup: $($_.Exception.Message)"
 }

@@ -421,12 +421,12 @@ runs quick tests or a budgeted deep auto-tune.
 - **Inno Setup**: per-user by default with an all-users option, tasks for desktop icon / startup / context menu /
   association / Send To / PATH, graceful `--quit` before upgrade, `--unregister` on uninstall with a registry fallback,
   optional removal of user data.
-- **CI** (`ubuntu-latest`, `windows-latest` and native `windows-11-arm`): restore, build, the Core, Desktop and Cli
-  test suites on all three, publish the tray and the window as native code and the CLI
-  self-contained into one checked folder (`build/publish.ps1`), `--selftest-ui` screenshots, Inno Setup compile and
-  installer tests (upgrades over a running 0.1.1 included), portable ZIP, release on `v*` tags. Further workflows run
-  the Ui and Tray suites with a smoke run, the accessibility probe and the native-versus-JIT parity check, the
-  compatibility check with Osmium 0.1.1 and the seeded fuzz runs.
+- **CI** (`ubuntu-latest`, `windows-latest` and native `windows-11-arm`): restore, build, the Core, Desktop, Cli, Tray
+  and Ui test suites on all three, publish the tray and the window as native code and the CLI self-contained into one
+  checked folder (`build/publish.ps1`), `--selftest-ui` screenshots, Inno Setup compile and installer tests (upgrades
+  over a running 0.1.1 included), portable ZIP, release on `v*` tags. Further workflows run a smoke run of the tray
+  and the window, the accessibility probe and the native-versus-JIT parity check, the compatibility check with
+  Osmium 0.1.1 and the seeded fuzz runs.
 
 ## 14. Security model
 

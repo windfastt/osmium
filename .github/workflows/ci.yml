@@ -23,6 +23,7 @@ permissions:
 env:
   DOTNET_NOLOGO: 1
   DOTNET_CLI_TELEMETRY_OPTOUT: 1
+  AVALONIA_TELEMETRY_OPTOUT: 1
 
 jobs:
   # The version every build of this run carries, and whether the run makes a release, both from one pattern: a release
@@ -79,6 +80,8 @@ jobs:
       - run: dotnet test -c Release --project tests/Osmium.Core.Tests
       - run: dotnet test -c Release --project tests/Osmium.Desktop.Tests
       - run: dotnet test -c Release --project tests/Osmium.Cli.Tests
+      - run: dotnet test -c Release --project tests/Osmium.Tray.Tests
+      - run: dotnet test -c Release --project tests/Osmium.Ui.Tests
       - name: Product page matches tools/site (python3 tools/site/build.py regenerates it)
         run: python3 tools/site/build.py --check
       - name: Settings reference matches the code (tools/settingsdoc regenerates docs/SETTINGS.md)
@@ -261,6 +264,29 @@ jobs:
           grep -qF "The Apache Software Foundation" <<< "$bzip2" || fail "the BZip2 section lacks Apache Ant's NOTICE"
           if grep -q "No separate NOTICE file ships with the SharpCompress source" "$n"; then fail "the old sentence about a missing NOTICE file is still there"; fi
           echo "notices match the packages"
+          # The packages the window and the tray ship, transitive ones included, as their committed lock files resolve
+          # them: a line of the notices names each with its version. Native assets for Linux, macOS and WebAssembly are
+          # not part of a Windows build.
+          python3 -I - "$n" src/Osmium.Ui/packages.lock.json src/Osmium.Tray/packages.lock.json <<'EOF'
+          import json, re, sys
+          notices = open(sys.argv[1], encoding="utf-8").read().splitlines()
+          missing, seen = [], 0
+          for lock in sys.argv[2:]:
+              for target, packages in json.load(open(lock, encoding="utf-8"))["dependencies"].items():
+                  for name, info in packages.items():
+                      if info.get("type") == "Project" or re.search(r"\.NativeAssets\.(Linux|macOS|WebAssembly)$", name):
+                          continue
+                      seen += 1
+                      version = info["resolved"]
+                      token = re.compile(r"(?<![\w.-])" + re.escape(name) + r"(?![\w-]|\.\w)")
+                      if not any(version in line and token.search(line) for line in notices):
+                          missing.append(f"{name} {version} ({lock}, {target})")
+          if seen == 0:
+              sys.exit("::error::the lock files list no packages: the check saw nothing")
+          if missing:
+              sys.exit("::error file=THIRD-PARTY-NOTICES.md::no line names these packages with their version: " + ", ".join(sorted(set(missing))))
+          print(f"the notices name all {seen} locked packages of the window and the tray with their versions")
+          EOF
           # Avalonia's TreeDataGrid (Avalonia.Controls.TreeDataGrid) is sold under a commercial licence: no project may use
           # it, named in a project file, a committed lock file or brought in by another package. Every project's packages,
           # transitive ones too, come from its restore; a project with a lock file restores in locked mode, so the check
@@ -321,6 +347,8 @@ jobs:
           dotnet test -c Release --project tests/Osmium.Core.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test -c Release --project tests/Osmium.Desktop.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test -c Release --project tests/Osmium.Cli.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet test -c Release --project tests/Osmium.Tray.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet test -c Release --project tests/Osmium.Ui.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Publish, portable ZIP, installer
         shell: pwsh
@@ -334,46 +362,69 @@ jobs:
         timeout-minutes: 20
         run: ./build/installer-tests.ps1 -Setup (Get-Item "artifacts/installer/Osmium-$env:VER-win-x64-setup.exe").FullName
 
-      # Every executable says the version of this run, and THIRD-PARTY-NOTICES.md names the .NET runtime the downloads
-      # ship (a warning on ordinary runs, an error when releasing).
-      - name: The build carries its version and the notices name its runtime
+      # Every executable says the version of this run; the portable ZIP holds the program folder's files (the tray and
+      # the window as native code, their native libraries, the font licences, the CLI and the notices) and no debug
+      # symbols; THIRD-PARTY-NOTICES.md names the .NET runtime the CLI ships and the native executables are compiled
+      # from (a warning on ordinary runs, an error when releasing). build/publish.ps1 checked the folder itself.
+      - name: The downloads carry their version, their files and the notices of their runtime
         shell: pwsh
         run: |
           $dir = "artifacts/publish/win-$env:ARCH"
-          foreach ($exe in "$dir/osmium.exe", "$dir/Osmium.App.exe", "artifacts/osmium-$env:VER-win-$env:ARCH.exe") {
+          foreach ($exe in "$dir/osmium.exe", "$dir/Osmium.App.exe", "$dir/Osmium.Window.exe", "artifacts/osmium-$env:VER-win-$env:ARCH.exe") {
             $said = ((Get-Item $exe).VersionInfo.ProductVersion -split '\+')[0]
             if ($said -ne $env:VER) { throw "$exe says version '$said', not $env:VER" }
           }
-          $names = @{ 'Microsoft.NETCore.App' = '.NET runtime'; 'Microsoft.WindowsDesktop.App' = '.NET Windows Desktop runtime' }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zipPath = (Resolve-Path "artifacts/Osmium-$env:VER-win-$env:ARCH-portable.zip").Path
+          $zip = [IO.Compression.ZipFile]::OpenRead($zipPath)
+          try { $entries = @($zip.Entries | ForEach-Object { $_.FullName -replace '\\', '/' }) } finally { $zip.Dispose() }
+          $required = @('Osmium.App.exe', 'Osmium.Window.exe', 'osmium.exe', 'Osmium.Core.dll', 'libSkiaSharp.dll', 'libHarfBuzzSharp.dll',
+            'av_libglesv2.dll', 'Assets/Fonts/Anybody-OFL.txt', 'Assets/Fonts/InstrumentSans-OFL.txt', 'Assets/Fonts/MartianMono-OFL.txt',
+            'LICENSE.txt', 'THIRD-PARTY-NOTICES.txt', 'dotnet-LICENSE.txt', 'dotnet-THIRD-PARTY-NOTICES.txt', 'osmium.portable')
+          $missing = @($required | Where-Object { $entries -notcontains "Osmium/$_" })
+          if ($missing.Count -gt 0) { throw "the portable ZIP lacks: $($missing -join ', ')" }
+          $unwanted = @($entries | Where-Object { $_ -like '*.pdb' -or $_ -like '*System.Windows.Forms*' -or $_ -like 'Osmium/Osmium.App.dll' })
+          if ($unwanted.Count -gt 0) { throw "the portable ZIP holds files it must not: $($unwanted -join ', ')" }
+          Write-Host "The portable ZIP holds $($entries.Count) files, the required ones among them, and no debug symbols."
+          Get-Item "artifacts/installer/Osmium-$env:VER-win-$env:ARCH-setup.exe", $zipPath, "artifacts/osmium-$env:VER-win-$env:ARCH.exe",
+            "$dir/Osmium.App.exe", "$dir/Osmium.Window.exe" | Format-Table Name, @{ n = 'MiB'; e = { '{0:N1}' -f ($_.Length / 1MB) } }
           $notices = Get-Content THIRD-PARTY-NOTICES.md -Raw
-          $runtime = @((Get-Content "$dir/Osmium.App.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions.includedFrameworks)
+          $runtime = @((Get-Content "$dir/osmium.runtimeconfig.json" -Raw | ConvertFrom-Json).runtimeOptions.includedFrameworks |
+            Where-Object name -eq 'Microsoft.NETCore.App')
           $problems = @(foreach ($fw in $runtime) {
-            if (-not $names.ContainsKey($fw.name)) { continue }
-            $heading = "## $($names[$fw.name]) $($fw.version) ($($fw.name))"
+            $heading = "## .NET runtime $($fw.version) ($($fw.name))"
             if (-not $notices.Contains($heading)) { "THIRD-PARTY-NOTICES.md has no '$heading': the downloads ship $($fw.name) $($fw.version)" }
           })
-          if ($runtime.Count -eq 0) { $problems += "no bundled runtime in $dir/Osmium.App.runtimeconfig.json" }
+          if ($runtime.Count -eq 0) { $problems += "no bundled runtime in $dir/osmium.runtimeconfig.json" }
           $kind = if ($env:RELEASE -eq 'true') { 'error' } else { 'warning' }
           foreach ($p in $problems) { Write-Host "::${kind}::$p" }
           if ($problems.Count -gt 0 -and $env:RELEASE -eq 'true') { exit 1 }
           Write-Host "Version $env:VER; runtime $(($runtime | ForEach-Object { "$($_.name) $($_.version)" }) -join ', ')"
 
-      # Real work on a generated sample folder (Analyze, a max job, Lab, Tune), every page and dialog rendered to PNG
-      # with manifest.json / manifest-dark.json; the screenshots job below publishes them for the product page.
-      - name: UI self-test (real work, every page and dialog, light and dark)
+      # The release folder's tray and window: real work on a generated sample folder (Analyze, a max job, Lab, Tune,
+      # the Recycle Bin), every page, dialog and tray state rendered to PNG with manifest.json / manifest-dark.json; the
+      # screenshots job below publishes them for the product page. The UI workflow runs the deeper Windows checks
+      # (smoke, accessibility, parity) on pull requests that change the app.
+      - name: UI self-test (both processes; real work, every page, dialog and tray state, light and dark)
         if: matrix.arch == 'x64'
         shell: pwsh
-        timeout-minutes: 30
+        timeout-minutes: 45
         run: |
           $exe = "artifacts/publish/win-x64/Osmium.App.exe"
+          $failed = @()
           foreach ($mode in @('', 'dark')) {
-            $argv = @('--selftest-ui', 'artifacts/selftest') + @($mode | Where-Object { $_ })
-            $p = Start-Process -FilePath $exe -ArgumentList $argv -Wait -PassThru
-            $log = if ($mode) { "artifacts/selftest/selftest-$mode.log" } else { 'artifacts/selftest/selftest.log' }
-            if (Test-Path $log) { Get-Content $log } else { Write-Host "::warning::$log was not written" }
-            if ($p.ExitCode -ne 0) { throw "UI self-test failed ($mode): exit $($p.ExitCode)" }
+            $name = if ($mode) { 'dark' } else { 'light' }
+            $argv = @('--selftest-ui', '"artifacts/selftest"') + @($mode | Where-Object { $_ })
+            $p = Start-Process -FilePath $exe -ArgumentList $argv -PassThru
+            if (-not $p.WaitForExit(1200000)) {
+              Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+              $failed += "the $name run did not end within 20 minutes"
+            } elseif ($p.ExitCode -ne 0) { $failed += "the $name run ended with $($p.ExitCode)" }
+            $log = if ($mode) { 'artifacts/selftest/selftest-dark.log' } else { 'artifacts/selftest/selftest.log' }
+            if (Test-Path $log) { Get-Content $log } else { $failed += "$log was not written" }
           }
-          Get-ChildItem artifacts/selftest | Format-Table Name, Length
+          Get-ChildItem artifacts/selftest -File | Format-Table Name, Length
+          if ($failed.Count -gt 0) { throw "UI self-test: $($failed -join '; ')" }
 
       - name: CLI smoke test (compress, test, extract, compare)
         if: matrix.arch == 'x64'
@@ -436,10 +487,15 @@ jobs:
           name: ui-selftest-screenshots
           path: artifacts/selftest/
 
-  # The arm64 leg above is cross-built on x64 (it makes the arm64 installer and ZIP); this job runs on ARM64 itself.
+  # The arm64 leg above is cross-built on x64 (it makes the arm64 installer and ZIP); this job runs on ARM64 itself: the
+  # build and the tests, then the release's own arm64 portable ZIP from that leg (the executables that ship): their
+  # machine type, a self-test run of the tray and the window, and the CLI.
   arm64:
     name: Windows ARM64 (native)
+    needs: [version, windows]
     runs-on: windows-11-arm
+    env:
+      VER: ${{ needs.version.outputs.version }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       # PowerShell on the ARM64 runner image occasionally crashes at startup ("Internal CLR error" in its taskbar
@@ -462,18 +518,52 @@ jobs:
           dotnet test -c Release --project tests/Osmium.Core.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test -c Release --project tests/Osmium.Desktop.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
           dotnet test -c Release --project tests/Osmium.Cli.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet test -c Release --project tests/Osmium.Tray.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet test -c Release --project tests/Osmium.Ui.Tests; if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-      - name: Publish (no installer)
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: osmium-arm64
+          path: dist
+
+      - name: The release's arm64 executables are ARM64 code
         shell: pwsh
-        run: ./build/publish.ps1 -Arch arm64 -SkipInstaller
+        run: |
+          $zip = Get-ChildItem dist -Recurse -File -Filter "Osmium-$env:VER-win-arm64-portable.zip" | Select-Object -First 1
+          if (-not $zip) { throw "Osmium-$env:VER-win-arm64-portable.zip is not in the artifact" }
+          Expand-Archive -LiteralPath $zip.FullName -DestinationPath release
+          $dir = (Resolve-Path release/Osmium).Path
+          # The machine field of each executable's PE header: 0xAA64 is ARM64.
+          foreach ($exe in 'Osmium.App.exe', 'Osmium.Window.exe', 'osmium.exe') {
+            $bytes = [IO.File]::ReadAllBytes((Join-Path $dir $exe))
+            $pe = [BitConverter]::ToInt32($bytes, 0x3C)
+            $machine = [BitConverter]::ToUInt16($bytes, $pe + 4)
+            if ($machine -ne 0xAA64) { throw ("{0} is built for machine 0x{1:X4}, not ARM64" -f $exe, $machine) }
+            Write-Host ("ok    {0}: ARM64, {1:N1} MiB" -f $exe, ($bytes.Length / 1MB))
+          }
+
+      - name: UI self-test of the release's tray and window (light)
+        shell: pwsh
+        timeout-minutes: 30
+        run: |
+          $exe = Join-Path (Resolve-Path release/Osmium).Path 'Osmium.App.exe'
+          $p = Start-Process -FilePath $exe -ArgumentList '--selftest-ui', '"artifacts/selftest"' -PassThru
+          $failed = @()
+          if (-not $p.WaitForExit(1200000)) {
+            Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            $failed += 'the run did not end within 20 minutes'
+          } elseif ($p.ExitCode -ne 0) { $failed += "the run ended with $($p.ExitCode)" }
+          if (Test-Path artifacts/selftest/selftest.log) { Get-Content artifacts/selftest/selftest.log } else { $failed += 'artifacts/selftest/selftest.log was not written' }
+          if ($failed.Count -gt 0) { throw "UI self-test on ARM64: $($failed -join '; ')" }
 
       - name: CLI smoke test (compress, test, extract, compare)
         shell: pwsh
         run: |
-          $cli = "artifacts/publish/win-arm64/osmium.exe"
+          $dir = (Resolve-Path release/Osmium).Path
+          $cli = Join-Path $dir 'osmium.exe'
           New-Item -ItemType Directory -Force smoke/in/sub | Out-Null
           Copy-Item README.md, docs/*.md smoke/in/
-          Copy-Item artifacts/publish/win-arm64/Osmium.Core.dll smoke/in/sub/
+          Copy-Item (Join-Path $dir 'Osmium.Core.dll') smoke/in/sub/
           & $cli a smoke/test.osa smoke/in --profile max; if ($LASTEXITCODE) { throw 'compress failed' }
           & $cli t smoke/test.osa; if ($LASTEXITCODE) { throw 'test failed' }
           & $cli x smoke/test.osa smoke/out; if ($LASTEXITCODE) { throw 'extract failed' }
@@ -481,6 +571,23 @@ jobs:
           $b = Get-ChildItem -Recurse -File smoke/out/in | ForEach-Object { (Get-FileHash $_.FullName).Hash } | Sort-Object
           if (Compare-Object $a $b) { throw 'extracted files differ' }
           & $cli info smoke/test.osa
+
+      # The release's arm64 setup program on ARM64, with the same steps as on x64; it upgrades over the released arm64
+      # setup of 0.1.1 (its SHA-256 as published with it).
+      - name: Installer tests of the release's arm64 setup
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $setup = Get-ChildItem dist -Recurse -File -Filter "Osmium-$env:VER-win-arm64-setup.exe" | Select-Object -First 1
+          if (-not $setup) { throw "Osmium-$env:VER-win-arm64-setup.exe is not in the artifact" }
+          ./build/installer-tests.ps1 -Setup $setup.FullName -PreviousSetupName Osmium-0.1.1-win-arm64-setup.exe -PreviousSha256 45E274825588734A1EE077F3A0CE4E73464866615935F45F18F41CC30E00CC31
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ui-selftest-arm64
+          path: artifacts/selftest/
+          if-no-files-found: ignore
 
   # The x64 self-test's screenshots on the orphan branch "screenshots", for tools/site/fetch_screenshots.py.
   # Only when requested by hand on main (never for other branches, pull requests or ordinary pushes), and only the

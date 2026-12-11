@@ -140,9 +140,14 @@ public partial class InstallerSyncTests
     [Fact]
     public void TheInstallerTestsUpgradeTheReleased011WhileItRuns()
     {
-        // The 0.1.1 setup is downloaded and run only when its SHA-256 is the one published with it.
+        // The 0.1.1 setup is downloaded and run only when its SHA-256 is the one published with it: the x64 one by
+        // default, the ARM64 one where CI runs the arm64 setup.
         string tests = RepoFile("build", "installer-tests.ps1");
-        Assert.Contains("$previousSha256 = '688440FE5449382D5448CF66A1A38474FDFB1E42377789445AFB383977012B5E'", tests, StringComparison.Ordinal);
+        Assert.Contains("[string] $PreviousSetupName = 'Osmium-0.1.1-win-x64-setup.exe'", tests, StringComparison.Ordinal);
+        Assert.Contains("[string] $PreviousSha256 = '688440FE5449382D5448CF66A1A38474FDFB1E42377789445AFB383977012B5E'", tests, StringComparison.Ordinal);
+        Assert.Contains("$previousSha256 = $PreviousSha256.ToUpperInvariant()", tests, StringComparison.Ordinal);
+        string ci = RepoFile(Path.Combine(".github", "workflows"), "ci.yml");
+        Assert.Contains("-PreviousSetupName Osmium-0.1.1-win-arm64-setup.exe -PreviousSha256 45E274825588734A1EE077F3A0CE4E73464866615935F45F18F41CC30E00CC31", ci, StringComparison.Ordinal);
         int check = tests.IndexOf("$previousOk = (Test-Path $previous) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $previous).Hash -eq $previousSha256", StringComparison.Ordinal);
         int gate = tests.IndexOf("\nif ($previousOk) {\n", StringComparison.Ordinal);
         Assert.True(check >= 0 && gate > check, "the 0.1.1 setup is not checked before it runs");

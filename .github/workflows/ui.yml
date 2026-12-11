@@ -1,8 +1,11 @@
 name: UI
 
 # The window (src/Osmium.Ui, Osmium.Window.exe) and the tray process (src/Osmium.Tray, Osmium.App.exe): headless tests
-# and a native build on Linux, and on Windows x64 and ARM64 a native publish of both executables into one folder,
-# its import tables, a smoke run and the parity check against the JIT build on the same runner.
+# and a native build on Linux, and on Windows x64 and ARM64 the program folder as releases build it (build/publish.ps1,
+# which also checks its files and the executables' import tables), a smoke run, the self-test beside a running Osmium,
+# the accessibility probe and the parity check against the JIT build on the same runner. CI (ci.yml) builds the release
+# downloads from the same script, runs these tests too and runs the downloads' self-test, installer tests and the ARM64
+# run of the cross-built folder.
 
 on:
   pull_request:
@@ -13,11 +16,15 @@ on:
       - 'src/Osmium.Core/**'
       - 'tests/Osmium.Ui*/**'
       - 'tests/Osmium.Tray.Tests/**'
+      - 'src/NativeImports.props'
+      - 'build/publish.ps1'
+      - 'Directory.Build.props'
+      - 'global.json'
       - '.github/workflows/ui.yml'
   workflow_dispatch:
     inputs:
       publish-mode:
-        description: 'aot: native code (the default); fallback: ReadyToRun (the tray process) and composite ReadyToRun (the window)'
+        description: 'aot: native code (the default); fallback: both executables ReadyToRun and self-contained'
         type: choice
         options: [aot, fallback]
         default: aot
@@ -92,82 +99,28 @@ jobs:
         include:
           - os: windows-latest
             rid: win-x64
+            arch: x64
           - os: windows-11-arm
             rid: win-arm64
+            arch: arm64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: pwsh
     env:
       MODE: ${{ github.event.inputs.publish-mode || 'aot' }}
+      ARCH: ${{ matrix.arch }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
-      - name: Restore (locked, from nuget.org only)
-        run: |
-          dotnet restore src/Osmium.Tray --locked-mode --source https://api.nuget.org/v3/index.json
-          dotnet restore src/Osmium.Ui --locked-mode --source https://api.nuget.org/v3/index.json
-      - name: Publish both executables into one folder (fails on any IL warning)
-        run: |
-          $out = "artifacts/publish/${{ matrix.rid }}"
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          # The publish restores for its runtime and the native compiler, whose packages follow the SDK, so it does not use
-          # the committed lock file (it writes its own under obj); the packages it shares with the locked restore above were checked there.
-          foreach ($p in 'Osmium.Tray', 'Osmium.Ui') {
-            # An explicit list of strings: one argument per element, nothing empty.
-            $publishArgs = [System.Collections.Generic.List[string]]::new()
-            $publishArgs.AddRange([string[]]@('publish', "src/$p", '-c', 'Release', '-r', '${{ matrix.rid }}', '-o', $out,
-              '-p:NuGetLockFilePath=obj/publish.packages.lock.json', '--source', 'https://api.nuget.org/v3/index.json'))
-            if ($env:MODE -eq 'fallback') {
-              $publishArgs.Add('-p:PublishReadyToRun=true')
-              $publishArgs.Add('-p:SelfContained=true')
-              if ($p -eq 'Osmium.Ui') { $publishArgs.Add('-p:PublishReadyToRunComposite=true') }
-            } else {
-              $publishArgs.Add('-p:PublishAot=true')
-            }
-            Write-Host "dotnet $($publishArgs -join ' ')"
-            & dotnet @publishArgs 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
-            if ($LASTEXITCODE -ne 0) { throw "publish of $p failed" }
-            if (Select-String -Path "artifacts/publish-$p.log" -Pattern 'warning IL' -Quiet) { throw "IL warnings in the publish of $p" }
-          }
-          Get-ChildItem $out | Sort-Object Name | Format-Table Name, Length
-      - name: Static imports are KnownDLLs or API sets only
-        if: env.MODE == 'aot'
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Host*\*\dumpbin.exe' | Select-Object -First 1
-          if (-not $dumpbin) { throw 'dumpbin was not found' }
-          $known = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs').PSObject.Properties |
-            Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Value)".ToLowerInvariant() }
-          $bad = @()
-          foreach ($exe in 'Osmium.App.exe', 'Osmium.Window.exe') {
-            $lines = & $dumpbin /nologo /imports "artifacts/publish/${{ matrix.rid }}/$exe"
-            $lines | Out-File -Append artifacts/imports.txt
-            # dumpbin lists the static imports, then (if any) the delay-load imports, each block under its own heading.
-            $section = ''
-            $static = @(); $delay = @()
-            foreach ($line in $lines) {
-              if ($line -match 'Section contains the following delay load imports') { $section = 'delay'; continue }
-              if ($line -match 'Section contains the following imports') { $section = 'static'; continue }
-              if ($line -match '^\s*Summary\s*$') { $section = ''; continue }
-              if ($line -match '^\s{4}(\S+\.dll)\s*$') {
-                $d = $Matches[1].ToLowerInvariant()
-                if ($section -eq 'static') { $static += $d } elseif ($section -eq 'delay') { $delay += $d }
-              }
-            }
-            foreach ($d in ($static | Sort-Object -Unique)) {
-              if ($known -contains $d -or $d -like 'api-ms-win-*' -or $d -like 'ext-ms-win-*') { Write-Host "ok    $exe imports $d" }
-              else { Write-Host "FAIL  $exe imports $d statically (neither a KnownDLL nor an API set)"; $bad += "$exe -> $d" }
-            }
-            # Delay-loaded libraries are resolved at first use, after Main restricted the search; they must be System32's.
-            foreach ($d in ($delay | Sort-Object -Unique)) {
-              if (Test-Path (Join-Path "$env:SystemRoot\System32" $d)) { Write-Host "delay $exe delay-loads $d (System32)" }
-              else { Write-Host "FAIL  $exe delay-loads $d, which is not a System32 library"; $bad += "$exe -> $d (delay)" }
-            }
-          }
-          if ($bad.Count -gt 0) { throw "static imports outside KnownDLLs and API sets: $($bad -join ', ')" }
+      # The same script as the release build: a locked restore, the tray and the window published (native code, or
+      # ReadyToRun in fallback mode; any IL warning fails), the CLI beside them, then the folder's checks: the files it
+      # must hold, no debug symbols, the native compiler's runtime and, for native code, the static and delay-load
+      # imports (artifacts/logs/imports-<rid>.txt).
+      - name: Publish the program folder and check it
+        run: ./build/publish.ps1 -Arch $env:ARCH -Mode $env:MODE -FolderOnly
       - name: "Smoke — the window alone; the tray process starting, after an Explorer restart and a theme switch, and quitting"
         run: |
           # A failure prints its reason (as an error annotation too) and ends any Osmium process the step started.
@@ -435,7 +388,7 @@ jobs:
           name: ui-windows-${{ matrix.rid }}
           path: |
             artifacts/*.log
-            artifacts/imports.txt
+            artifacts/logs/imports-*.txt
             artifacts/parity
             artifacts/osmium-logs
             artifacts/smoke
