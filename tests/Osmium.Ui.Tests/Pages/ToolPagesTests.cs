@@ -208,6 +208,15 @@ public class ToolPagesTests
     // ------------------------------------------------------------------ cluster
 
     [Fact]
+    public void ALendingPcShowsWhatItsWorkerHasDone()
+    {
+        Assert.Equal("This PC is a worker on port 46510.", ClusterPage.LendingText(46510, null));
+        string text = ClusterPage.LendingText(46510, new Desktop.Link.WorkerFigures(2, 1, 17, 3L << 20));
+        Assert.StartsWith("This PC is a worker on port 46510: 2 coordinator(s), 1 running, 17 task(s) done, ", text, StringComparison.Ordinal);
+        Assert.EndsWith(" received.", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public Task TheClusterKeyIsASecretBoxAndCopyKeepsItOutOfHistory() => Headless.Run(async () =>
     {
         var host = new FakeHost();

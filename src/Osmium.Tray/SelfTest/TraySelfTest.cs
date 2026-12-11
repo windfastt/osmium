@@ -12,9 +12,10 @@ namespace Osmium.Tray.SelfTest;
 
 /// <summary>
 /// The tray process's half of <c>Osmium.App.exe --selftest-ui &lt;dir&gt; [dark]</c>: it answers the window harness's
-/// requests (its own shots and figures), and after the hand-over runs the queued tray checks, appends their lines to
-/// the self-test log and ends Osmium with the run's result. A window process that ends without handing over, or a run
-/// that takes longer than <see cref="Deadline"/>, fails the run.
+/// requests (its own shots and figures), and after the hand-over runs the queued tray checks and the Recycle Bin checks
+/// (<see cref="RecycleSteps"/>), appends their lines to the self-test log and ends Osmium with the run's result. A
+/// window process that ends without handing over, or a run that takes longer than <see cref="Deadline"/>, fails the
+/// run.
 /// </summary>
 [SupportedOSPlatform("windows")]
 internal sealed partial class TraySelfTest
@@ -148,6 +149,9 @@ internal sealed partial class TraySelfTest
             try { TraySteps.Run(c); }
             catch (Exception e) when (e is not OutOfMemoryException) { _lines.Add($"FAIL  {c}: {e.Message}"); }
         }
+        // The Recycle Bin through the real shell, alone and from a compression job (in a temporary folder of their own;
+        // what they move goes to this machine's Recycle Bin).
+        await RecycleSteps.RunAsync(_host, _lines.Add);
         string stats = Stats();
         _lines.Add("note  tray process alone after the run: " + stats);
         int trayFailures = _lines.Count(l => l.StartsWith("FAIL", StringComparison.Ordinal));

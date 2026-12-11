@@ -244,11 +244,16 @@ public sealed record StagingItem(string Id, string Archive, string Description, 
 /// <summary>A watch folder's state as the window shows it.</summary>
 public sealed record WatchFolderState(string Folder, string Status, DateTime? LastRun, string? LastError);
 
-/// <summary>The cluster worker's state: lending this PC, using workers, a status line and the warning announced once.</summary>
-public sealed record ClusterState(bool Lending, bool UsingWorkers, string Status, string? Warning)
+/// <summary>The cluster worker's state: lending this PC, using workers, a status line, the warning announced once, and
+/// while this PC lends itself, what its worker has done.</summary>
+public sealed record ClusterState(bool Lending, bool UsingWorkers, string Status, string? Warning, WorkerFigures? Worker = null)
 {
     public static ClusterState Off { get; } = new(false, false, "Off", null);
 }
+
+/// <summary>What this PC's worker has done since it started: the coordinators connected now, the tasks running and
+/// done, and the bytes received.</summary>
+public sealed record WorkerFigures(int Coordinators, int Running, long TasksDone, long BytesReceived);
 
 /// <summary>One line of Osmium's log: local time, level ("info", "warn", "error") and the message.</summary>
 public sealed record LogEntry(DateTime Time, string Level, string Message);

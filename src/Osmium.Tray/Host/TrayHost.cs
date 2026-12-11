@@ -1,3 +1,4 @@
+using Osmium.Core.Archives;
 using Osmium.Core.Codecs.Native;
 using Osmium.Core.Container;
 using Osmium.Core.Distributed;
@@ -402,6 +403,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         });
         var w = _worker;
         var token = _workerCts.Token;
+        _workerTick ??= _loop.Every(TimeSpan.FromSeconds(2), () => Guard("worker", PushFigures));
         _workerTask = Task.Run(async () =>
         {
             try { await w.RunAsync(token); }
@@ -420,6 +422,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _worker = null;
         _workerTask = null;
         _workerCts = null;
+        StopWorkerTick();
         if (!Jobs.AnyActive) _platform.SetBusy(false, Settings.Performance.Priority, keepAwake: false);
         ReportWorkerProblem($"This PC is not lending itself: the worker stopped ({message}).", "Not lending this PC: the worker stopped");
         Pushed?.Invoke(new ClusterStateMessage(ClusterStateNow()));
@@ -453,7 +456,18 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         bool was = _worker is not null;
         _worker = null;
         _workerTask = null;
+        StopWorkerTick();
         if (was && !Jobs.AnyActive) _platform.SetBusy(false, Settings.Performance.Priority, keepAwake: false);
+    }
+
+    /// <summary>While this PC lends itself, its figures (coordinators, tasks) change without a job here: every 2 s they
+    /// are sent to the window when they changed. The tick ends with the worker.</summary>
+    private IDisposable? _workerTick;
+
+    private void StopWorkerTick()
+    {
+        _workerTick?.Dispose();
+        _workerTick = null;
     }
 
     /// <summary>The cluster's state as the Cluster page shows it.</summary>
@@ -464,8 +478,11 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             : WorkerError is { } e ? e
             : c.LendThisPc ? "Not lending this PC: no cluster key"
             : "Off";
-        return new ClusterState(_worker is not null, c.UseWorkers, LinkLimits.Name(status), _workerWarning);
+        var figures = _worker?.Stats is { } w ? new WorkerFigures(w.Connections, w.Running, w.TasksDone, w.BytesIn) : null;
+        return new ClusterState(_worker is not null, c.UseWorkers, LinkLimits.Name(status), _workerWarning, figures);
     }
+
+    private ClusterState? _lastCluster;
 
     /// <summary>The workers that answer on this network with the saved key, then the configured ones, each checked.</summary>
     public async Task<IReadOnlyList<string>> FindWorkersAsync()
@@ -709,7 +726,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private async Task ExtractArchiveAsync()
     {
-        var files = await Window.PickFilesAsync("Open an archive", ["Osmium archive|*.osa"], multiple: false);
+        // Every archive type the Archives page opens, as its own Open offers them.
+        string archives = "Archives|" + string.Join(';', ArchiveSources.Extensions.Select(e => "*" + e));
+        var files = await Window.PickFilesAsync("Open an archive", [archives, "All files|*"], multiple: false);
         if (files.Count > 0) await Window.OpenArchiveAsync(files[0]);
     }
 
@@ -864,7 +883,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <summary>The timers run only while something needs them: the 100 ms tick while Explorer verbs wait to be
     /// batched, jobs are active or log lines wait to be sent; the 500 ms refresh while jobs are active, watch-folder files
     /// wait to settle or jobs are paused for the battery. Whatever makes them needed again (a verb, a job, a log line, a
-    /// watched file) wakes them.</summary>
+    /// watched file) wakes them. A worker that runs has its own 2 s tick for its figures (<see cref="_workerTick"/>).</summary>
     public void Wake()
     {
         if (_exiting || !_started) return;
@@ -928,14 +947,17 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         return LinkLimits.Pages(all.Select(LinkLimits.Cap).ToList(), (items, page, last) => new LogPage(items) { Page = page, Last = last });
     }
 
-    /// <summary>The status line's segments: the jobs, the default profile and the worker.</summary>
+    /// <summary>The status line's segments: the jobs, the default profile, the worker (with what it has done) and, for a
+    /// portable copy, "Portable mode".</summary>
     public IReadOnlyList<string> StatusNow()
     {
         var jobs = Jobs.Snapshot();
         int running = jobs.Count(j => j.State == JobState.Running), queued = jobs.Count(j => j.State == JobState.Queued);
         string first = running + queued == 0 ? "Idle" : running > 0 ? $"{running} running" + (queued > 0 ? $", {queued} queued" : "") : $"{queued} queued";
-        string worker = _worker is not null ? "Worker: on" : WorkerError is not null ? "Worker: not running" : "Worker: off";
-        return [first, $"Profile: {Settings.Compression.Profile}", worker];
+        string worker = _worker?.Stats is { } w ? $"Worker: {w.Connections} coordinator(s), {w.TasksDone} task(s) done"
+            : WorkerError is not null ? "Worker: not running" : "Worker: off";
+        return AppPaths.Portable ? [first, $"Profile: {Settings.Compression.Profile}", worker, "Portable mode"]
+            : [first, $"Profile: {Settings.Compression.Profile}", worker];
     }
 
     private void Refresh()
@@ -949,6 +971,19 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private bool OnBatteryNow => Settings.Performance.PauseOnBattery && _platform.OnBattery;
 
+    /// <summary>Sends the status line and, while this PC lends itself or has just stopped, the cluster state, each when
+    /// it changed.</summary>
+    private void PushFigures()
+    {
+        var status = StatusNow();
+        if (!status.SequenceEqual(_lastStatus)) { _lastStatus = status; Pushed?.Invoke(new StatusLine(status)); }
+        if (_worker is not null || _lastCluster?.Worker is not null)
+        {
+            var cluster = ClusterStateNow();
+            if (cluster != _lastCluster) { _lastCluster = cluster; Pushed?.Invoke(new ClusterStateMessage(cluster)); }
+        }
+    }
+
     private void RefreshNow()
     {
         var jobs = Jobs.Snapshot();
@@ -957,8 +992,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         var active = jobs.FirstOrDefault(j => j.State is JobState.Running or JobState.Paused);
         var progress = active is null ? null : new TrayProgress(TrayText.Bucket(active.Fraction), active.State == JobState.Paused, false);
         if (progress != _lastProgress) { _icon.SetProgress(progress); _lastProgress = progress; }
-        var status = StatusNow();
-        if (!status.SequenceEqual(_lastStatus)) { _lastStatus = status; Pushed?.Invoke(new StatusLine(status)); }
+        PushFigures();
 
         // Pause on battery: each job that runs or waits is paused and remembered; on AC power only those resume.
         var (pause, resume) = _pauses.Step(OnBatteryNow, Jobs.PausedAll, jobs);
@@ -1028,6 +1062,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _fast?.Dispose();
         _slow?.Dispose();
         _fast = _slow = null;
+        StopWorkerTick();
         AppLog.Changed -= OnLogChanged;
         _aggregate?.Dispose();
         _iconRetry?.Dispose();

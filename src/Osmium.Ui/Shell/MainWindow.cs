@@ -252,11 +252,35 @@ public sealed class MainWindow : Window
 
     private void UpdateStatus() => _status.Text = string.Join(" · ", Host.Status);
 
+    /// <summary>Ctrl+1 to Ctrl+8 (top-row digits or the numeric keypad) open the pages in rail order, Ctrl+, opens
+    /// Settings, and Ctrl+Q exits Osmium (asking first while jobs run or a page holds unsaved edits).</summary>
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.Key < Key.D1 || e.Key > Key.D8) return;
-        if (RailLayout.PageForShortcut(e.Key - Key.D1 + 1) is { } page) Navigate(page);
+        if (ShortcutFor(e.Key, e.KeyModifiers) is not { } action) return;
         e.Handled = true;
+        if (action == ExitShortcut)
+        {
+            if (Host.Connected) Host.ExitApp(confirm: true);
+            else Close(); // no tray process: closing the window ends this process
+        }
+        else Navigate(action);
+    }
+
+    /// <summary>What <see cref="ShortcutFor"/> returns for Ctrl+Q.</summary>
+    internal const string ExitShortcut = "exit";
+
+    /// <summary>The page a key opens, <see cref="ExitShortcut"/> for Ctrl+Q, or null when the key is no shortcut.</summary>
+    internal static string? ShortcutFor(Key key, KeyModifiers modifiers)
+    {
+        if (modifiers != KeyModifiers.Control) return null;
+        int digit = key is >= Key.D1 and <= Key.D8 ? key - Key.D1 + 1 : key is >= Key.NumPad1 and <= Key.NumPad8 ? key - Key.NumPad1 + 1 : 0;
+        if (digit > 0) return RailLayout.PageForShortcut(digit);
+        return key switch
+        {
+            Key.OemComma => PageNames.Settings,
+            Key.Q => ExitShortcut,
+            _ => null,
+        };
     }
 
     private static IReadOnlyList<string> PathsOf(DragEventArgs e) =>
