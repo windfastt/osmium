@@ -31,10 +31,13 @@ Companion documents: [FORMAT.md](FORMAT.md) (binary spec) · [PLAN.md](PLAN.md) 
 ## 2. Architecture
 
 ```
-                         ┌───────────────────────────── Windows only ─────────────────────────────┐
- Explorer verbs ──┐      │  Osmium.App.exe (WinForms, tray)                                        │
- Send To / CLI ───┼─pipe─┤   TrayApplicationContext · MainForm pages · TuneDialog · SettingsRenderer│
- Installer ───────┘      │   Win32 adapters: registry, DWM theme, icons, idle/power                │
+                         ┌────────────────────────────── Windows only ──────────────────────────────┐
+ Explorer verbs ──┐      │  Osmium.App.exe (tray process, native code)                              │
+ Send To / CLI ───┼─pipe─┤   TrayHost · jobs · notification-area icon and menu · Explorer verbs ·   │
+ Installer ───────┘      │   cluster worker · Win32 adapters: registry, theme, icons, power         │
+                         │        │ link pipe (".link", current user only)                          │
+                         │  Osmium.Window.exe (window process, Avalonia, native code)               │
+                         │   MainWindow pages · TuneDialog · SettingsRenderer · dialogs             │
                          └───────────────▲──────────────────────────────────────────────────────────┘
                                          │ references
  ┌──────────────── net10.0 (cross-platform, unit-tested on Linux) ────────────────────────────────────┐
@@ -44,8 +47,9 @@ Companion documents: [FORMAT.md](FORMAT.md) (binary spec) · [PLAN.md](PLAN.md) 
  │                  Distributed (secure channel, discovery, scheduler) · Crypto · Hashing             │
  │ Osmium.Cli       osmium.exe: a / x / l / t / analyze / explain / lab / tune / worker / rules check │
  └────────────────────────────────────────────────────────────────────────────────────────────────────┘
-   Managed-only dependencies: ZstdSharp.Port · LZMA-SDK (7-Zip C# SDK) · SharpCompress (BZip2, PPMd) ·
-   System.IO.Hashing · BCL (Brotli, Deflate, AES-GCM, ECDH, HKDF, PBKDF2, SHA-256)
+   Engine dependencies (managed): ZstdSharp.Port · LZMA-SDK (7-Zip C# SDK) · SharpCompress (BZip2, PPMd) ·
+   System.IO.Hashing · BCL (Brotli, Deflate, AES-GCM, ECDH, HKDF, PBKDF2, SHA-256). The window adds Avalonia with
+   SkiaSharp, HarfBuzzSharp and ANGLE (native libraries beside Osmium.Window.exe).
 ```
 
 Data flow for compression:
@@ -346,28 +350,42 @@ record RuleActions(PipelineSpec? Pipeline, bool? Store, bool? Exclude, string[]?
 ## 12. Desktop application
 
 ### 12.1 Projects
-- `Osmium.Desktop` (net10.0, no WinForms): settings model + `[Setting]` descriptors, IPC protocol and invocation
-  coalescer, shell registration plan, tray text/menu model, watch-folder settle engine. Unit-tested on Linux.
-- `Osmium.App` (net10.0-windows, WinForms, code-built UI, no designer/resx) → `Osmium.App.exe`.
-  The CLI is `osmium.exe`; distinct names avoid a case-insensitive collision.
+- `Osmium.Desktop` (net10.0, no user interface): settings model + `[Setting]` descriptors, IPC protocol and invocation
+  coalescer, the tray–window link (messages, limits, peer checks), shell registration plan, tray text/menu model,
+  watch-folder settle engine. Unit-tested on Linux.
+- `Osmium.Tray` (net10.0, no UI framework) → `Osmium.App.exe`, the tray process: icon, menu, balloons, jobs, Explorer
+  verbs, watch folders, the cluster worker. `Osmium.Ui` (net10.0, Avalonia on Win32 with Skia) → `Osmium.Window.exe`,
+  the window process: the pages and dialogs. Both are published as native code; the tray keeps the executable name,
+  mutexes, pipe and arguments of the 0.1 app, so the installer, the Explorer verbs and Start with Windows are
+  unchanged. The CLI is `osmium.exe`; distinct names avoid a case-insensitive collision.
 
 ### 12.2 Tray
-- `Application.Run(new TrayApplicationContext())`; the main window is created lazily. `--tray` starts hidden.
+- The tray process runs its own Win32 message loop and starts the window process on demand (Open, a page, a dialog);
+  the window stays for three minutes after its last window closes, so a reopen is instant. `--tray` starts hidden.
 - Menu: header (status) · Open Osmium · Compress files… · Compress folder… · Extract archive… · Profile ▸ ·
-  Recent jobs ▸ · Pause/Resume all · Pause for ▸ · ☑ Watch folders · ☑ Lend this PC (worker) · Settings… · Exit.
-- Left click opens the window. A ring progress icon is rendered from 26 pre-cached frames (0–100 % in 4 % steps) and
-  colours follow the *taskbar* theme (`SystemUsesLightTheme`). HICONs are cloned then `DestroyIcon`-ed (no handle leaks).
+  Recent jobs ▸ · Pause/Resume all · ☑ Watch folders · ☑ Lend this PC (worker) · Settings… · About · Exit; it follows
+  the app theme.
+- Left click opens the window. The progress ring icon is drawn per DPI, theme and state and cached; colours follow the
+  *taskbar* theme (`SystemUsesLightTheme`). Icons are destroyed when replaced (no handle leaks), and the icon is added
+  again when Explorer restarts.
 - Tooltip clamped to 127 chars. Balloon notifications on completion with savings ("photos.osa — 1.20 GB → 708 MB,
-  41 % smaller"), aggregated within 5 s; All / Failures only / None.
+  41 % smaller"), aggregated within 5 s; All / Failures only / None. A balloon click opens the job, Jobs, Cluster or
+  Settings.
 - Close button hides to tray (configurable); Windows shutdown / installer close requests are always honoured.
-  The icon is hidden and disposed on every exit path (no ghost icons).
+  Exit ends the window process first; the icon is removed on every exit path (no ghost icons).
 
-### 12.3 Single instance and shell invocations
-- Mutex `Local\Osmium.App.{UserSid}`; named pipe `Osmium.App.{UserSid}.{SessionId}` with `CurrentUserOnly`.
-- Secondary instances forward their command line *before* WinForms initialises and exit.
+### 12.3 Single instance, shell invocations and the link
+- Mutex `Local\Osmium.App.{UserSid}`; named pipe `Osmium.App.{UserSid}.{SessionId}` with `CurrentUserOnly`. Both
+  processes hold the installer's sentinel `Osmium.App.Running`; `--quit` also ends a window left after a tray crash.
+- Secondary instances forward their command line before any window or icon is created, and exit.
 - Explorer starts one process per selected file; the **coalescer** batches invocations with the same verb within a
   350 ms sliding window (hard cap 4 s / 10 000 paths) into one job.
 - Messages: length-prefixed UTF-8 JSON (`invoke`, `show`, `quit`, `ping`).
+- The window talks to the tray over a second pipe (the same name plus `.link`): versioned, length-checked JSON
+  messages, one window at a time; each end first checks that the peer is the program folder's other executable,
+  in the same session with the same integrity level and elevation. The tray owns jobs, settings and
+  the worker; the window shows them and asks. A window that stops answering is treated as gone, and every question it
+  leaves open gets the answer that writes nothing.
 
 ### 12.4 Main window
 Nav rail + pages: **Compress** (file list with detected type / plan / patch indicator; right-click Tune, Deep auto-tune,
@@ -386,10 +404,11 @@ runs quick tests or a budgeted deep auto-tune.
   features are flagged).
 
 ### 12.6 Theming and DPI
-- Dark/light palette, owner-drawn nav rail, `DarkMode_Explorer` window theme for lists, DWM immersive dark title bar.
-- PerMonitorV2: every form sets `AutoScaleMode.Dpi` with `AutoScaleDimensions = 96×96`; layouts use
-  TableLayoutPanel/FlowLayoutPanel; fonts/pens/brushes cached, never created in Paint.
-- Defensive runtime guards: UI thread dispatcher, global exception handlers, hidden owner for dialogs.
+- Dark/light tokens (`Theme/Tokens.cs`, `Theme/*.axaml`) follow the Windows app theme live; the bundled faces are
+  static subsets of Anybody, Instrument Sans and Martian Mono (SIL OFL).
+- PerMonitorV2: Avalonia lays out in logical units and renders per monitor scale; the tray draws its icons for the
+  taskbar's DPI.
+- Defensive runtime guards: UI thread dispatcher, global exception handlers in both processes, owned dialogs.
 
 ## 13. Windows integration, installer, CI
 
@@ -403,9 +422,11 @@ runs quick tests or a budgeted deep auto-tune.
   association / Send To / PATH, graceful `--quit` before upgrade, `--unregister` on uninstall with a registry fallback,
   optional removal of user data.
 - **CI** (`ubuntu-latest`, `windows-latest` and native `windows-11-arm`): restore, build, the Core, Desktop and Cli
-  test suites on all three, publish App + CLI self-contained into one folder (shared runtime), `--selftest-ui`
-  screenshots, Inno Setup compile, portable ZIP, release on `v*` tags. Further workflows run the Ui and Tray suites,
-  the compatibility check with Osmium 0.1.1 and the seeded fuzz runs.
+  test suites on all three, publish the tray and the window as native code and the CLI
+  self-contained into one checked folder (`build/publish.ps1`), `--selftest-ui` screenshots, Inno Setup compile and
+  installer tests (upgrades over a running 0.1.1 included), portable ZIP, release on `v*` tags. Further workflows run
+  the Ui and Tray suites with a smoke run, the accessibility probe and the native-versus-JIT parity check, the
+  compatibility check with Osmium 0.1.1 and the seeded fuzz runs.
 
 ## 14. Security model
 
@@ -422,7 +443,7 @@ runs quick tests or a budgeted deep auto-tune.
 
 ## 15. Testing strategy
 xUnit suites in `tests/`: `Osmium.Core.Tests` (1,068 test methods; 2,498 test cases on Linux, of which 113 run on
-Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (544 methods), `Osmium.Cli.Tests`
+Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (540 methods), `Osmium.Cli.Tests`
 (105), `Osmium.Ui.Tests` (178) and `Osmium.Tray.Tests` (107).
 - **Codecs and filters**: every method in the registry round-trips the same samples: empty, 1 byte, 5 bytes,
   odd-length random data, zeros, text, UTF-8, 32-bit records and x86-like and adversarial x86 bytes
@@ -434,8 +455,9 @@ Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (5
   fuzz runs of every reader and of block descriptors (`Fuzz/`), which a nightly workflow runs with more cases.
 - **Cluster**: real workers on loopback, and a fake worker that answers wrongly, slowly or not at all
   (`FakeWorker`, `ClusterResultTests`, `ClusterTimeoutTests`).
-- **App**: the WinForms layer is exercised on Windows CI by `--selftest-ui`, which does real work on a generated
-  sample folder and renders every page and dialog.
+- **App**: the tray's logic and the window's pages run headless on Linux (`Osmium.Tray.Tests`, `Osmium.Ui.Tests`);
+  on Windows CI, `--selftest-ui` runs both processes, does real work on a generated sample folder and renders every
+  page, dialog and tray state.
 
 ## 16. Scope
 

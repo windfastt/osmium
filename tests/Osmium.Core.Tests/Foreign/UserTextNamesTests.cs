@@ -4,8 +4,9 @@ namespace Osmium.Core.Tests.Foreign;
 
 /// <summary>
 /// No text a user sees calls a method or format by a trademark ("Deflate64", "ZIP64") or names a product: not the
-/// methods and details of any archive Osmium opens, and not the string literals of the app, the desktop code, the
-/// command-line tool or the engine. The command-line test project checks every run's output the same way.
+/// methods and details of any archive Osmium opens, and not the string literals or the markup text of the tray, the
+/// window, the desktop code, the command-line tool or the engine. The command-line test project checks every run's
+/// output the same way.
 /// </summary>
 public class UserTextNamesTests
 {
@@ -71,15 +72,18 @@ public class UserTextNamesTests
         var problems = new List<string>();
         int literals = 0;
         bool sawAllowed = false;
-        foreach (var project in new[] { "Osmium.App", "Osmium.Desktop", "Osmium.Cli", "Osmium.Core" })
+        foreach (var project in new[] { "Osmium.Tray", "Osmium.Ui", "Osmium.Desktop", "Osmium.Cli", "Osmium.Core" })
         {
             string dir = Path.Combine(root, "src", project);
-            if (!Directory.Exists(dir)) continue;
-            foreach (var file in Directory.GetFiles(dir, "*.cs", SearchOption.AllDirectories))
+            Assert.True(Directory.Exists(dir), $"{dir} does not exist: the list of projects is out of date");
+            foreach (var file in Directory.GetFiles(dir, "*", SearchOption.AllDirectories))
             {
+                bool markup = file.EndsWith(".axaml", StringComparison.Ordinal);
+                if (!markup && !file.EndsWith(".cs", StringComparison.Ordinal)) continue;
                 string rel = Path.GetRelativePath(root, file).Replace('\\', '/');
                 if (rel.Contains("/obj/", StringComparison.Ordinal) || rel.Contains("/bin/", StringComparison.Ordinal)) continue;
-                foreach (string lit in StringLiterals(File.ReadAllText(file)))
+                string content = File.ReadAllText(file);
+                foreach (string lit in markup ? MarkupTexts(content) : StringLiterals(content))
                 {
                     literals++;
                     string text = lit;
@@ -96,6 +100,14 @@ public class UserTextNamesTests
         Assert.Empty(problems);
         Assert.True(literals > 1000, $"only {literals} string literals were found");
         Assert.True(sawAllowed, "the allowed exceptions were not found; update the list");
+    }
+
+    /// <summary>Every attribute value and text node of a markup file (.axaml); nothing from comments.</summary>
+    internal static List<string> MarkupTexts(string markup)
+    {
+        var doc = System.Xml.Linq.XDocument.Parse(markup);
+        return [.. doc.Descendants().SelectMany(e => e.Attributes().Select(a => a.Value)
+            .Concat(e.Nodes().OfType<System.Xml.Linq.XText>().Select(t => t.Value)))];
     }
 
     /// <summary>The text of every string literal in <paramref name="code"/>, interpolation holes left out; nothing from

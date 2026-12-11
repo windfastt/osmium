@@ -22,6 +22,8 @@ dotnet build Osmium.sln -c Release
 dotnet test -c Release --project tests/Osmium.Core.Tests
 dotnet test -c Release --project tests/Osmium.Desktop.Tests
 dotnet test -c Release --project tests/Osmium.Cli.Tests
+dotnet test -c Release --project tests/Osmium.Tray.Tests
+dotnet test -c Release --project tests/Osmium.Ui.Tests
 ```
 
 The tests use xUnit v3 on Microsoft.Testing.Platform (selected in `global.json`), which is why `dotnet test` takes
@@ -31,19 +33,23 @@ The tests use xUnit v3 on Microsoft.Testing.Platform (selected in `global.json`)
 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.GoldenVectorTests
 ```
 
-Everything except the Windows app runs on Linux as well as Windows. The app (`src/Osmium.App`, Windows Forms)
-compiles on both but runs only on Windows. CI exercises it on Windows x64 with
-`Osmium.App.exe --selftest-ui <folder> [dark]`, which does real work on a generated sample folder and renders every
-page and dialog to PNG.
+Everything except the Windows app runs on Linux as well as Windows. The app is two processes: the tray
+(`src/Osmium.Tray`, `Osmium.App.exe`) and the window (`src/Osmium.Ui`, Avalonia, `Osmium.Window.exe`). Both build on
+Linux, where `tests/Osmium.Tray.Tests` and `tests/Osmium.Ui.Tests` run the tray's logic and render the window
+headless. CI runs them on Windows x64 and ARM64 with `Osmium.App.exe --selftest-ui <folder> [dark]`, which does real
+work on a generated sample folder and renders every page, dialog and tray state to PNG.
 
-Windows packaging needs PowerShell 7:
+Windows packaging needs PowerShell 7 and, because the tray and the window are published as native code, the Visual
+Studio C++ build tools for the target architecture (x64, or ARM64 for `-Arch arm64`):
 
 ```powershell
-pwsh build/publish.ps1 -Arch x64    # or -Arch arm64; optional -Version 1.2.3 and -SkipInstaller
+pwsh build/publish.ps1 -Arch x64    # or -Arch arm64; optional -Version 1.2.3, -SkipInstaller and -FolderOnly
 ```
 
-The output goes to `artifacts/`. Unless you pass `-SkipInstaller`, the script also builds the installer with
-Inno Setup 6 and installs Inno Setup with Chocolatey if it is missing.
+The output goes to `artifacts/`: the program folder in `artifacts/publish/win-<arch>`, checked for the files it must
+hold and the executables' imports. Unless you pass `-SkipInstaller` or `-FolderOnly`, the script also builds the
+standalone command-line tool, the portable ZIP and the installer with Inno Setup 6, which it installs with
+Chocolatey from a package checked against a pinned SHA-256.
 
 ### Generated files
 
@@ -59,10 +65,11 @@ Never edit these by hand: change the source, then regenerate. CI fails when they
 | Path | Contents |
 |---|---|
 | `src/Osmium.Core` | The engine: `.osa` container, codecs, filters, analysis, planner, cluster |
-| `src/Osmium.Desktop` | App logic without Windows Forms (settings, jobs, IPC, Explorer registration), unit-tested on Linux |
-| `src/Osmium.App` | The Windows Forms tray app, `Osmium.App.exe` |
+| `src/Osmium.Desktop` | App logic without a user interface (settings, jobs, IPC, the tray–window link, Explorer registration), unit-tested on Linux |
+| `src/Osmium.Tray` | The tray process, `Osmium.App.exe`: the notification-area icon, jobs, Explorer verbs, the cluster worker |
+| `src/Osmium.Ui` | The window process, `Osmium.Window.exe` (Avalonia): the pages and dialogs |
 | `src/Osmium.Cli` | The command-line tool, `osmium.exe` |
-| `tests/` | `Osmium.Core.Tests`, `Osmium.Desktop.Tests` and `Osmium.Cli.Tests` |
+| `tests/` | `Osmium.Core.Tests`, `Osmium.Desktop.Tests`, `Osmium.Cli.Tests`, `Osmium.Tray.Tests` and `Osmium.Ui.Tests` |
 | `build/`, `installer/` | Windows packaging script and Inno Setup script |
 | `tools/` | Website and settings-reference generators, benchmark scripts |
 
@@ -106,8 +113,9 @@ Never edit these by hand: change the source, then regenerate. CI fails when they
   THIRD-PARTY-NOTICES.md. Osmium CM uses techniques described for the PAQ/lpaq family of compressors. Never copy,
   port, translate or closely paraphrase GPL-licensed code, including PAQ, lpaq and paq8px: work from published
   descriptions of an algorithm, not from GPL source, and say in the pull request where a technique comes from.
-- Keep Windows Forms code thin. Put logic in `src/Osmium.Desktop`, where it can be unit-tested on Linux, and keep UI
-  changes small, compile-checked and defensive.
+- Keep the window and the tray thin. Put logic in `src/Osmium.Desktop`, where it can be unit-tested on Linux, and keep
+  UI changes small, compile-checked and defensive. Both executables are published as native code: no reflection the
+  native build cannot see (CI fails on any trim or AOT warning).
 - Text that users see is plain and specific, has no apologies, and names things the way users see them.
 
 ### Tests
