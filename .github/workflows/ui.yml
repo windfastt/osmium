@@ -1,8 +1,11 @@
 name: UI
 
 # The window (src/Osmium.Ui, Osmium.Window.exe) and the tray process (src/Osmium.Tray, Osmium.App.exe): headless tests
-# and a native build on Linux, and on Windows x64 and ARM64 a native publish of both executables into one folder,
-# its import tables, a smoke run and the parity check against the JIT build on the same runner.
+# and a native build on Linux, and on Windows x64 and ARM64 the program folder as releases build it (build/publish.ps1,
+# which also checks its files and the executables' import tables), a smoke run, the self-test beside a running Osmium,
+# the accessibility probe and the parity check against the JIT build on the same runner. CI (ci.yml) builds the release
+# downloads from the same script, runs these tests too and runs the downloads' self-test, installer tests and the ARM64
+# run of the cross-built folder.
 
 on:
   pull_request:
@@ -13,11 +16,15 @@ on:
       - 'src/Osmium.Core/**'
       - 'tests/Osmium.Ui*/**'
       - 'tests/Osmium.Tray.Tests/**'
+      - 'src/NativeImports.props'
+      - 'build/publish.ps1'
+      - 'Directory.Build.props'
+      - 'global.json'
       - '.github/workflows/ui.yml'
   workflow_dispatch:
     inputs:
       publish-mode:
-        description: 'aot: native code (the default); fallback: ReadyToRun (the tray process) and composite ReadyToRun (the window)'
+        description: 'aot: native code (the default); fallback: both executables ReadyToRun and self-contained'
         type: choice
         options: [aot, fallback]
         default: aot
@@ -35,8 +42,8 @@ jobs:
     name: Headless tests and native build (Linux)
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
       # nuget.org only, so the locked restore checks the hashes of nuget.org's packages.
@@ -68,13 +75,13 @@ jobs:
           done
           ./artifacts/native-linux/Osmium.Tray/Osmium.App --selftest-aot-parity artifacts/parity/tray-native.json
           cmp artifacts/parity/tray-jit.json artifacts/parity/tray-native.json
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: ui-headless-renders
           path: artifacts/ui-headless
           if-no-files-found: ignore
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: aot-parity-reference
@@ -92,82 +99,28 @@ jobs:
         include:
           - os: windows-latest
             rid: win-x64
+            arch: x64
           - os: windows-11-arm
             rid: win-arm64
+            arch: arm64
     runs-on: ${{ matrix.os }}
     defaults:
       run:
         shell: pwsh
     env:
       MODE: ${{ github.event.inputs.publish-mode || 'aot' }}
+      ARCH: ${{ matrix.arch }}
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5.4.0
         with:
           global-json-file: global.json
-      - name: Restore (locked, from nuget.org only)
-        run: |
-          dotnet restore src/Osmium.Tray --locked-mode --source https://api.nuget.org/v3/index.json
-          dotnet restore src/Osmium.Ui --locked-mode --source https://api.nuget.org/v3/index.json
-      - name: Publish both executables into one folder (fails on any IL warning)
-        run: |
-          $out = "artifacts/publish/${{ matrix.rid }}"
-          New-Item -ItemType Directory -Force artifacts | Out-Null
-          # The publish restores for its runtime and the native compiler, whose packages follow the SDK, so it does not use
-          # the committed lock file (it writes its own under obj); the packages it shares with the locked restore above were checked there.
-          foreach ($p in 'Osmium.Tray', 'Osmium.Ui') {
-            # An explicit list of strings: one argument per element, nothing empty.
-            $publishArgs = [System.Collections.Generic.List[string]]::new()
-            $publishArgs.AddRange([string[]]@('publish', "src/$p", '-c', 'Release', '-r', '${{ matrix.rid }}', '-o', $out,
-              '-p:NuGetLockFilePath=obj/publish.packages.lock.json', '--source', 'https://api.nuget.org/v3/index.json'))
-            if ($env:MODE -eq 'fallback') {
-              $publishArgs.Add('-p:PublishReadyToRun=true')
-              $publishArgs.Add('-p:SelfContained=true')
-              if ($p -eq 'Osmium.Ui') { $publishArgs.Add('-p:PublishReadyToRunComposite=true') }
-            } else {
-              $publishArgs.Add('-p:PublishAot=true')
-            }
-            Write-Host "dotnet $($publishArgs -join ' ')"
-            & dotnet @publishArgs 2>&1 | Tee-Object -FilePath "artifacts/publish-$p.log"
-            if ($LASTEXITCODE -ne 0) { throw "publish of $p failed" }
-            if (Select-String -Path "artifacts/publish-$p.log" -Pattern 'warning IL' -Quiet) { throw "IL warnings in the publish of $p" }
-          }
-          Get-ChildItem $out | Sort-Object Name | Format-Table Name, Length
-      - name: Static imports are KnownDLLs or API sets only
-        if: env.MODE == 'aot'
-        run: |
-          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
-          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Host*\*\dumpbin.exe' | Select-Object -First 1
-          if (-not $dumpbin) { throw 'dumpbin was not found' }
-          $known = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs').PSObject.Properties |
-            Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Value)".ToLowerInvariant() }
-          $bad = @()
-          foreach ($exe in 'Osmium.App.exe', 'Osmium.Window.exe') {
-            $lines = & $dumpbin /nologo /imports "artifacts/publish/${{ matrix.rid }}/$exe"
-            $lines | Out-File -Append artifacts/imports.txt
-            # dumpbin lists the static imports, then (if any) the delay-load imports, each block under its own heading.
-            $section = ''
-            $static = @(); $delay = @()
-            foreach ($line in $lines) {
-              if ($line -match 'Section contains the following delay load imports') { $section = 'delay'; continue }
-              if ($line -match 'Section contains the following imports') { $section = 'static'; continue }
-              if ($line -match '^\s*Summary\s*$') { $section = ''; continue }
-              if ($line -match '^\s{4}(\S+\.dll)\s*$') {
-                $d = $Matches[1].ToLowerInvariant()
-                if ($section -eq 'static') { $static += $d } elseif ($section -eq 'delay') { $delay += $d }
-              }
-            }
-            foreach ($d in ($static | Sort-Object -Unique)) {
-              if ($known -contains $d -or $d -like 'api-ms-win-*' -or $d -like 'ext-ms-win-*') { Write-Host "ok    $exe imports $d" }
-              else { Write-Host "FAIL  $exe imports $d statically (neither a KnownDLL nor an API set)"; $bad += "$exe -> $d" }
-            }
-            # Delay-loaded libraries are resolved at first use, after Main restricted the search; they must be System32's.
-            foreach ($d in ($delay | Sort-Object -Unique)) {
-              if (Test-Path (Join-Path "$env:SystemRoot\System32" $d)) { Write-Host "delay $exe delay-loads $d (System32)" }
-              else { Write-Host "FAIL  $exe delay-loads $d, which is not a System32 library"; $bad += "$exe -> $d (delay)" }
-            }
-          }
-          if ($bad.Count -gt 0) { throw "static imports outside KnownDLLs and API sets: $($bad -join ', ')" }
+      # The same script as the release build: a locked restore, the tray and the window published (native code, or
+      # ReadyToRun in fallback mode; any IL warning fails), the CLI beside them, then the folder's checks: the files it
+      # must hold, no debug symbols, the native compiler's runtime and, for native code, the static and delay-load
+      # imports (artifacts/logs/imports-<rid>.txt).
+      - name: Publish the program folder and check it
+        run: ./build/publish.ps1 -Arch $env:ARCH -Mode $env:MODE -FolderOnly
       - name: "Smoke — the window alone; the tray process starting, after an Explorer restart and a theme switch, and quitting"
         run: |
           # A failure prints its reason (as an error annotation too) and ends any Osmium process the step started.
@@ -214,10 +167,62 @@ jobs:
             if (-not (Wait-Log 'Notification-area icon added again after Explorer restarted' 1 60)) { Fail 'the icon was not added again after Explorer restarted' }
             Write-Host 'ok    the icon came back after Explorer restarted'
           } else { Write-Host 'skip  no Explorer runs on this runner' }
+          # The tray menu, opened as a right-click on the icon would (the icon's callback message to the tray window)
+          # and captured as a screen copy of the menu window; Esc closes it.
+          Add-Type -AssemblyName System.Drawing
+          Add-Type -Namespace Smoke -Name Menu -MemberDefinition @'
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindow(string c, string t);
+          [DllImport("user32.dll")] public static extern bool PostMessage(System.IntPtr h, uint m, System.UIntPtr w, System.IntPtr l);
+          [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr h, out RECT r);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr h);
+          public struct RECT { public int Left, Top, Right, Bottom; }
+          '@
+          function Shoot-Menu([string]$name) {
+            $owner = [Smoke.Menu]::FindWindow('Osmium.Tray', 'Osmium')
+            if ($owner -eq [IntPtr]::Zero) { Fail 'the tray window was not found for the menu capture' }
+            $area = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+            $point = (($area.Bottom - 8) -shl 16) -bor (($area.Right - 8) -band 0xFFFF)
+            [Smoke.Menu]::PostMessage($owner, 0x8001, [UIntPtr][uint32]$point, [IntPtr]0x7B) | Out-Null
+            $menu = [IntPtr]::Zero
+            $until = (Get-Date).AddSeconds(10)
+            while ((Get-Date) -lt $until) {
+              $menu = [Smoke.Menu]::FindWindow('#32768', $null)
+              if ($menu -ne [IntPtr]::Zero -and [Smoke.Menu]::IsWindowVisible($menu)) { break }
+              Start-Sleep -Milliseconds 100
+            }
+            if ($menu -eq [IntPtr]::Zero) { Fail 'the tray menu did not open' }
+            Start-Sleep -Milliseconds 400 # the menu's fade-in
+            $r = New-Object Smoke.Menu+RECT
+            [Smoke.Menu]::GetWindowRect($menu, [ref]$r) | Out-Null
+            $w = $r.Right - $r.Left; $h = $r.Bottom - $r.Top
+            if ($w -le 0 -or $h -le 0) { Fail "the tray menu has no size ($w x $h)" }
+            $bmp = New-Object System.Drawing.Bitmap $w, $h
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.CopyFromScreen($r.Left, $r.Top, 0, 0, $bmp.Size)
+            $g.Dispose()
+            New-Item -ItemType Directory -Force artifacts/smoke | Out-Null
+            $bmp.Save((Join-Path $PWD "artifacts/smoke/$name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+            $bmp.Dispose()
+            [Smoke.Menu]::PostMessage($menu, 0x0100, [UIntPtr][uint32]0x1B, [IntPtr]0) | Out-Null # WM_KEYDOWN Esc
+            $until = (Get-Date).AddSeconds(3)
+            while ((Get-Date) -lt $until -and [Smoke.Menu]::IsWindowVisible($menu)) { Start-Sleep -Milliseconds 100 }
+            if ([Smoke.Menu]::IsWindowVisible($menu)) {
+              Write-Host 'note  Esc posted to the menu did not close it; WM_CANCELMODE to the tray window'
+              [Smoke.Menu]::PostMessage($owner, 0x001F, [UIntPtr]::Zero, [IntPtr]0) | Out-Null
+              $until = (Get-Date).AddSeconds(5)
+              while ((Get-Date) -lt $until -and [Smoke.Menu]::IsWindowVisible($menu)) { Start-Sleep -Milliseconds 100 }
+            }
+            if ([Smoke.Menu]::IsWindowVisible($menu)) { Fail 'the tray menu did not close' }
+            Write-Host "ok    the tray menu captured: artifacts/smoke/$name.png ($w x $h)"
+          }
+          Add-Type -AssemblyName System.Windows.Forms
           # A theme switch reaches the menu: the dark-mode call runs again (or the menu says once why it stays light).
           $before = @(Read-Log | Select-String -SimpleMatch 'Tray menu follows the app theme').Count
           $personalize = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
           $light = (Get-ItemProperty $personalize -Name AppsUseLightTheme -ErrorAction SilentlyContinue).AppsUseLightTheme
+          $themeName = if ($light -eq 0) { 'dark' } else { 'light' }
+          $otherName = if ($light -eq 0) { 'light' } else { 'dark' }
+          Shoot-Menu "tray-menu-$themeName"
           Set-ItemProperty $personalize -Name AppsUseLightTheme -Value ([int](-not $light)) -Type DWord
           Add-Type -Namespace Smoke -Name Broadcast -MemberDefinition '[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr SendMessageTimeout(System.IntPtr h, uint m, System.UIntPtr w, string l, uint f, uint t, out System.UIntPtr r);'
           $r = [UIntPtr]::Zero
@@ -226,6 +231,7 @@ jobs:
             if (-not (Wait-Log 'Tray menu follows the app theme' ($before + 1))) { Fail 'the theme switch did not reach the menu' }
             Write-Host 'ok    the theme switch reached the menu'
           } else { Read-Log | Select-String 'tray menu stays light' | Select-Object -First 1 }
+          Shoot-Menu "tray-menu-$otherName"
           Set-ItemProperty $personalize -Name AppsUseLightTheme -Value ([int]$light) -Type DWord
           # The window: opened cold through the tray (a second Osmium.App.exe forwards "show"), closed (it lingers in
           # the same process), and opened again inside the linger time. Times come from the window's log lines.
@@ -256,6 +262,90 @@ jobs:
           $left = Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue
           if ($left) { Fail "Osmium processes left: $($left.Id -join ', ')" }
           Read-Log | Out-File artifacts/tray-smoke.log
+      - name: "Self-test — every shell step, dialog and tray shot on Windows, light and dark, beside a running Osmium"
+        timeout-minutes: 30
+        run: |
+          function Fail([string]$why) {
+            Write-Host "FAIL  $why"
+            Write-Host "::error title=Self-test::$why"
+            Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+            exit 1
+          }
+          $dir = Resolve-Path "artifacts/publish/${{ matrix.rid }}"
+          $roaming = Join-Path $env:APPDATA 'Osmium'
+          $local = Join-Path $env:LOCALAPPDATA 'Osmium'
+          $logDir = Join-Path $local 'logs'
+          function Read-Log { if (Test-Path $logDir) { Get-ChildItem $logDir -Filter 'osmium-*.log' | Get-Content } else { @() } }
+          # The user's Osmium: a tray process with its window open, whose data the self-test must leave alone.
+          $tray = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList '--tray' -PassThru
+          $until = (Get-Date).AddSeconds(20)
+          while ((Get-Date) -lt $until -and -not (Read-Log | Select-String -SimpleMatch 'Osmium started')) { Start-Sleep -Milliseconds 250 }
+          Start-Process -FilePath "$dir/Osmium.App.exe" -Wait | Out-Null
+          $until = (Get-Date).AddSeconds(30)
+          while ((Get-Date) -lt $until -and -not (Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue)) { Start-Sleep -Milliseconds 250 }
+          $window = Get-Process -Name 'Osmium.Window' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $window) { Fail "the user's window did not open" }
+          # Everything of the user's but the logs (which the running tray writes to): hashes and times.
+          function Snapshot {
+            foreach ($root in @($roaming, $local)) {
+              if (Test-Path $root) {
+                Get-ChildItem $root -Recurse -File | Where-Object { $_.DirectoryName -ne $logDir } |
+                  ForEach-Object { "$($_.FullName)|$($_.LastWriteTimeUtc.Ticks)|$((Get-FileHash $_.FullName).Hash)" }
+              }
+            }
+          }
+          $before = @(Snapshot)
+          $logBefore = @(Read-Log).Count
+          $failed = @()
+          foreach ($mode in @('', 'dark')) {
+            $argv = @('--selftest-ui', '"artifacts/selftest"') + @($mode | Where-Object { $_ })
+            $clock = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList $argv -PassThru
+            if (-not $p.WaitForExit(1200000)) { $p | Stop-Process -Force; $failed += "the $(if ($mode) { 'dark' } else { 'light' }) run did not end within 20 minutes" }
+            $log = if ($mode) { 'artifacts/selftest/selftest-dark.log' } else { 'artifacts/selftest/selftest.log' }
+            Write-Host "--- $log ($([int]$clock.Elapsed.TotalSeconds) s)"
+            if (Test-Path $log) { Get-Content $log } else { $failed += "$log was not written" }
+            if ($p.ExitCode -ne 0) { $failed += "the self-test ($(if ($mode) { 'dark' } else { 'light' })) ended with $($p.ExitCode)" }
+          }
+          # Isolation: the user's files unchanged, nothing of the runs in the user's log, the user's Osmium still running
+          # with the same window.
+          $after = @(Snapshot)
+          if (Compare-Object $before $after) { $failed += "the self-test changed the user's Osmium data: $((Compare-Object $before $after | ForEach-Object { $_.InputObject }) -join '; ')" }
+          $leaked = @(Read-Log | Select-Object -Skip $logBefore | Select-String -Pattern 'Self-test|SelfTest')
+          if ($leaked.Count -gt 0) { $failed += "the user's log has self-test lines: $($leaked[0].Line)" }
+          if ($tray.HasExited) { $failed += "the user's tray process ended during the self-test" }
+          if (-not (Get-Process -Id $window.Id -ErrorAction SilentlyContinue)) { $failed += "the user's window process ended during the self-test" }
+          if (@(Read-Log | Select-Object -Skip $logBefore | Select-String -SimpleMatch "Osmium's window closed unexpectedly").Count -gt 0) { $failed += "the user's window lost its link" }
+          Start-Process -FilePath "$dir/Osmium.App.exe" -ArgumentList '--quit' -Wait | Out-Null
+          $tray.WaitForExit(15000) | Out-Null
+          Get-ChildItem artifacts/selftest, artifacts/selftest/review -File -ErrorAction SilentlyContinue | Format-Table Name, Length
+          if ($failed.Count -gt 0) { foreach ($f in $failed) { Write-Host "FAIL  $f" }; Fail ($failed -join '; ') }
+          Write-Host 'ok    both runs passed, and the running Osmium was left alone'
+      - name: "Accessibility probe — the automation tree of the shell, the kit, the tray menu and the pages, and a keyboard pass"
+        timeout-minutes: 30
+        run: |
+          dotnet build tests/Osmium.Ui.UiaProbe -c Release
+          if ($LASTEXITCODE) { throw 'the probe did not build' }
+          $probe = Get-ChildItem tests/Osmium.Ui.UiaProbe/bin/Release -Recurse -Filter 'Osmium.Ui.UiaProbe.exe' | Select-Object -First 1
+          & $probe.FullName --app "artifacts/publish/${{ matrix.rid }}" --out artifacts/selftest/uia
+          $code = $LASTEXITCODE
+          Get-Process -Name 'Osmium.App', 'Osmium.Window' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          if ($code -ne 0) { Write-Host "::error title=Accessibility probe::the probe found problems (see uia-probe.log)"; exit 1 }
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ui-accessibility-${{ matrix.rid }}
+          path: |
+            artifacts/selftest/uia/*.txt
+            artifacts/selftest/uia/*.log
+            artifacts/selftest/uia/run-*/*.log
+          if-no-files-found: warn
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: ui-selftest-screenshots-${{ matrix.rid }}
+          path: artifacts/selftest
+          if-no-files-found: ignore
       - name: Osmium's logs and the system's error reports (always)
         if: always()
         run: |
@@ -292,13 +382,14 @@ jobs:
             } else { Write-Host "ok    $($r.Name): the native document equals the JIT document ($($a.Hash))" }
           }
           if ($failed.Count -gt 0) { throw ($failed -join '; ') }
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: always()
         with:
           name: ui-windows-${{ matrix.rid }}
           path: |
             artifacts/*.log
-            artifacts/imports.txt
+            artifacts/logs/imports-*.txt
             artifacts/parity
             artifacts/osmium-logs
+            artifacts/smoke
           if-no-files-found: ignore

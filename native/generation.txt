@@ -5,7 +5,7 @@
 # Every change to a setting of the interface layer (src/osmium_native.c: mc, contentSizeFlag, the chunk size if it
 # ever affected output, the LzFindPrepare call, any parameter clamp) and every change to an upstream file bumps BOTH
 # the generation and the abi number (README.md, "Encoder generations").
-generation=native-1
-abi=1
+generation=native-2
+abi=2
 lzma-sdk=26.06
-zstd=1.5.7
+zstd=1.6.0

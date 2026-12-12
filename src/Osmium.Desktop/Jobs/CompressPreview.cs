@@ -31,14 +31,15 @@ public static class CompressPreview
     }
 
     /// <summary>A patch from the Compress page as a job rule for the input at <paramref name="rootName"/> (its archive
-    /// path): "store", "exclude", or a pipeline. A folder's patch covers everything below it.</summary>
+    /// path): "store", "exclude", or a pipeline. A folder's patch covers everything below it. The rule is held to that
+    /// archive path, so a same-named file or folder inside another input is left alone.</summary>
     public static Rule PatchRule(string rootName, bool isFolder, string patch, bool global = false)
     {
         var match = new RuleMatch();
         string leaf = rootName;
         if (global) match.Globs = [isFolder ? $"**/{leaf}/**" : $"**/{leaf}"];
-        else if (isFolder) match.Globs = [rootName + "/**"]; // '*' and '?' cannot occur in Windows names
-        else match.Path = rootName;
+        else if (isFolder) { match.Globs = [rootName + "/**"]; match.Rooted = true; } // '*' and '?' cannot occur in Windows names
+        else { match.Path = rootName; match.Rooted = true; }
         var actions = patch switch
         {
             "store" => new RuleActions { Store = true },
@@ -53,6 +54,22 @@ public static class CompressPreview
             Origin = new RuleOrigin { Type = "manual", At = DateTime.UtcNow },
         };
     }
+
+    /// <summary>The job rules for a list of inputs and the patches set on some of them (keyed by the input's path as
+    /// listed): one rule per patched input, held to the archive path <see cref="RootNames"/> gives it.</summary>
+    public static List<Rule> PatchRules(IReadOnlyList<string> inputs, IReadOnlyDictionary<string, string> patches)
+    {
+        var roots = RootNames(inputs);
+        var rules = new List<Rule>();
+        for (int i = 0; i < inputs.Count; i++)
+            if (patches.TryGetValue(inputs[i], out var patch))
+                rules.Add(PatchRule(roots[i], Directory.Exists(inputs[i]), patch));
+        return rules;
+    }
+
+    /// <summary>How many files the page analyses at once: as many as the job's planner analyses with these settings
+    /// (Performance → Threads, at most eight).</summary>
+    public static int AnalysisDegree(OsmiumSettings s) => Planner.AnalysisDegree(JobManager.PlanThreads(s));
 
     /// <summary>
     /// The Plan column for one file: "Patched: …" for the page's own patch, "Left out by a rule", "Stored (rule)",

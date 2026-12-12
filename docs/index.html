@@ -7,6 +7,7 @@
 <meta name="robots" content="noindex, nofollow">
 <meta name="description" content="Osmium is an MIT-licensed file compressor for Windows that plans a compression pipeline for each kind of data.">
 <title>Osmium</title>
+<script>document.documentElement.classList.add("js");</script>
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%233a2a96'/><stop offset='1' stop-color='%2314a0d2'/></linearGradient></defs><rect x='1.3' y='1.3' width='29.4' height='29.4' rx='7' fill='url(%23g)'/><polygon points='16,5.8 25.1,11 16,16.3 6.9,11' fill='%23f0f4ff'/><polygon points='25.1,11 25.1,21.6 16,26.9 16,16.3' fill='%23aab6d7'/><polygon points='6.9,11 16,16.3 16,26.9 6.9,21.6' fill='%237884af'/></svg>">
 <style>
 /* Fonts are served from this site (SIL Open Font License 1.1, see fonts/*-OFL.txt): no requests to other hosts. */
@@ -84,6 +85,12 @@ code, pre, kbd, .mono { font-family: var(--font-mono); font-stretch: 87.5%; }
 code { font-size: .84em; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.skip {
+  position: absolute; left: 12px; top: -80px; z-index: 20; padding: 10px 14px; border-radius: 8px;
+  background: var(--btn); color: var(--btn-ink); font: 600 15px/1 var(--font-body); text-decoration: none;
+}
+.skip:focus { top: 12px; }
+main:focus { outline: none; }
 
 .wrap {
   max-width: 1200px;
@@ -114,10 +121,10 @@ h3 { font-size: 21px; font-weight: 680; font-stretch: 86%; line-height: 1.2; }
   -webkit-backdrop-filter: blur(12px); backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--line-soft);
 }
-.top-in { display: flex; align-items: center; gap: 28px; height: 62px; }
+.top-in { position: relative; display: flex; align-items: center; gap: 28px; height: 62px; }
 .brand { display: flex; align-items: center; gap: 10px; color: var(--ink); text-decoration: none; font: 720 21px/1 var(--font-display); font-stretch: 80%; }
 .top nav { display: flex; gap: 22px; margin-left: auto; }
-.top nav a { color: var(--ink-2); text-decoration: none; font-size: 15px; }
+.top nav a { color: var(--ink-2); text-decoration: none; font-size: 15px; white-space: nowrap; }
 .top nav a:hover { color: var(--ink); text-decoration: underline; }
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 9px; min-height: 46px; padding: 0 20px;
@@ -128,7 +135,25 @@ h3 { font-size: 21px; font-weight: 680; font-stretch: 86%; line-height: 1.2; }
 .btn-primary:hover { background: var(--btn-hover); }
 .btn-ghost { background: var(--surface); color: var(--ink); border-color: var(--line); }
 .btn-ghost:hover { border-color: var(--axis); }
-@media (max-width: 900px) { .top nav { display: none; } .top .btn { margin-left: auto; } }
+.menu-btn { display: none; }
+/* Where the sections do not fit on one line they move into a menu (without script they scroll sideways instead). */
+@media (max-width: 1120px) {
+  .top nav { overflow-x: auto; scrollbar-width: none; }
+  .js .menu-btn { display: inline-flex; margin-left: auto; }
+  .js .top nav {
+    display: none; position: absolute; top: calc(100% + 6px); right: 0; z-index: 10; min-width: 220px; margin: 0; padding: 6px;
+    flex-direction: column; gap: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
+    box-shadow: var(--shadow); overflow: visible;
+  }
+  .js .top.open nav { display: flex; }
+  .js .top nav a { padding: 10px 12px; border-radius: 8px; font-size: 16px; color: var(--ink); }
+  .js .top nav a:hover { background: var(--sunk); text-decoration: none; }
+}
+@media (max-width: 480px) {
+  .top-in { gap: 12px; }
+  .menu-btn { padding: 0 11px; }
+  .menu-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+}
 
 /* ---------------------------------------------------------------- hero */
 .hero { padding-block: clamp(44px, 7vw, 92px) clamp(56px, 7vw, 96px); overflow-x: clip; }
@@ -140,7 +165,7 @@ h3 { font-size: 21px; font-weight: 680; font-stretch: 86%; line-height: 1.2; }
 .tile b { place-self: center; font: 760 25px/1 var(--font-display); font-stretch: 92%; }
 .h1 {
   margin-top: 4px; overflow-x: clip;
-  font-size: clamp(48px, 7.4vw, 100px); font-weight: 800; font-stretch: 62%; line-height: .9; letter-spacing: -.012em;
+  font-size: clamp(48px, 7.4vw, 92px); font-weight: 800; font-stretch: 62%; line-height: .9; letter-spacing: -.012em;
 }
 @media (max-width: 920px) { .h1 { font-size: clamp(48px, 12vw, 112px); } }
 .h1 .ln { display: block; white-space: nowrap; }
@@ -153,15 +178,18 @@ h3 { font-size: 21px; font-weight: 680; font-stretch: 86%; line-height: 1.2; }
   display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, .9fr); gap: clamp(32px, 5vw, 64px); align-items: center;
 }
 @media (max-width: 920px) { .hero-grid { grid-template-columns: minmax(0, 1fr); } }
-.hero-copy { display: grid; gap: 24px; align-content: center; min-width: 0; }
+.hero-copy { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-content: center; min-width: 0; }
+@media (max-width: 380px) { .h1 { font-size: clamp(40px, 14vw, 112px); } .eyebrow { gap: 12px; } }
 .ctas { display: flex; flex-wrap: wrap; gap: 12px; }
 .meta { color: var(--muted); font-size: 14.5px; }
 
 /* ---------------------------------------------------------------- results */
 .tiles {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 230px), 1fr)); gap: 1px; margin-top: clamp(44px, 6vw, 72px);
+  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; margin-top: clamp(44px, 6vw, 72px);
   background: var(--line); border: 1px solid var(--line); border-radius: 14px; overflow: hidden;
 }
+@media (max-width: 1007px) { .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 559px) { .tiles { grid-template-columns: minmax(0, 1fr); } }
 .st { background: var(--surface); padding: 22px 22px 24px; display: grid; gap: 6px; align-content: start; }
 .st .v { font: 650 clamp(34px, 3.6vw, 44px)/1.05 var(--font-body); letter-spacing: -.01em; }
 .st .l { color: var(--ink-2); font-size: 15px; line-height: 1.45; }
@@ -229,8 +257,8 @@ table.data th { font-weight: 600; color: var(--ink-2); border-bottom-color: var(
 table.data th:first-child, table.data td:first-child { text-align: left; }
 table.data tr.osm td:first-child { font-weight: 600; }
 .okmark { color: var(--ok); }
-.notes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px 36px; margin-top: 40px; }
-@media (max-width: 900px) { .notes { grid-template-columns: minmax(0, 1fr); } }
+.notes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px 36px; margin-top: 40px; }
+@media (max-width: 760px) { .notes { grid-template-columns: minmax(0, 1fr); } }
 .note h4 { font: 650 15px/1.3 var(--font-body); margin-bottom: 6px; }
 .note p { color: var(--ink-2); font-size: 15px; }
 
@@ -250,6 +278,19 @@ table.plan th { font-weight: 600; color: var(--ink-2); border-bottom-color: var(
 table.plan td.n { white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
 table.plan code { font-size: 12px; word-break: break-word; color: var(--ink); }
 table.plan .k { color: var(--muted); font-size: 13px; display: block; }
+/* On phones each group is a small card: what it is, its sizes, then the pipeline. */
+@media (max-width: 600px) {
+  table.plan thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
+  table.plan, table.plan tbody { display: block; }
+  table.plan tr { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 2px 8px; padding: 12px 14px; border-bottom: 1px solid var(--line-soft); }
+  table.plan tr:last-child { border-bottom: 0; }
+  table.plan td { display: block; padding: 0; border: 0; }
+  table.plan td:nth-child(1) { grid-column: 1 / -1; font-weight: 600; }
+  table.plan td:nth-child(2) { grid-column: 1 / -1; color: var(--ink-2); }
+  table.plan td.n { text-align: left; }
+  table.plan td:nth-child(4)::before { content: "→ "; color: var(--muted); }
+  table.plan td:nth-child(5) { grid-column: 1 / -1; margin-top: 4px; }
+}
 
 /* ---------------------------------------------------------------- screenshots */
 .shot { margin: 0; display: grid; gap: 10px; min-width: 0; }
@@ -316,7 +357,14 @@ table.prof td.d { color: var(--ink-2); min-width: 260px; }
 .wire i.l::after { left: 0; transform: rotate(-135deg); }
 @media (max-width: 560px) {
   .net { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-  .wire { padding: 4px 0; }
+  /* Stacked, the wire runs down to the workers and back up. */
+  .wire { grid-template-columns: minmax(0, 1fr) 16px 16px minmax(0, 1fr); align-items: center; gap: 0 6px; padding: 4px 0; }
+  .wire span:first-child { text-align: right; }
+  .wire span:last-child { text-align: left; }
+  .wire i { width: 0; height: 46px; margin: 0 auto; border-top: 0; border-left: 1.5px solid var(--axis); }
+  .wire i::after { left: -4.25px; }
+  .wire i.r::after { top: auto; bottom: 0; transform: rotate(135deg); }
+  .wire i.l::after { top: 0; transform: rotate(-45deg); }
 }
 ol.howto { list-style: none; padding: 0; display: grid; gap: 14px; counter-reset: h; }
 ol.howto li { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 4px 12px; counter-increment: h; }
@@ -380,6 +428,7 @@ ol.howto pre.code { margin-top: 6px; }
 .copyrow { position: relative; min-width: 0; }
 .copy { position: absolute; top: 8px; right: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink-2); border-radius: 6px; padding: 4px 10px; font: 500 12.5px/1.4 var(--font-body); cursor: pointer; }
 .copy:hover { color: var(--ink); }
+.callout code { font-size: .86em; word-break: break-word; }
 
 footer { padding-block: 44px 56px; border-top: 1px solid var(--line-soft); color: var(--muted); font-size: 14px; }
 .foot { display: flex; flex-wrap: wrap; gap: 14px 28px; align-items: center; justify-content: space-between; }
@@ -404,10 +453,12 @@ footer { padding-block: 44px 56px; border-top: 1px solid var(--line-soft); color
   </defs>
 </svg>
 
+<a class="skip" href="#top">Skip to content</a>
 <header class="top">
   <div class="wrap top-in">
     <a class="brand" href="#top"><svg width="28" height="28" aria-hidden="true"><use href="#i-logo"/></svg>Osmium</a>
-    <nav aria-label="Sections">
+    <button class="menu-btn btn btn-ghost btn-sm" type="button" aria-expanded="false" aria-controls="sections"><svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true"><path d="M2 4h12M2 8h12M2 12h12" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/></svg><span class="menu-label">Sections</span></button>
+    <nav id="sections" aria-label="Sections">
       <a href="#bench">Results</a>
       <a href="#how">How it works</a>
       <a href="#app">The app</a>
@@ -421,7 +472,7 @@ footer { padding-block: 44px 56px; border-top: 1px solid var(--line-soft); color
   </div>
 </header>
 
-<main id="top">
+<main id="top" tabindex="-1">
 <section class="hero">
   <div class="wrap">
     <div class="hero-grid">
@@ -532,7 +583,7 @@ footer { padding-block: 44px 56px; border-top: 1px solid var(--line-soft); color
 <section class="sec" id="app">
   <div class="wrap">
     <div class="sec-head">
-      <p class="spec">The app · tray icon · 8 pages · 66 settings in 11 categories</p>
+      <p class="spec">The app · tray icon · 8 pages · 67 settings in 11 categories</p>
       <h2>It lives next to the clock</h2>
       <p class="lede">Osmium starts with Windows and waits in the notification area. The ring fills while a job runs; hover it for
         the phase and percentage, right-click it for everything else. Drop files on the window, or right-click them in Explorer.</p>
@@ -545,7 +596,7 @@ footer { padding-block: 44px 56px; border-top: 1px solid var(--line-soft); color
 <section class="sec" id="control">
   <div class="wrap">
     <div class="sec-head">
-      <p class="spec">Per-file control · patches · rules · pipeline syntax · 37 codec and filter parameters</p>
+      <p class="spec">Per-file control · patches · rules · pipeline syntax · 46 codec and filter parameters</p>
       <h2>Override anything, per file</h2>
       <p class="lede">Automatic planning is the default, never the limit. Patch one file from its right-click menu, keep a
         rule for a whole kind of file, or type the pipeline yourself. <code>osmium explain</code> shows which rule or trial
@@ -731,7 +782,8 @@ osmium a out.osa data ^
     <div class="sec-head">
       <p class="spec">Download · version 0.1.1 · Windows 11, or Windows 10 version 1809 or later · x64; ARM64 builds are provided but were not tested on ARM64 hardware for 0.1.1</p>
       <h2>Download</h2>
-      <p class="lede">No separate .NET install is needed. Every file is on the GitHub release page with SHA-256 checksums.</p>
+      <p class="lede">No separate .NET install is needed. Every file is on the GitHub release page, listed with its SHA-256 in
+        SHA256SUMS.txt.</p>
     </div>
     <div class="dl">
       <div class="card">
@@ -758,6 +810,12 @@ osmium a out.osa data ^
       <strong>Windows may warn you the first time.</strong>
       <span>The builds are not code-signed yet, so SmartScreen can show “Windows protected your PC”. Choose <em>More info</em>, then <em>Run anyway</em>.</span>
     </div>
+    <div class="callout">
+      <strong>Check what you downloaded.</strong>
+      <span>Compare the file's SHA-256 with its line in <code>SHA256SUMS.txt</code> on the release page:
+        <code>Get-FileHash &lt;file&gt;</code> in PowerShell. To check that this repository's release workflow built it, use
+        the GitHub CLI: <code>gh attestation verify &lt;file&gt; --repo windfastt/osmium</code>.</span>
+    </div>
     <div class="build">
       <h3>Build from source</h3>
       <div class="copyrow">
@@ -767,6 +825,7 @@ dotnet test -c Release --project tests/Osmium.Core.Tests
 pwsh build/publish.ps1 -Arch x64</pre>
         <button class="copy" type="button" data-copy="build-cmd">Copy</button>
       </div>
+      <p class="sr" role="status" id="copy-status"></p>
     </div>
   </div>
 </section>
@@ -804,7 +863,7 @@ pwsh build/publish.ps1 -Arch x64</pre>
   </div>
 </footer>
 
-<script type="application/json" id="bench-data">{"datasets":[{"id":"mixed-folder","title":"Mixed folder","bytes":16749294,"files":33,"desc":"16.0 MiB, 33 files: license texts, ELF and .NET binaries, PNG and gzip files and duplicates, plus four files generated for the test: a CSV, 12-byte telemetry records, a WAV and a BMP."},{"id":"windows-app","title":"Folder of program files","bytes":129991486,"files":284,"desc":"124.0 MiB, 284 files: Osmium's own self-contained Windows build, mostly .NET runtime DLLs (ReadyToRun) and native x64 DLLs and EXEs, the kind of payload an installer ships."}],"rows":[{"ds":"mixed-folder","tool":"zip -9","setting":"zip -r -9","fam":"zip","bytes":7988941,"c":1.67,"d":0.09,"ok":true},{"ds":"mixed-folder","tool":"bzip2 -9","setting":"tar | bzip2 -9","fam":"bzip2","bytes":7975689,"c":1.11,"d":0.79,"ok":true},{"ds":"mixed-folder","tool":"Brotli 11","setting":"tar | brotli -q 11 -w 24","fam":"brotli","bytes":6490625,"c":37.95,"d":0.09,"ok":true},{"ds":"mixed-folder","tool":"Zstandard 22","setting":"tar | zstd --ultra -22 --long=31 -T1","fam":"zstd","bytes":7009249,"c":5.57,"d":0.04,"ok":true},{"ds":"mixed-folder","tool":"xz -9e","setting":"tar | xz -9e -T1","fam":"xz","bytes":6097804,"c":6.02,"d":0.33,"ok":true},{"ds":"mixed-folder","tool":"7-Zip LZMA2","setting":"7z a -mx=9 -m0=lzma2 -mfb=273 -md=256m -ms=on","fam":"7z","bytes":5831544,"c":2.0,"d":0.29,"ok":true},{"ds":"mixed-folder","tool":"7-Zip PPMd","setting":"7z a -m0=PPMd:mem=1024m:o=32 -ms=on","fam":"7z-ppmd","bytes":7384240,"c":3.91,"d":3.91,"ok":true},{"ds":"mixed-folder","tool":"lrzip -z","setting":"tar | lrzip -z -L 9 (ZPAQ back end)","fam":"lrzip","bytes":5303256,"c":24.34,"d":26.4,"ok":true},{"ds":"mixed-folder","tool":"ZPAQ -m5","setting":"zpaq a -m5","fam":"zpaq","bytes":5322286,"c":40.94,"d":42.41,"ok":true},{"ds":"mixed-folder","tool":"Osmium Fast","setting":"osmium a --profile fast","fam":"osmium-fast","bytes":8227600,"c":0.53,"d":0.19,"ok":true},{"ds":"mixed-folder","tool":"Osmium Balanced","setting":"osmium a --profile balanced","fam":"osmium-balanced","bytes":5604115,"c":6.93,"d":0.7,"ok":true},{"ds":"mixed-folder","tool":"Osmium Max","setting":"osmium a --profile max","fam":"osmium-max","bytes":5407507,"c":10.54,"d":0.5,"ok":true},{"ds":"mixed-folder","tool":"Osmium Ultra","setting":"osmium a --profile ultra","fam":"osmium-ultra","bytes":4965074,"c":339.54,"d":28.0,"ok":true},{"ds":"mixed-folder","tool":"Osmium Insane","setting":"osmium a --profile insane","fam":"osmium-insane","bytes":4944191,"c":1049.11,"d":33.91,"ok":true},{"ds":"windows-app","tool":"zip -9","setting":"zip -r -9","fam":"zip","bytes":53310076,"c":10.63,"d":0.94,"ok":true},{"ds":"windows-app","tool":"bzip2 -9","setting":"tar | bzip2 -9","fam":"bzip2","bytes":53246143,"c":9.35,"d":4.43,"ok":true},{"ds":"windows-app","tool":"Brotli 11","setting":"tar | brotli -q 11 -w 24","fam":"brotli","bytes":39687784,"c":309.36,"d":0.47,"ok":true},{"ds":"windows-app","tool":"Zstandard 22","setting":"tar | zstd --ultra -22 --long=31 -T1","fam":"zstd","bytes":40574485,"c":53.81,"d":0.25,"ok":true},{"ds":"windows-app","tool":"xz -9e","setting":"tar | xz -9e -T1","fam":"xz","bytes":37456232,"c":65.37,"d":2.08,"ok":true},{"ds":"windows-app","tool":"7-Zip LZMA2","setting":"7z a -mx=9 -m0=lzma2 -mfb=273 -md=256m -ms=on","fam":"7z","bytes":36645043,"c":32.98,"d":1.85,"ok":true},{"ds":"windows-app","tool":"7-Zip PPMd","setting":"7z a -m0=PPMd:mem=1024m:o=32 -ms=on","fam":"7z-ppmd","bytes":46207473,"c":27.79,"d":27.99,"ok":true},{"ds":"windows-app","tool":"lrzip -z","setting":"tar | lrzip -z -L 9 (ZPAQ back end)","fam":"lrzip","bytes":34431228,"c":68.2,"d":63.84,"ok":true},{"ds":"windows-app","tool":"ZPAQ -m5","setting":"zpaq a -m5","fam":"zpaq","bytes":33297191,"c":157.82,"d":150.94,"ok":true},{"ds":"windows-app","tool":"Osmium Fast","setting":"osmium a --profile fast","fam":"osmium-fast","bytes":50583901,"c":1.26,"d":0.31,"ok":true},{"ds":"windows-app","tool":"Osmium Balanced","setting":"osmium a --profile balanced","fam":"osmium-balanced","bytes":37771434,"c":69.39,"d":2.97,"ok":true},{"ds":"windows-app","tool":"Osmium Max","setting":"osmium a --profile max","fam":"osmium-max","bytes":37474430,"c":136.93,"d":5.24,"ok":true},{"ds":"windows-app","tool":"Osmium Ultra","setting":"osmium a --profile ultra","fam":"osmium-ultra","bytes":35483188,"c":1127.36,"d":459.21,"ok":true}],"tiles":[{"v":"−15.2 %","l":"vs 7-⁠Zip -⁠mx9 on the mixed folder in our test, which includes generated files","c":"Osmium Insane: 29.5 % of the original, against 34.8 %. Compress 17 min 29 s against 2.0 s, extract 34 s against 0.3 s, with Osmium on 4 cores and 7-⁠Zip at its default threading"},{"v":"−6.8 %","l":"vs lrzip -⁠z, the smallest other result on the same mixed folder","c":"Osmium Insane 4,944,191 bytes, lrzip -⁠z 5,303,256 bytes. Compress 17 min 29 s against 24 s, extract 34 s against 26 s, with Osmium on 4 cores and lrzip at its default threading"},{"v":"−3.2 %","l":"vs 7-⁠Zip -⁠mx9 on the folder of program files in our test","c":"Osmium Ultra: 27.3 % of the original, against 28.2 %. Compress 18 min 47 s against 33 s, extract 7 min 39 s against 1.9 s, with Osmium on 4 cores and 7-⁠Zip at its default threading. ZPAQ -⁠m5 is smaller still: 25.6 %"},{"v":"27 of 27","l":"benchmark archives unpacked byte-identical","c":"every run in the table below, checked file by file"}]}</script>
+<script type="application/json" id="bench-data">{"datasets":[{"id":"mixed-folder","title":"Mixed folder","bytes":16749294,"files":33,"desc":"16.0 MiB, 33 files: license texts, ELF and .NET binaries, PNG and gzip files and duplicates, plus four files generated for the test: a CSV, 12-byte telemetry records, a WAV and a BMP."},{"id":"windows-app","title":"Folder of program files","bytes":129991486,"files":284,"desc":"124.0 MiB, 284 files: Osmium 0.1.1's self-contained Windows build, mostly .NET runtime DLLs (ReadyToRun) and native x64 DLLs and EXEs, the kind of payload an installer ships."}],"rows":[{"ds":"mixed-folder","tool":"zip -9","setting":"zip -r -9","fam":"zip","bytes":7988941,"c":1.67,"d":0.09,"ok":true},{"ds":"mixed-folder","tool":"bzip2 -9","setting":"tar | bzip2 -9","fam":"bzip2","bytes":7975689,"c":1.11,"d":0.79,"ok":true},{"ds":"mixed-folder","tool":"Brotli 11","setting":"tar | brotli -q 11 -w 24","fam":"brotli","bytes":6490625,"c":37.95,"d":0.09,"ok":true},{"ds":"mixed-folder","tool":"Zstandard 22","setting":"tar | zstd --ultra -22 --long=31 -T1","fam":"zstd","bytes":7009249,"c":5.57,"d":0.04,"ok":true},{"ds":"mixed-folder","tool":"xz -9e","setting":"tar | xz -9e -T1","fam":"xz","bytes":6097804,"c":6.02,"d":0.33,"ok":true},{"ds":"mixed-folder","tool":"7-Zip LZMA2","setting":"7z a -mx=9 -m0=lzma2 -mfb=273 -md=256m -ms=on","fam":"7z","bytes":5831544,"c":2.0,"d":0.29,"ok":true},{"ds":"mixed-folder","tool":"7-Zip PPMd","setting":"7z a -m0=PPMd:mem=1024m:o=32 -ms=on","fam":"7z-ppmd","bytes":7384240,"c":3.91,"d":3.91,"ok":true},{"ds":"mixed-folder","tool":"lrzip -z","setting":"tar | lrzip -z -L 9 (ZPAQ back end)","fam":"lrzip","bytes":5303256,"c":24.34,"d":26.4,"ok":true},{"ds":"mixed-folder","tool":"ZPAQ -m5","setting":"zpaq a -m5","fam":"zpaq","bytes":5322286,"c":40.94,"d":42.41,"ok":true},{"ds":"mixed-folder","tool":"Osmium Fast","setting":"osmium a --profile fast","fam":"osmium-fast","bytes":8227600,"c":0.53,"d":0.19,"ok":true},{"ds":"mixed-folder","tool":"Osmium Balanced","setting":"osmium a --profile balanced","fam":"osmium-balanced","bytes":5604115,"c":6.93,"d":0.7,"ok":true},{"ds":"mixed-folder","tool":"Osmium Max","setting":"osmium a --profile max","fam":"osmium-max","bytes":5407507,"c":10.54,"d":0.5,"ok":true},{"ds":"mixed-folder","tool":"Osmium Ultra","setting":"osmium a --profile ultra","fam":"osmium-ultra","bytes":4965074,"c":339.54,"d":28.0,"ok":true},{"ds":"mixed-folder","tool":"Osmium Insane","setting":"osmium a --profile insane","fam":"osmium-insane","bytes":4944191,"c":1049.11,"d":33.91,"ok":true},{"ds":"windows-app","tool":"zip -9","setting":"zip -r -9","fam":"zip","bytes":53310076,"c":10.63,"d":0.94,"ok":true},{"ds":"windows-app","tool":"bzip2 -9","setting":"tar | bzip2 -9","fam":"bzip2","bytes":53246143,"c":9.35,"d":4.43,"ok":true},{"ds":"windows-app","tool":"Brotli 11","setting":"tar | brotli -q 11 -w 24","fam":"brotli","bytes":39687784,"c":309.36,"d":0.47,"ok":true},{"ds":"windows-app","tool":"Zstandard 22","setting":"tar | zstd --ultra -22 --long=31 -T1","fam":"zstd","bytes":40574485,"c":53.81,"d":0.25,"ok":true},{"ds":"windows-app","tool":"xz -9e","setting":"tar | xz -9e -T1","fam":"xz","bytes":37456232,"c":65.37,"d":2.08,"ok":true},{"ds":"windows-app","tool":"7-Zip LZMA2","setting":"7z a -mx=9 -m0=lzma2 -mfb=273 -md=256m -ms=on","fam":"7z","bytes":36645043,"c":32.98,"d":1.85,"ok":true},{"ds":"windows-app","tool":"7-Zip PPMd","setting":"7z a -m0=PPMd:mem=1024m:o=32 -ms=on","fam":"7z-ppmd","bytes":46207473,"c":27.79,"d":27.99,"ok":true},{"ds":"windows-app","tool":"lrzip -z","setting":"tar | lrzip -z -L 9 (ZPAQ back end)","fam":"lrzip","bytes":34431228,"c":68.2,"d":63.84,"ok":true},{"ds":"windows-app","tool":"ZPAQ -m5","setting":"zpaq a -m5","fam":"zpaq","bytes":33297191,"c":157.82,"d":150.94,"ok":true},{"ds":"windows-app","tool":"Osmium Fast","setting":"osmium a --profile fast","fam":"osmium-fast","bytes":50583901,"c":1.26,"d":0.31,"ok":true},{"ds":"windows-app","tool":"Osmium Balanced","setting":"osmium a --profile balanced","fam":"osmium-balanced","bytes":37771434,"c":69.39,"d":2.97,"ok":true},{"ds":"windows-app","tool":"Osmium Max","setting":"osmium a --profile max","fam":"osmium-max","bytes":37474430,"c":136.93,"d":5.24,"ok":true},{"ds":"windows-app","tool":"Osmium Ultra","setting":"osmium a --profile ultra","fam":"osmium-ultra","bytes":35483188,"c":1127.36,"d":459.21,"ok":true}],"tiles":[{"v":"−15.2 %","l":"vs 7-⁠Zip -⁠mx9 on the mixed folder in our test, which includes generated files","c":"Osmium Insane: 29.5 % of the original, against 34.8 %. Compress 17 min 29 s against 2.0 s, extract 34 s against 0.3 s, with Osmium on 4 cores and 7-⁠Zip at its default threading"},{"v":"−6.8 %","l":"vs lrzip -⁠z, the smallest other result on the same mixed folder","c":"Osmium Insane 4,944,191 bytes, lrzip -⁠z 5,303,256 bytes. Compress 17 min 29 s against 24 s, extract 34 s against 26 s, with Osmium on 4 cores and lrzip at its default threading"},{"v":"−3.2 %","l":"vs 7-⁠Zip -⁠mx9 on the folder of program files in our test","c":"Osmium Ultra: 27.3 % of the original, against 28.2 %. Compress 18 min 47 s against 33 s, extract 7 min 39 s against 1.9 s, with Osmium on 4 cores and 7-⁠Zip at its default threading. ZPAQ -⁠m5 is smaller still: 25.6 %"},{"v":"27 of 27","l":"benchmark archives unpacked byte-identical","c":"every run in the table below, checked file by file"}]}</script>
 <script>
 (() => {
   "use strict";
@@ -824,10 +883,29 @@ pwsh build/publish.ps1 -Arch x64</pre>
   const tDur = s => s < 60 ? Math.round(s) + "s" : s < 3600 ? Math.floor(s / 60) + "m " + String(Math.floor(s % 60)).padStart(2, "0") + "s"
     : Math.floor(s / 3600) + "h " + String(Math.floor((s % 3600) / 60)).padStart(2, "0") + "m";
 
+  // ------------------------------------------------------------ sections menu (narrow windows)
+  const top = $(".top"), menuBtn = $(".menu-btn");
+  const setMenu = (open, refocus) => {
+    top.classList.toggle("open", open);
+    menuBtn.setAttribute("aria-expanded", open ? "true" : "false");
+    if (!open && refocus) menuBtn.focus();
+  };
+  menuBtn.addEventListener("click", () => setMenu(menuBtn.getAttribute("aria-expanded") !== "true"));
+  $("#sections").addEventListener("click", e => { if (e.target.closest("a")) setMenu(false); });
+  top.addEventListener("focusout", e => { if (!top.contains(e.relatedTarget)) setMenu(false); });
+  document.addEventListener("click", e => { if (!top.contains(e.target)) setMenu(false); });
+  let hideTip = () => {};
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return;
+    if (top.classList.contains("open")) setMenu(false, true);
+    hideTip();
+  });
+
   let D;
   try { D = JSON.parse($("#bench-data").textContent); } catch (e) { D = null; }
   if (!D) return;
   const rowsOf = id => D.rows.filter(r => r.ds === id && r.ok);
+  const failedOf = id => D.rows.filter(r => r.ds === id && !r.ok);
   const find = (id, fam) => D.rows.find(r => r.ds === id && r.fam === fam && r.ok);
   const isOsm = r => r.fam.startsWith("osmium");
   const nice = r => r.tool;
@@ -858,7 +936,7 @@ pwsh build/publish.ps1 -Arch x64</pre>
     if (y < 8) y = rb.bottom - cb.top + 6;
     tip.style.left = x + "px"; tip.style.top = y + "px";
   }
-  function hideTip() { tip.hidden = true; }
+  hideTip = () => { tip.hidden = true; };
 
   for (const ds of D.datasets) {
     const rows = rowsOf(ds.id).sort((a, b) => a.bytes - b.bytes);
@@ -918,6 +996,14 @@ pwsh build/publish.ps1 -Arch x64</pre>
       const tr = el("tr", isOsm(r) ? "osm" : null);
       tr.append(el("td", null, nice(r) + (r.setting ? " — " + r.setting : "")), el("td", null, nf.format(r.bytes)), el("td", null, pct(r.bytes / ds.bytes, 2)),
         el("td", null, base && r !== base ? signed(r.bytes / base.bytes - 1) : "—"), el("td", null, secs(r.c)), el("td", null, secs(r.d)), el("td", "okmark", "✓ identical"));
+      tbody.append(tr);
+    }
+    // A run that failed is listed as failed, never left out.
+    for (const r of failedOf(ds.id)) {
+      const tr = el("tr", isOsm(r) ? "osm" : null);
+      const dash = () => el("td", null, "—");
+      tr.append(el("td", null, nice(r) + (r.setting ? " — " + r.setting : "")), r.bytes != null ? el("td", null, nf.format(r.bytes)) : dash(),
+        dash(), dash(), dash(), dash(), el("td", null, "✗ " + (r.note || "failed")));
       tbody.append(tr);
     }
     tb.append(tbody); tw.append(tb);
@@ -990,10 +1076,15 @@ pwsh build/publish.ps1 -Arch x64</pre>
   }
 
   // ------------------------------------------------------------ copy buttons
+  const copyStatus = $("#copy-status");
   for (const b of $$(".copy")) b.addEventListener("click", () => {
     const pre = document.getElementById(b.dataset.copy);
-    const done = () => { b.textContent = "Copied"; setTimeout(() => { b.textContent = "Copy"; }, 1600); };
-    const select = () => { const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r); b.textContent = "Selected"; };
+    const say = text => { copyStatus.textContent = ""; setTimeout(() => { copyStatus.textContent = text; }, 50); };
+    const done = () => { b.textContent = "Copied"; say("The build commands are copied."); setTimeout(() => { b.textContent = "Copy"; }, 1600); };
+    const select = () => {
+      const r = document.createRange(); r.selectNodeContents(pre); const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      b.textContent = "Selected"; say("The build commands are selected: press Ctrl+C to copy them.");
+    };
     try { navigator.clipboard.writeText(pre.textContent).then(done, select); } catch (e) { select(); }
   });
 })();

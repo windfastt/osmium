@@ -157,12 +157,17 @@ public partial class ClusterPage : UserControl, IUnsavedChanges, IPage
             : !set ? "Save a cluster key first: workers only answer PCs that use the same key." : "");
     }
 
+    /// <summary>The line of a PC that lends itself: its port and, once the tray sent them, what its worker has done.</summary>
+    internal static string LendingText(int port, WorkerFigures? w) =>
+        $"This PC is a worker on port {port.ToString(CultureInfo.InvariantCulture)}" + (w is null ? "."
+            : string.Create(CultureInfo.InvariantCulture, $": {w.Coordinators} coordinator(s), {w.Running} running, {w.TasksDone} task(s) done, {Osmium.Desktop.Tray.TrayText.Bytes(w.BytesReceived)} received."));
+
     /// <summary>The status line: the worker's state, or why it does not run, as a dot plus words.</summary>
     private void UpdateLocal()
     {
         var state = Host.Cluster.State;
         bool problem = !state.Lending && state.Status is not ("Off" or "Lending this PC") && !state.Status.StartsWith("Not lending this PC: no cluster key", StringComparison.Ordinal);
-        string text = state.Lending ? $"This PC is a worker on port {Port.ToString(CultureInfo.InvariantCulture)}."
+        string text = state.Lending ? LendingText(Port, state.Worker)
             : problem ? state.Status
             : !Host.Settings.ClusterKeySet ? "This PC is not lending its CPU. Save a cluster key first."
             : "This PC is not lending its CPU. Turn on \"Lend this PC to the cluster\" to start the worker.";

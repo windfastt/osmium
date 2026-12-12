@@ -252,11 +252,35 @@ public sealed class MainWindow : Window
 
     private void UpdateStatus() => _status.Text = string.Join(" · ", Host.Status);
 
+    /// <summary>Ctrl+1 to Ctrl+8 (top-row digits or the numeric keypad) open the pages in rail order, Ctrl+, opens
+    /// Settings, and Ctrl+Q exits Osmium (asking first while jobs run or a page holds unsaved edits).</summary>
     private void OnKeyDown(object? sender, KeyEventArgs e)
     {
-        if (!e.KeyModifiers.HasFlag(KeyModifiers.Control) || e.Key < Key.D1 || e.Key > Key.D8) return;
-        if (RailLayout.PageForShortcut(e.Key - Key.D1 + 1) is { } page) Navigate(page);
+        if (ShortcutFor(e.Key, e.KeyModifiers) is not { } action) return;
         e.Handled = true;
+        if (action == ExitShortcut)
+        {
+            if (Host.Connected) Host.ExitApp(confirm: true);
+            else Close(); // no tray process: closing the window ends this process
+        }
+        else Navigate(action);
+    }
+
+    /// <summary>What <see cref="ShortcutFor"/> returns for Ctrl+Q.</summary>
+    internal const string ExitShortcut = "exit";
+
+    /// <summary>The page a key opens, <see cref="ExitShortcut"/> for Ctrl+Q, or null when the key is no shortcut.</summary>
+    internal static string? ShortcutFor(Key key, KeyModifiers modifiers)
+    {
+        if (modifiers != KeyModifiers.Control) return null;
+        int digit = key is >= Key.D1 and <= Key.D8 ? key - Key.D1 + 1 : key is >= Key.NumPad1 and <= Key.NumPad8 ? key - Key.NumPad1 + 1 : 0;
+        if (digit > 0) return RailLayout.PageForShortcut(digit);
+        return key switch
+        {
+            Key.OemComma => PageNames.Settings,
+            Key.Q => ExitShortcut,
+            _ => null,
+        };
     }
 
     private static IReadOnlyList<string> PathsOf(DragEventArgs e) =>
@@ -282,15 +306,28 @@ public sealed class MainWindow : Window
         return true;
     }
 
+    /// <summary>Closes the window without asking about unsaved edits, which are discarded (the self-test's close and
+    /// reopen cycles).</summary>
+    internal void CloseDiscarding()
+    {
+        _closeConfirmed = true;
+        Close();
+    }
+
     protected override async void OnClosing(WindowClosingEventArgs e)
     {
         base.OnClosing(e);
         if (_closeConfirmed) return;
         var unsaved = PagesWithUnsavedChanges();
-        if (unsaved.Count > 0)
+        bool exits = Host.Connected && Host.Settings.Current.General.CloseButton == CloseAction.Exit;
+        // When the close exits Osmium, the tray's exit question names the running work; otherwise this one does.
+        IReadOnlyList<string> stopping = exits && unsaved.Count == 0 ? [] : OperationsStoppedByClosing();
+        if (unsaved.Count > 0 || stopping.Count > 0)
         {
             e.Cancel = true;
-            if (!await Ui.AskAsync(UnsavedQuestion(unsaved), "Discard changes", "Keep editing", "Osmium", yesIsDefault: false))
+            bool edits = unsaved.Count > 0;
+            if (!await Ui.AskAsync(CloseQuestion(unsaved, stopping), edits ? "Discard changes" : "Stop and close",
+                    edits ? "Keep editing" : "Keep running", "Osmium", yesIsDefault: false))
                 return;
             _closeConfirmed = true;
             Close();
@@ -301,6 +338,21 @@ public sealed class MainWindow : Window
             e.Cancel = true;
             Host.ExitApp(confirm: true);
         }
+    }
+
+    /// <summary>The names of the work on the created pages that closing the window stops ("The Lab run").</summary>
+    public IReadOnlyList<string> OperationsStoppedByClosing() =>
+        PageNames.All.Select(n => _pages.TryGetValue(n, out var p) && p is IStopsOnClose s ? s.RunningOperation : null).OfType<string>().ToList();
+
+    /// <summary>The closing question: the work that closing stops, then the pages whose edits it discards.</summary>
+    internal static string CloseQuestion(IReadOnlyList<string> unsavedPages, IReadOnlyList<string> operations)
+    {
+        var lines = new List<string>();
+        if (operations.Count > 0)
+            lines.Add(operations.Count == 1 ? $"{operations[0]} is still running. Closing the window stops it."
+                : $"{string.Join(", ", operations.Take(operations.Count - 1))} and {operations[^1]} are still running. Closing the window stops them.");
+        if (unsavedPages.Count > 0) lines.Add(UnsavedQuestion(unsavedPages));
+        return string.Join("\n", lines);
     }
 
     /// <summary>"Settings and Rules have changes that are not saved. Closing the window discards them."</summary>

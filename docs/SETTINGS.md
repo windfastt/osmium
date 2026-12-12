@@ -4,7 +4,7 @@ Generated from the `[Setting]` metadata in `src/Osmium.Desktop/Settings/OsmiumSe
 definitions — the Settings page and the Tune dialog render exactly these. Stored in `%APPDATA%\Osmium\settings.json`
 (portable mode: `.\data\settings.json`).
 
-**66 settings in 11 categories**, plus 46 codec/filter parameters usable in pipelines, rules and the Tune dialog.
+**67 settings in 11 categories**, plus 46 codec/filter parameters usable in pipelines, rules and the Tune dialog.
 
 ## General
 
@@ -12,7 +12,7 @@ Appearance, startup and notifications.
 
 | Setting | Default | Range / choices | Notes |
 |---|---|---|---|
-| **Theme**<br>Follow Windows, or force light/dark. | System | System · Light · Dark | restart |
+| **Theme**<br>Follow Windows, or force light/dark. | System | System · Light · Dark |  |
 | **Start with Windows**<br>Start Osmium in the notification area when you sign in. | on |  |  |
 | **Close button**<br>What the window's close button does. | MinimizeToTray | MinimizeToTray · Exit |  |
 | **Notifications**<br>Balloon notifications when jobs finish. | All | All · FailuresOnly · None |  |
@@ -30,13 +30,14 @@ Defaults for new archives.
 | **Default profile**<br>Store → Insane: higher profiles try more algorithms and take longer. | Balanced | Store · Fast · Balanced · Max · Ultra · Insane |  |
 | **Decode-speed weight**<br>Penalise pipelines that are slow to extract (context mixing decompresses at about 0.3 MB/s). | None | None · Light · Strong |  |
 | **Deduplication**<br>Auto = profile default. Chunks finds repeats inside and across files (slower to plan). | Auto | Auto · Off · Files · Chunks |  |
-| **Solid block size**<br>0 = profile default (Balanced: 32 MiB). Larger blocks compress better, especially near-identical files or versions that would otherwise land in different blocks, but need more memory and run fewer blocks at once. | 0 | 0 – 1,024 MiB |  |
+| **Solid block size**<br>0 = profile default (Balanced: 32 MiB). Larger blocks compress better, especially near-identical files or versions that would otherwise land in different blocks, but need more memory and run fewer blocks at once. | 0 | 0 – 1024 MiB |  |
 | **Verify every block**<br>Decode each block and compare before writing it. Strongly recommended. | on |  | **caution** |
 | **Store planner log in archive**<br>Lets 'Explain' show why each pipeline was chosen (archive-relative paths only). | on |  |  |
 | **Exclude patterns**<br>One glob per line, e.g. *.tmp or node_modules/**. A pattern with / matches below the chosen folder (build/** is its build folder; /.env only its own .env); one without / matches a name anywhere. | `Thumbs.db`, `desktop.ini`, `*.osmium-part-*`, `*.osa.partial-*` |  |  |
 | **Include hidden files**<br> | on |  |  |
 | **After a verified compression, move the originals to the Recycle Bin**<br>Needs Verify every block. Only files and folders the archive holds completely and unchanged move, and only on drives with a Recycle Bin; the job's log says why anything stays. When the Recycle Bin is full, Windows makes room by removing its oldest items, as it does for every delete. | off |  | **caution** |
 | **Use only the built-in encoders**<br>Compress LZMA and Zstandard with Osmium's own encoders instead of the faster native ones. Archives open the same either way. Osmium chooses when it first compresses after starting; a change after that applies from the next start. | off |  |  |
+| **Spare copy of the file list**<br>A second copy of an .osa archive's file list and header at its end, so that the archive still opens in full when one of them is damaged. Automatic adds it when it costs little: the archive's compressed data is 1 MiB or more, and the file list is at most 2 % of that. Always adds it to every archive that holds data. | Automatic | Automatic · Always · Never |  |
 
 ## Codecs
 
@@ -76,7 +77,7 @@ How hard the planner searches for the best pipeline.
 |---|---|---|---|
 | **Sample windows per file**<br>0 = profile default. More windows = better detection, slower start. | 0 | 0 – 512 |  |
 | **Candidates per group**<br>0 = profile default. Upper bound of pipelines raced by successive halving. | 0 | 0 – 200 |  |
-| **Parameter-search evaluations**<br>-1 = profile default, 0 = off. Hill-climbing steps per group. | -1 | -1 – 1,000 |  |
+| **Parameter-search evaluations**<br>-1 = profile default, 0 = off. Hill-climbing steps per group. | -1 | -1 – 1000 |  |
 | **Race top-2 on full blocks**<br>Compress every block twice with the two best pipelines and keep the smaller (Insane does this). | off |  |  |
 
 ## Performance
@@ -99,7 +100,7 @@ Encryption defaults.
 |---|---|---|---|
 | **Encrypt new archives by default**<br>Ticks Encrypt on the Compress page, and Explorer quick-compress asks for a password. Watch folders pause while it is on, because they cannot ask for one. | off |  |  |
 | **Password protection**<br>How much work every password guess costs, for new encrypted archives. Standard: Argon2id with 1 GiB of memory, about a second to open. Strong: 2 GiB, about three times as long. Maximum: 4 GiB, about six times as long; PCs with less than 8 GB of memory may not open it. Compatible: PBKDF2, which Osmium 0.1 can open, but guessing is far cheaper. | Standard | Standard · Strong · Maximum · Compatible |  |
-| **PBKDF2 iterations**<br>For Compatible protection only. Higher = slower guessing and slower to open. | 600000 | 100,000 – 20,000,000 | advanced, shown when `Protection=Compatible` |
+| **PBKDF2 iterations**<br>For Compatible protection only. Higher = slower guessing and slower to open. | 600,000 | 100,000 – 20,000,000 | advanced, shown when `Protection=Compatible` |
 | **Remember passwords until Osmium exits**<br> | off |  |  |
 | **Hide exact sizes**<br>Pads encrypted blocks so their exact sizes are hidden, at a cost of up to 12 % in size. Osmium 0.1 cannot open such archives. The file list of an encrypted archive is always padded, except with Compatible protection. | off |  | shown when `!Protection=Compatible` |
 
@@ -112,7 +113,7 @@ Explorer and Windows integration.
 | **Explorer context menu**<br>"Osmium" submenu on files, folders and archives (under "Show more options" on Windows 11). | on |  |  |
 | **Open .osa archives with Osmium**<br> | on |  |  |
 | **Quick-compress profiles in menu**<br>Profiles offered directly in the context menu (one per line). | `balanced`, `ultra` |  |  |
-| **Invocation batching window**<br>Explorer starts one process per selected file; invocations within this window become one job. | 350 | 100 – 5,000 ms | advanced, restart |
+| **Invocation batching window**<br>Explorer starts one process per selected file; invocations within this window become one job. | 350 | 100 – 5000 ms | advanced, restart |
 
 ## Watch folders
 
@@ -132,7 +133,7 @@ Share compression work between PCs on your network.
 | **Find workers automatically (LAN)**<br> | on |  | shown when `UseWorkers` |
 | **Worker addresses**<br>host:port, one per line (for routed networks/VPNs). | (empty) |  | shown when `UseWorkers` |
 | **Lend this PC as a worker**<br>Other Osmium PCs with the same cluster key can send work here. They see file contents (never names). | off |  |  |
-| **Worker port**<br> | 46510 | 1,024 – 65,535 | advanced |
+| **Worker port**<br> | 46510 | 1024 – 65535 | advanced |
 | **Worker slots**<br>0 = all logical processors. | 0 | 0 – 512 |  |
 | **Worker memory limit**<br>0 = automatic. | 0 | 0 – 1,048,576 MiB |  |
 | **Cluster key**<br>Shared secret (OSM1-…). Generate one on the Cluster page. | (empty) |  |  |
@@ -170,7 +171,8 @@ Each watched folder (Settings → Watch folders) has: path, include subfolders, 
 ## Codec and filter parameters
 
 Use them in pipeline strings (`lzma(dict=128M,lc=0,lp=2,pb=2)`), in rules (`"params": { "lzma.dict": "256M" }`) or in the Tune dialog.
-Sizes accept K/M/G suffixes. "Searched" parameters are explored by the hill-climbing optimizer.
+Sizes accept K/M/G suffixes; switches take `on`/`off` (or 1/0); a choice is written as the number after its name
+(`mf=1` for `bt4 (1)`). "Searched" parameters are explored by the hill-climbing optimizer.
 
 ### `store` — Store (codec, id 0)
 
@@ -203,8 +205,8 @@ Very fast decoding with a configurable long window; good all-rounder.
 |---|---|---|---|---|
 | `level` | 19 | 1 – 22 | 3, 9, 15, 19, 21, 22 | Level. Compression level; 20–22 are 'ultra' levels. |
 | `wlog` | 0 | 0 – 31 | 0, 24, 27, 30 | Window (log2). Match window as a power of two; 0 = automatic (fits the block, 20–27). |
-| `ldm` | 0 | 0 – 1 | 0, 1 | Long-distance matching. Finds repeats far apart (large backups, VM images). |
-| `ldmmin` | 0 | 0 – 4,096 | — | LDM minimum match. 0 = default (64). Smaller finds more but costs speed. **(experimental)** |
+| `ldm` | off | off · on | off, on | Long-distance matching. Finds repeats far apart (large backups, VM images). |
+| `ldmmin` | 0 | 0 – 4096 | — | LDM minimum match. 0 = default (64). Smaller finds more but costs speed. **(experimental)** |
 | `strategy` | 0 | 0 – 9 | 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 | Strategy. 0 = level default; 9 = btultra2. **(experimental)** |
 
 ### `lzma` — LZMA (codec, id 4)
@@ -218,7 +220,7 @@ The 7-Zip algorithm. Excellent ratio with fast decoding; lc/lp/pb tune it to the
 | `lp` | 0 | 0 – 4 | 0, 1, 2 | Literal position bits. Alignment of literals. 2 suits 32-bit records. |
 | `pb` | 2 | 0 – 4 | 0, 1, 2 | Position bits. Alignment of matches. 0 suits text, 2 binaries. |
 | `fb` | 273 | 5 – 273 | 32, 64, 128, 273 | Fast bytes. Longer is slower and usually smaller. |
-| `mf` | 1 | 0 – 1 | 0, 1 | Match finder. bt2 (less RAM) or bt4 (better). |
+| `mf` | bt4 (1) | bt2 (0) · bt4 (1) | bt2 (0), bt4 (1) | Match finder. bt2 (less RAM) or bt4 (better). |
 
 ### `bzip2` — BZip2 (codec, id 5)
 
@@ -242,8 +244,8 @@ Osmium's own context-mixing compressor: usually the smallest output, but slow (~
 | Parameter | Default | Range | Searched values | Meaning |
 |---|---|---|---|---|
 | `mem` | 22 | 16 – 26 | — (resource/structure) | Model memory (log2 of 64-byte buckets). Hash-table size: 20 = 64 MiB, 22 = 256 MiB, 24 = 1 GiB, 26 = 4 GiB. Same memory is needed to decompress. |
-| `models` | 767 | 0 – 4,095 | 767, 1,599, 975, 4,095 | Model set (flags). Bit flags selecting context models: orders 2/3/4/5/6/8, word, word pair, sparse A/B/C, match, record. |
-| `limit` | 255 | 2 – 1,023 | 60, 127, 255, 1,023 | Counter adaptation limit. Higher = more stationary statistics, lower = adapts faster to changing data. |
+| `models` | 767 | 0 – 4095 | 767, 1599, 975, 4095 | Model set (flags). Bit flags selecting context models: orders 2/3/4/5/6/8, word, word pair, sparse A/B/C, match, record. |
+| `limit` | 255 | 2 – 1023 | 60, 127, 255, 1023 | Counter adaptation limit. Higher = more stationary statistics, lower = adapts faster to changing data. |
 | `lr` | 16 | 1 – 64 | 8, 12, 16, 24 | Mixer learning rate. First-layer mixer learning rate. |
 | `lr2` | 10 | 1 – 64 | 6, 10, 16 | Final mixer learning rate. Second-layer mixer learning rate. |
 | `minlen` | 6 | 3 – 32 | 4, 6, 8, 12 | Match model minimum length. Shortest repeat the match model will follow. |
@@ -257,8 +259,8 @@ Osmium's second-generation context-mixing compressor (bit histories, x86/x64 con
 | Parameter | Default | Range | Searched values | Meaning |
 |---|---|---|---|---|
 | `mem` | 22 | 16 – 24 | — (resource/structure) | Model memory (log2 of 64-byte lines). Hash-table size: 20 = 64 MiB, 22 = 256 MiB, 24 = 1 GiB. Same memory is needed to decompress. |
-| `models` | 767 | 0 – 12,287 | 767, 1,599, 975, 9,167, 12,287 | Model set (flags). Bit flags selecting context models: orders 2/3/4/5/6/8, word, word pair, sparse A/B/C, match, record, x86 (8192). |
-| `limit` | 255 | 2 – 1,023 | 60, 127, 255, 1,023 | Counter adaptation limit. Order-0/1 counters: higher = more stationary statistics, lower = adapts faster to changing data. |
+| `models` | 767 | 0 – 12287 | 767, 1599, 975, 9167, 12287 | Model set (flags). Bit flags selecting context models: orders 2/3/4/5/6/8, word, word pair, sparse A/B/C, match, record, x86 (8192). |
+| `limit` | 255 | 2 – 1023 | 60, 127, 255, 1023 | Counter adaptation limit. Order-0/1 counters: higher = more stationary statistics, lower = adapts faster to changing data. |
 | `lr` | 16 | 1 – 64 | 8, 12, 16, 24 | Mixer learning rate. First-layer mixer learning rate. |
 | `lr2` | 10 | 1 – 64 | 6, 10, 16 | Final mixer learning rate. Second-layer mixer learning rate. |
 | `minlen` | 6 | 3 – 32 | 4, 6, 8, 12 | Match model minimum length. Shortest repeat the match model will follow. |
@@ -303,7 +305,7 @@ Predicts each audio sample from previous ones and stores only the error. For unc
 | `length` | 2,147,483,647 | 0 – 2,147,483,647 | — (resource/structure) | Region length. Length of the PCM data (clipped to the block). |
 | `channels` | 2 | 1 – 8 | — (resource/structure) | Channels. Interleaved channel count. |
 | `lms` | 16 | 0 – 32 | 0, 8, 16, 32 | LMS order. Adaptive filter taps (0 = fixed predictor only). |
-| `split` | 1 | 0 – 1 | 0, 1 | Split byte planes. Store low bytes then high bytes of the residuals. |
+| `split` | on | off · on | off, on | Split byte planes. Store low bytes then high bytes of the residuals. |
 
 ### `image` — Image predictor (2-D) (filter, id 69)
 
@@ -316,7 +318,7 @@ Predicts each pixel from its left, upper and upper-left neighbours (MED). For un
 | `rows` | 1 | 1 – 1,048,576 | — (resource/structure) | Rows. Image height. |
 | `bpp` | 3 | 1 – 4 | — (resource/structure) | Bytes per pixel. 3 = 24-bit BGR, 4 = 32-bit BGRA, 1 = grayscale/indexed. |
 | `rowbytes` | 4 | 1 – 16,777,216 | — (resource/structure) | Row stride (bytes). Bytes per row including padding. |
-| `green` | 1 | 0 – 1 | 0, 1 | Subtract green. Decorrelate colour channels before prediction (bpp ≥ 3). |
+| `green` | on | off · on | off, on | Subtract green. Decorrelate colour channels before prediction (bpp ≥ 3). |
 
 ### `text` — Text dictionary + capitalization (filter, id 70)
 
@@ -330,5 +332,5 @@ Converts x64 RIP-relative addresses and CALL/JMP targets to absolute ones, follo
 
 | Parameter | Default | Range | Searched values | Meaning |
 |---|---|---|---|---|
-| `calls` | 1 | 0 – 1 | 0, 1 | Convert CALL/JMP. Also convert CALL/JMP rel32 (E8/E9) targets. Helps native code; .NET ReadyToRun code calls mostly through RIP-relative cells. |
+| `calls` | on | off · on | off, on | Convert CALL/JMP. Also convert CALL/JMP rel32 (E8/E9) targets. Helps native code; .NET ReadyToRun code calls mostly through RIP-relative cells. |
 

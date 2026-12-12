@@ -21,7 +21,9 @@ Companion documents: [FORMAT.md](FORMAT.md) (binary spec) · [PLAN.md](PLAN.md) 
 5. Never lose data: verify before commit, atomic writes, integrity hashes everywhere, deterministic codecs.
 
 **Non-goals (v1)**
-- Writing 7z/RAR/ZIP archives (Osmium reads only its own `.osa` format; ZIP export is backlog).
+- Writing 7z, RAR or TAR archives, and reading RAR. Osmium writes `.osa` archives and ZIP files (`osmium a name.zip`,
+  never encrypted); it opens, tests and extracts ZIP, 7z, TAR and single compressed files (.gz, .bz2, .xz, .zst) from
+  the command line.
 - Bit-exact recompression of embedded deflate (PNG/ZIP/PDF) and lossless JPEG recompression — requires
   native libraries (preflate, packJPG/lepton) that cannot be used managed-only; backlog.
 - Top-level Windows 11 context menu (needs a signed sparse MSIX package) — backlog.
@@ -29,10 +31,13 @@ Companion documents: [FORMAT.md](FORMAT.md) (binary spec) · [PLAN.md](PLAN.md) 
 ## 2. Architecture
 
 ```
-                         ┌───────────────────────────── Windows only ─────────────────────────────┐
- Explorer verbs ──┐      │  Osmium.App.exe (WinForms, tray)                                        │
- Send To / CLI ───┼─pipe─┤   TrayApplicationContext · MainForm pages · TuneDialog · SettingsRenderer│
- Installer ───────┘      │   Win32 adapters: registry, DWM theme, icons, idle/power                │
+                         ┌────────────────────────────── Windows only ──────────────────────────────┐
+ Explorer verbs ──┐      │  Osmium.App.exe (tray process, native code)                              │
+ Send To / CLI ───┼─pipe─┤   TrayHost · jobs · notification-area icon and menu · Explorer verbs ·   │
+ Installer ───────┘      │   cluster worker · Win32 adapters: registry, theme, icons, power         │
+                         │        │ link pipe (".link", current user only)                          │
+                         │  Osmium.Window.exe (window process, Avalonia, native code)               │
+                         │   MainWindow pages · TuneDialog · SettingsRenderer · dialogs             │
                          └───────────────▲──────────────────────────────────────────────────────────┘
                                          │ references
  ┌──────────────── net10.0 (cross-platform, unit-tested on Linux) ────────────────────────────────────┐
@@ -42,8 +47,9 @@ Companion documents: [FORMAT.md](FORMAT.md) (binary spec) · [PLAN.md](PLAN.md) 
  │                  Distributed (secure channel, discovery, scheduler) · Crypto · Hashing             │
  │ Osmium.Cli       osmium.exe: a / x / l / t / analyze / explain / lab / tune / worker / rules check │
  └────────────────────────────────────────────────────────────────────────────────────────────────────┘
-   Managed-only dependencies: ZstdSharp.Port · LZMA-SDK (7-Zip C# SDK) · SharpCompress (BZip2, PPMd) ·
-   System.IO.Hashing · BCL (Brotli, Deflate, AES-GCM, ECDH, HKDF, PBKDF2, SHA-256)
+   Engine dependencies (managed): ZstdSharp.Port · LZMA-SDK (7-Zip C# SDK) · SharpCompress (BZip2, PPMd) ·
+   System.IO.Hashing · BCL (Brotli, Deflate, AES-GCM, ECDH, HKDF, PBKDF2, SHA-256). The window adds Avalonia with
+   SkiaSharp, HarfBuzzSharp and ANGLE (native libraries beside Osmium.Window.exe).
 ```
 
 Data flow for compression:
@@ -71,20 +77,24 @@ Footer     = indexOffset | indexLength | archiveId[0..8] | CRC32 | "OSAE"
 - Encryption: Argon2id (kdf 2, 1 GiB, 2 passes, 4 lanes by default; PBKDF2-HMAC-SHA512, kdf 1, for archives Osmium 0.1 must
   open) → HKDF → AES-256-GCM key + password verifier; the *whole* block body (descriptor,
   hashes, payload) and the index are encrypted, so no plaintext content hash or file name is exposed.
-- Frames are written in completion order (parallel compression); the index maps segments to frame numbers.
+- Frames are written in the order of the plan, whatever order parallel compression finishes them in; the index maps
+  segments to frame numbers.
 
 ## 4. Codecs
 
 | Id | Codec | Implementation | Key parameters (range, default) | Notes |
 |---|---|---|---|---|
 | 0 | Store | – | – | |
-| 1 | Deflate | BCL | level Optimal/SmallestSize | compatibility baseline |
+| 1 | Deflate | BCL | level 1–9 (9) | compatibility baseline |
 | 2 | Brotli | BCL `BrotliEncoder` | quality 0–11 (11), window 10–24 (24) | strong on text, very fast decode |
-| 3 | Zstd | ZstdSharp.Port | level 1–22 (19), windowLog 10–31 (27), LDM on/off, strategy, targetLength | fast decode, long range |
-| 4 | LZMA | LZMA-SDK | dict 64 KiB–1.5 GiB (64 MiB), lc 0–8 (3), lp 0–4 (0), pb 0–4 (2), fb 5–273 (273), mf bt2/bt4 | lc+lp tuned per data |
+| 3 | Zstd | ZstdSharp.Port | level 1–22 (19), windowLog 0–31 (0 = automatic), LDM on/off, LDM minimum match, strategy | fast decode, long range |
+| 4 | LZMA | LZMA-SDK | dict 64 KiB–512 MiB (64 MiB), lc 0–8 (3), lp 0–4 (0), pb 0–4 (2), fb 5–273 (273), mf bt2/bt4 (bt4) | lc+lp tuned per data |
 | 5 | BZip2 | SharpCompress | block size 9 | rarely wins; kept for exhaustive search |
-| 6 | PPMd (var. H/I) | SharpCompress | order 2–32 (8), memory 1 MiB–2 GiB (256 MiB) | excellent on text |
-| 7 | **Osmium CM** | original | table bits 12–26 (22), model set flags, counter limit, mixer rates, match min length, APM rate | strongest; symmetric ~0.5 MB/s |
+| 6 | PPMd (var. I) | SharpCompress | order 2–16 (8), memory 1–256 MiB (64 MiB) | excellent on text |
+| 7 | **Osmium CM** | original | table bits 16–26 (22), model set flags, counter limit, mixer rates, match min length, record stride, APM rate | frozen: its output is pinned by golden vectors; kept for reading and explicit pipelines |
+| 8 | **Osmium CM2** | original | table bits 16–24 (22), model set flags (adds x86/x64 instruction contexts, 8192), and the parameters of Osmium CM | the context-mixing codec the profiles use; symmetric, about 1.1 times the time of Osmium CM; needs Osmium 0.2.0 to decode |
+
+Full parameter list with ranges and searched values: [SETTINGS.md](SETTINGS.md).
 
 **Spike results** (this container, 3 MB text / 8 MB .NET DLL): Osmium CM 121 502 B / 2 294 222 B vs `xz -9e`
 134 624 B / 2 571 252 B — ≈ 10 % smaller than xz on both.
@@ -103,30 +113,48 @@ Footer     = indexOffset | indexLength | archiveId[0..8] | CRC32 | "OSAE"
 - **Determinism**: no floating point anywhere; tables generated from integer constants. Encoder and decoder
   share one predictor class, so they are symmetric by construction.
 
+### 4.2 Osmium CM2 (`Osmium.Core/Codecs/Cm2`)
+- **Contexts**: hashed contexts in 64-byte lines of four 16-byte slots, each a check byte and the 15 bit-history
+  states of one nibble tree; a miss replaces the slot whose first node has seen the fewest bits. Each model maps its
+  states to probabilities with an adaptive state map. Orders 0 and 1 also keep direct counters, and a match model
+  predicts the bit after the longest recent repeat.
+- **x86/x64 model** (model flag 8192): an approximate instruction decoder gives contexts from the opcode, ModRM,
+  prefixes and the previous instruction.
+- **Mixing**: first-layer neurons with weight sets selected by partial byte, contexts found, match state, the last two
+  bytes and, with the x86 model, the decoder's field and byte index; a final neuron per bit position; three APMs
+  (order 0, order 1, match) and a learned blend.
+- **Determinism**: integer arithmetic only; vector and scalar mixer kernels give identical results. Golden vectors
+  pin its output (`Cm2Tests`).
+
 ## 5. Reversible filters
 
 | Id | Filter | Transform | Invertibility |
 |---|---|---|---|
-| 1 | x86 E8/E9 | At each E8/E9 whose operand's top byte is 00/FF: rel → (rel + pos + 5) mod 2²⁵, keep the 00/FF marker as bit 24; skip 5. Otherwise skip 4 (not 1). | The decoder sees the same byte at the cursor and the same marker byte at +4, because a transform only rewrites bytes inside the window it just evaluated and the scan never revisits them. |
-| 2 | ARM64 BL | Every 4-aligned word with top six bits `100101`: imm26 → (imm26 + pos/4) mod 2²⁶ | Opcode bits unchanged, so the decoder selects exactly the same words. |
-| 3 | Delta(s) | `y[i] = x[i] − x[i−s]` | Sequential prefix sum. |
-| 4 | Transpose(s) | Byte planes: all byte-0s of each s-byte record, then byte-1s…; tail kept as-is | Pure permutation determined by (length, s). |
-| 5 | PCM16(ch) | Per channel: fixed order-2 predictor, then optional sign-sign LMS (order ≤ 32) on the residual; output zig-zag residuals, optionally split into low/high byte planes | Prediction uses only already-reconstructed samples; arithmetic is exact mod 2¹⁶ and the LMS update uses the same wrapped residual on both sides. |
-| 6 | Image(w,bpp) | Optional subtract-green, then MED/LOCO-I prediction per channel; residual mod 256; row padding passes through | Two invertible passes (pointwise, then causal prediction). |
-| 7 | Text | Words (maximal `[A-Za-z]` runs) classified lower / Capitalized / UPPER / mixed; case flags + lowercase form; frequent words → 1-byte or 2-byte codes; reserved bytes (escape, flags, codes) are rare non-letters, and their literal occurrences are escaped | Reserved bytes are never letters and are always escaped as literals, so parsing is unambiguous; a word token is always followed by a non-letter, so the decoder's case-run boundary equals the encoder's word boundary. |
+| 64 | x86 E8/E9 | At each E8/E9 whose operand's top byte is 00/FF: rel → (rel + pos + 5) mod 2²⁵, keep the 00/FF marker as bit 24; skip 5. Otherwise skip 4 (not 1). | The decoder sees the same byte at the cursor and the same marker byte at +4, because a transform only rewrites bytes inside the window it just evaluated and the scan never revisits them. |
+| 65 | ARM64 BL | Every 4-aligned word with top six bits `100101`: imm26 → (imm26 + pos/4) mod 2²⁶ | Opcode bits unchanged, so the decoder selects exactly the same words. |
+| 66 | Delta(s) | `y[i] = x[i] − x[i−s]` | Sequential prefix sum. |
+| 67 | Transpose(s) | Byte planes: all byte-0s of each s-byte record, then byte-1s…; tail kept as-is | Pure permutation determined by (length, s). |
+| 68 | PCM16(ch) | Per channel: fixed order-2 predictor, then optional sign-sign LMS (order ≤ 32) on the residual; output zig-zag residuals, optionally split into low/high byte planes | Prediction uses only already-reconstructed samples; arithmetic is exact mod 2¹⁶ and the LMS update uses the same wrapped residual on both sides. |
+| 69 | Image(w,bpp) | Optional subtract-green, then MED/LOCO-I prediction per channel; residual mod 256; row padding passes through | Two invertible passes (pointwise, then causal prediction). |
+| 70 | Text | Words (maximal `[A-Za-z]` runs) classified lower / Capitalized / UPPER / mixed; case flags + lowercase form; frequent words → 1-byte or 2-byte codes; reserved bytes (escape, flags, codes) are rare non-letters, and their literal occurrences are escaped | Reserved bytes are never letters and are always escaped as literals, so parsing is unambiguous; a word token is always followed by a non-letter, so the decoder's case-run boundary equals the encoder's word boundary. |
+| 71 | x86v2 (`calls`) | Follows the instruction stream with an approximate 64-bit decoder and rewrites RIP-relative memory operands (relative to the end of their instruction) and, with `calls=1` (default), CALL/JMP rel32 at instruction starts, as positions in the block; operands whose top byte is 00/FF only, modulo 2²⁵ with the marker kept as in x86; an all-zero operand and conditional jumps are left alone. Needs Osmium 0.2.0 to decode. | Only displacement and immediate bytes are rewritten and every decoding decision reads only prefix, opcode, ModRM and SIB bytes, so the inverse walks the same instruction boundaries; each rewrite is a bijection on its 25-bit value for a given position. |
+
+The Id column is the method id in the archive (FORMAT §2.2).
 
 Filters that depend on alignment (ARM64, Delta, Transpose, PCM, Image) are fed aligned data: the group builder
 pads members of such groups to the stride (padding is unreferenced and compresses to nothing), and PCM/Image files
-get their own block with region parameters taken from the parsed header. Any stage whose output is not smaller
-than its input falls back to Store.
+get their own block with region parameters taken from the parsed header. A block whose pipeline output is not
+smaller than the block itself is stored whole with Store; single stages never fall back on their own. A filter that
+grows a block past the block limit makes the block try the codec alone, then Store.
 
 Filters are chosen by analysis/trials, never blindly: a filter that does not shrink the trial output is dropped.
 
 ## 6. Dedup, solid grouping, verification and safety
 
 - **Whole-file dedup**: files with identical size + XxHash128 are confirmed by SHA-256 and stored once.
-- **Content-defined chunking** (Insane, or on request): Gear rolling hash (FastCDC normalised chunking),
-  min 16 KiB / avg 64 KiB / max 256 KiB; chunks identified by SHA-256; duplicate chunks become shared segments.
+- **Content-defined chunking** (Insane and Exhaustive, or Deduplication = Chunks in Settings): Gear rolling hash
+  (FastCDC normalised chunking), min 16 KiB / avg 64 KiB / max 256 KiB; chunks identified by SHA-256; duplicate chunks
+  become shared segments.
 - **Solid blocks**: one per (class, group) split at `BlockCap`; ordering by extension, then name, then path. A single
   audio or image file gets a block of up to 64 MiB (or `BlockCap`, if larger) so that its filter sees the whole file;
   a larger one is treated as records. A similarity order is available behind a profile switch, off by default (§8.3).
@@ -175,7 +203,7 @@ Jet/ACE databases, SQLite page size as a record hint, and text subtypes (XML/JSO
 | Class | Rule | Seed pipelines |
 |---|---|---|
 | Incompressible | compressed kind, or H0 ≥ 7.9 and zstd-1 ratio ≥ 0.985 | Store (Ultra+: one LZMA trial, keep only if ≥ 1% gain). Never CM. |
-| x86/x64 code | PE/ELF x86 or x64 (not IL-only) | x86 filter + LZMA (lc0/lp2/pb2 and lc3/lp0/pb2), CM(binary), PPMd |
+| x86/x64 code | PE/ELF x86 or x64 (not IL-only) | x86v2 filter for x64, x86 filter for 32-bit x86 + CM (all models, exe models), LZMA (lc0/lp2/pb2 and lc3/lp0/pb2), PPMd, zstd |
 | ARM64 code | PE/ELF ARM64 | ARM64 filter + same |
 | Text | printable > 0.95 | Text filter + CM(text), PPMd o6–o16, Brotli 11/w24, zstd 19 long |
 | UTF-16 text | UTF-16 detection | Transpose(2) + PPMd/CM; raw PPMd |
@@ -184,6 +212,9 @@ Jet/ACE databases, SQLite page size as a record hint, and text subtypes (XML/JSO
 | Structured, stride s | significant stride | Delta(s), Transpose(s) each + LZMA/CM; also unfiltered |
 | Repetitive/sparse | zero-run coverage > 30 % | zstd 22 + long window, LZMA large dictionary |
 | Generic binary | otherwise | LZMA (two lc/lp/pb variants), zstd 22, CM(default), PPMd |
+
+CM in this table is CM2 (§4.2), which measured smaller than Osmium CM on every class; Osmium CM is used only when a
+pipeline names it.
 
 ## 8. Planner and profiles (`Osmium.Core/Planning`)
 
@@ -312,35 +343,49 @@ record RuleActions(PipelineSpec? Pipeline, bool? Store, bool? Exclude, string[]?
   members of their cluster. Manual `host:port` entries cover routed networks/VPNs.
 - Scheduler: central priority queue (largest estimated cost first). Remote nodes get `slots + 1` outstanding units.
   Node silent for 10 s ⇒ dead; its units are re-queued; after 3 remote failures a unit becomes local-only.
-- **Integrity**: every remote block is decoded locally and checked against the SHA-256 of the raw block before it is
-  accepted; a random 5 % of remote trials are recomputed locally and must match exactly (100 % in paranoid mode).
-  A mismatch quarantines the worker for the job.
+- **Integrity**: every remote block is decoded locally and its decoded bytes compared with the raw block, byte for
+  byte, before it is accepted; a random 5 % of remote trials are recomputed locally and must match exactly (100 % in
+  paranoid mode). A mismatch quarantines the worker for the job.
 
 ## 12. Desktop application
 
 ### 12.1 Projects
-- `Osmium.Desktop` (net10.0, no WinForms): settings model + `[Setting]` descriptors, IPC protocol and invocation
-  coalescer, shell registration plan, tray text/menu model, watch-folder settle engine. Unit-tested on Linux.
-- `Osmium.App` (net10.0-windows, WinForms, code-built UI, no designer/resx) → `Osmium.App.exe`.
-  The CLI is `osmium.exe`; distinct names avoid a case-insensitive collision.
+- `Osmium.Desktop` (net10.0, no user interface): settings model + `[Setting]` descriptors, IPC protocol and invocation
+  coalescer, the tray–window link (messages, limits, peer checks), shell registration plan, tray text/menu model,
+  watch-folder settle engine. Unit-tested on Linux.
+- `Osmium.Tray` (net10.0, no UI framework) → `Osmium.App.exe`, the tray process: icon, menu, balloons, jobs, Explorer
+  verbs, watch folders, the cluster worker. `Osmium.Ui` (net10.0, Avalonia on Win32 with Skia) → `Osmium.Window.exe`,
+  the window process: the pages and dialogs. Both are published as native code; the tray keeps the executable name,
+  mutexes, pipe and arguments of the 0.1 app, so the installer, the Explorer verbs and Start with Windows are
+  unchanged. The CLI is `osmium.exe`; distinct names avoid a case-insensitive collision.
 
 ### 12.2 Tray
-- `Application.Run(new TrayApplicationContext())`; the main window is created lazily. `--tray` starts hidden.
+- The tray process runs its own Win32 message loop and starts the window process on demand (Open, a page, a dialog);
+  the window stays for three minutes after its last window closes, so a reopen is instant. `--tray` starts hidden.
 - Menu: header (status) · Open Osmium · Compress files… · Compress folder… · Extract archive… · Profile ▸ ·
-  Recent jobs ▸ · Pause/Resume all · Pause for ▸ · ☑ Watch folders · ☑ Lend this PC (worker) · Settings… · Exit.
-- Left click opens the window. A ring progress icon is rendered from 26 pre-cached frames (0–100 % in 4 % steps) and
-  colours follow the *taskbar* theme (`SystemUsesLightTheme`). HICONs are cloned then `DestroyIcon`-ed (no handle leaks).
+  Recent jobs ▸ · Pause/Resume all · ☑ Watch folders · ☑ Lend this PC (worker) · Settings… · About · Exit; it follows
+  the app theme.
+- Left click opens the window. The progress ring icon is drawn per DPI, theme and state and cached; colours follow the
+  *taskbar* theme (`SystemUsesLightTheme`). Icons are destroyed when replaced (no handle leaks), and the icon is added
+  again when Explorer restarts.
 - Tooltip clamped to 127 chars. Balloon notifications on completion with savings ("photos.osa — 1.20 GB → 708 MB,
-  41 % smaller"), aggregated within 5 s; All / Failures only / None.
+  41 % smaller"), aggregated within 5 s; All / Failures only / None. A balloon click opens the job, Jobs, Cluster or
+  Settings.
 - Close button hides to tray (configurable); Windows shutdown / installer close requests are always honoured.
-  The icon is hidden and disposed on every exit path (no ghost icons).
+  Exit ends the window process first; the icon is removed on every exit path (no ghost icons).
 
-### 12.3 Single instance and shell invocations
-- Mutex `Local\Osmium.App.{UserSid}`; named pipe `Osmium.App.{UserSid}.{SessionId}` with `CurrentUserOnly`.
-- Secondary instances forward their command line *before* WinForms initialises and exit.
+### 12.3 Single instance, shell invocations and the link
+- Mutex `Local\Osmium.App.{UserSid}`; named pipe `Osmium.App.{UserSid}.{SessionId}` with `CurrentUserOnly`. Both
+  processes hold the installer's sentinel `Osmium.App.Running`; `--quit` also ends a window left after a tray crash.
+- Secondary instances forward their command line before any window or icon is created, and exit.
 - Explorer starts one process per selected file; the **coalescer** batches invocations with the same verb within a
   350 ms sliding window (hard cap 4 s / 10 000 paths) into one job.
 - Messages: length-prefixed UTF-8 JSON (`invoke`, `show`, `quit`, `ping`).
+- The window talks to the tray over a second pipe (the same name plus `.link`): versioned, length-checked JSON
+  messages, one window at a time; each end first checks that the peer is the program folder's other executable,
+  in the same session with the same integrity level and elevation. The tray owns jobs, settings and
+  the worker; the window shows them and asks. A window that stops answering is treated as gone, and every question it
+  leaves open gets the answer that writes nothing.
 
 ### 12.4 Main window
 Nav rail + pages: **Compress** (file list with detected type / plan / patch indicator; right-click Tune, Deep auto-tune,
@@ -359,10 +404,11 @@ runs quick tests or a budgeted deep auto-tune.
   features are flagged).
 
 ### 12.6 Theming and DPI
-- Dark/light palette, owner-drawn nav rail, `DarkMode_Explorer` window theme for lists, DWM immersive dark title bar.
-- PerMonitorV2: every form sets `AutoScaleMode.Dpi` with `AutoScaleDimensions = 96×96`; layouts use
-  TableLayoutPanel/FlowLayoutPanel; fonts/pens/brushes cached, never created in Paint.
-- Defensive runtime guards: UI thread dispatcher, global exception handlers, hidden owner for dialogs.
+- Dark/light tokens (`Theme/Tokens.cs`, `Theme/*.axaml`) follow the Windows app theme live; the bundled faces are
+  static subsets of Anybody, Instrument Sans and Martian Mono (SIL OFL).
+- PerMonitorV2: Avalonia lays out in logical units and renders per monitor scale; the tray draws its icons for the
+  taskbar's DPI.
+- Defensive runtime guards: UI thread dispatcher, global exception handlers in both processes, owned dialogs.
 
 ## 13. Windows integration, installer, CI
 
@@ -375,15 +421,19 @@ runs quick tests or a budgeted deep auto-tune.
 - **Inno Setup**: per-user by default with an all-users option, tasks for desktop icon / startup / context menu /
   association / Send To / PATH, graceful `--quit` before upgrade, `--unregister` on uninstall with a registry fallback,
   optional removal of user data.
-- **CI** (`windows-latest` + `ubuntu-latest`): restore, build, test, publish App + CLI self-contained into one folder
-  (shared runtime), `--selftest-ui` screenshots, Inno Setup compile, portable ZIP, release on `v*` tags.
+- **CI** (`ubuntu-latest`, `windows-latest` and native `windows-11-arm`): restore, build, the Core, Desktop, Cli, Tray
+  and Ui test suites on all three, publish the tray and the window as native code and the CLI self-contained into one
+  checked folder (`build/publish.ps1`), `--selftest-ui` screenshots, Inno Setup compile and installer tests (upgrades
+  over a running 0.1.1 included), portable ZIP, release on `v*` tags. Further workflows run a smoke run of the tray
+  and the window, the accessibility probe and the native-versus-JIT parity check, the compatibility check with
+  Osmium 0.1.1 and the seeded fuzz runs.
 
 ## 14. Security model
 
 | Threat | Mitigation |
 |---|---|
 | Malicious archive: path traversal / device names / ADS | Strict path validation (FORMAT §7); extraction root containment check after full-path resolution |
-| Malicious archive: decompression bomb / memory exhaustion | Declared `rawLen` checked against output; per-codec decode-memory estimate checked against a configurable limit **before** decoding (CM table bits, LZMA dictionary, zstd window, PPMd memory); index size and entry counts capped |
+| Malicious archive: decompression bomb / memory exhaustion | Every stage must produce exactly its declared size, and sizes no writer produces are refused before decoding; memory for the largest stage (CM table bits, LZMA dictionary, zstd window, PPMd memory) is reserved **before** decoding against a configurable limit, and a block that needs more than the limit decodes alone (FORMAT §3); expansion and free space are checked before writing; index size, counts and path text capped |
 | Corrupted archive | Hash checks at header, footer, index, block and file level; corrupted blocks reported, other files still extract |
 | Password attacks on encrypted archives | AES-256-GCM, Argon2id (1 GiB, 2 passes, 4 lanes by default; PBKDF2-HMAC-SHA512 for Compatible), unique salt per archive, file names inside encrypted index, optional size hiding |
 | Known-plaintext confirmation | No plaintext hashes or sizes in inline headers of encrypted archives |
@@ -392,10 +442,22 @@ runs quick tests or a budgeted deep auto-tune.
 | Local privilege issues | Tray app never elevated; per-user named pipe with `CurrentUserOnly`; registry writes scoped to HKCU unless installed for all users |
 
 ## 15. Testing strategy
-See [PLAN.md §3](PLAN.md#3-verification-strategy). Key rule: every codec, filter and archive path is tested with
-random data, structured data, empty/1-byte/odd-length inputs, and corruption; distributed code is tested with an
-in-process loopback cluster including tampering and lying-worker cases; the WinForms layer is exercised on Windows CI
-by `--selftest-ui`.
+xUnit suites in `tests/`: `Osmium.Core.Tests` (1,068 test methods; 2,498 test cases on Linux, of which 113 run on
+Windows only and are skipped elsewhere with a reason), `Osmium.Desktop.Tests` (541 methods), `Osmium.Cli.Tests`
+(105), `Osmium.Ui.Tests` (179) and `Osmium.Tray.Tests` (107).
+- **Codecs and filters**: every method in the registry round-trips the same samples: empty, 1 byte, 5 bytes,
+  odd-length random data, zeros, text, UTF-8, 32-bit records and x86-like and adversarial x86 bytes
+  (`MethodRoundTripTests`). Golden vectors pin the output of every Osmium CM model set, of every filter (each needs
+  at least two; a test fails otherwise) and of CM2 (`GoldenVectorTests`, `Cm2Tests`), on Linux, Windows x64 and
+  Windows ARM64.
+- **Damaged and crafted input**: targeted tests for hostile blocks, descriptors, indexes, encrypted archives and
+  salvage (`HostileBlockTests`, `DescriptorStrictnessTests`, `IndexValidationTests`, `Salvage*Tests`, …), and seeded
+  fuzz runs of every reader and of block descriptors (`Fuzz/`), which a nightly workflow runs with more cases.
+- **Cluster**: real workers on loopback, and a fake worker that answers wrongly, slowly or not at all
+  (`FakeWorker`, `ClusterResultTests`, `ClusterTimeoutTests`).
+- **App**: the tray's logic and the window's pages run headless on Linux (`Osmium.Tray.Tests`, `Osmium.Ui.Tests`);
+  on Windows CI, `--selftest-ui` runs both processes, does real work on a generated sample folder and renders every
+  page, dialog and tray state.
 
 ## 16. Scope
 

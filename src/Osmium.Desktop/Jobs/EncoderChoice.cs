@@ -44,7 +44,13 @@ public sealed class EncoderChoice
     /// encode runs. Returns the notice for the job's warnings when a crash was found, or null. Nothing is chosen when
     /// the encoders are already fixed for this process.
     /// </summary>
-    public string? Apply(bool builtInEncodersOnly)
+    public string? Apply(bool builtInEncodersOnly) => Apply(builtInEncodersOnly ? SettingReason : null);
+
+    /// <summary>
+    /// As <see cref="Apply(bool)"/>, with the reason the built-in encoders are to be used (null: the native ones may
+    /// be). The window process passes the reason the tray process gave, so that its Lab uses the jobs' encoders.
+    /// </summary>
+    public string? Apply(string? builtInReason)
     {
         string? notice = null;
         bool crashed = LeftByACrash();
@@ -57,7 +63,7 @@ public sealed class EncoderChoice
                     _configure(EncoderMode.Managed, CrashReason);
                     notice = CrashNotice;
                 }
-                else if (builtInEncodersOnly) _configure(EncoderMode.Managed, SettingReason);
+                else if (builtInReason is not null) _configure(EncoderMode.Managed, builtInReason);
             }
             catch (InvalidOperationException) { }   // fixed in the meantime by another thread: nothing to choose
         }

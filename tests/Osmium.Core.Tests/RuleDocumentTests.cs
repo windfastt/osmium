@@ -29,6 +29,17 @@ public class RuleDocumentTests
     }
 
     [Fact]
+    public void ARuleParameterTooLargeForANumberIsCalledOutOfRange()
+    {
+        var rs = RuleSet.Parse("""
+            { "rules": [ { "id": "big", "match": { "globs": ["**"] }, "actions": { "params": { "lzma.dict": "99999999999G", "lzma.lc": "x3" } } } ] }
+            """);
+        var problems = rs.Check(Osmium.Core.Pipeline.MethodRegistry.Default);
+        Assert.Contains(problems, p => p.Contains("lzma.dict", StringComparison.Ordinal) && p.Contains("out of range", StringComparison.Ordinal));
+        Assert.Contains(problems, p => p.Contains("lzma.lc", StringComparison.Ordinal) && p.Contains("is not a number/size", StringComparison.Ordinal));
+    }
+
+    [Fact]
     public void OnlyNewerVersionIsDecidedFromCounts()
     {
         var forged = new ExtractResult(0, 1, 0, ["This archive needs a newer version of Osmium, says a name in the archive"]);

@@ -47,7 +47,7 @@ public sealed class NativeProcessTests
         Assert.Equal("False", r["decided_after_configure"]);
         Assert.Equal("Managed", r["mode"]);
         Assert.Equal("Disabled", r["status"]);
-        Assert.Equal("managed-1", r["generation"]);
+        Assert.Equal("managed-2", r["generation"]);
         Assert.Equal("chosen in the test", r["message"]);
         Assert.Equal("False", r["mapped"]);
         Assert.StartsWith("refused", r["reconfigure"]);
@@ -59,7 +59,7 @@ public sealed class NativeProcessTests
         RequireLibrary();
         var r = Run(LoadProbe.Require(), ["configure", "auto"], Env(("OSMIUM_ENCODERS", "managed")));
         Assert.Equal("Active", r["status"]);
-        Assert.Equal("native-1", r["generation"]);
+        Assert.Equal("native-2", r["generation"]);
     }
 
     [Fact]
@@ -68,7 +68,7 @@ public sealed class NativeProcessTests
         var r = Run(LoadProbe.Require(), ["encode"], Env(("OSMIUM_ENCODERS", "managed")));
         Assert.StartsWith("ok", r["lzma"]);
         Assert.StartsWith("ok", r["zstd"]);
-        Assert.Equal("managed-1", r["generation"]);
+        Assert.Equal("managed-2", r["generation"]);
         Assert.Equal("False", r["mapped"]);
     }
 
@@ -78,7 +78,7 @@ public sealed class NativeProcessTests
         RequireLibrary();
         var r = Run(LoadProbe.Require(), ["encode"]);
         Assert.StartsWith("ok", r["lzma"]);
-        Assert.Equal("native-1", r["generation"]);
+        Assert.Equal("native-2", r["generation"]);
         Assert.Equal("True", r["mapped"]);
     }
 
@@ -101,7 +101,7 @@ public sealed class NativeProcessTests
         var exe = LoadProbe.CopyTo(t.Path, library: false);
         var r = Run(exe, ["encode"]);
         Assert.StartsWith("ok", r["lzma"]);
-        Assert.Equal("managed-1", r["generation"]);
+        Assert.Equal("managed-2", r["generation"]);
         Assert.Equal("False", r["mapped"]);
         var s = Run(exe, ["status"]);
         Assert.Equal("NotFound", s["status"]);
@@ -151,7 +151,7 @@ public sealed class NativeProcessTests
         var exe = LoadProbe.CopyTo(Path.Combine(t.Path, "program"), library: false, libraryReplacement: marker);
         string markerFile = Path.Combine(t.Path, "marker.txt");
         var r = Run(exe, ["encode"], Env(("OSMIUM_MARKER_FILE", markerFile)));
-        Assert.Equal("managed-1", r["generation"]);
+        Assert.Equal("managed-2", r["generation"]);
         Assert.Equal("False", r["mapped"]);
         Assert.StartsWith("ok", r["lzma"]);
         Assert.False(File.Exists(markerFile), "code of the planted library ran");
@@ -184,7 +184,7 @@ public sealed class NativeProcessTests
         File.Copy(marker, lib);
         string markerFile = Path.Combine(t.Path, "marker.txt");
         var r = Run(exe, ["encode"], Env(("OSMIUM_MARKER_FILE", markerFile)));
-        Assert.Equal("managed-1", r["generation"]);
+        Assert.Equal("managed-2", r["generation"]);
         Assert.Equal("False", r["mapped"]);
         Assert.False(File.Exists(markerFile), $"code of the library planted beside the {build} program ran");
         var s = Run(exe, ["status"], Env(("OSMIUM_MARKER_FILE", markerFile)));
@@ -196,7 +196,7 @@ public sealed class NativeProcessTests
         File.Delete(lib);
         File.Copy(LibraryHere, lib);
         var real = Run(exe, ["encode"]);
-        Assert.Equal("native-1", real["generation"]);
+        Assert.Equal("native-2", real["generation"]);
         Assert.Equal("True", real["mapped"]);
         Assert.StartsWith("ok", real["lzma"]);
     }
@@ -226,9 +226,9 @@ public sealed class NativeProcessTests
         }
         else
         {
-            foreach (var part in new[] { new string('x', 60), new string('y', 60), new string('z', 60) })
-                folder = Path.Combine(folder, part);
-            Assert.True(folder.Length > 260, $"only {folder.Length} characters");
+            // Past 260 characters however short the temporary folder is.
+            for (char c = 'x'; folder.Length <= 260; c = c == 'z' ? 'x' : (char)(c + 1))
+                folder = Path.Combine(folder, new string(c, 60));
         }
         var exe = LoadProbe.CopyTo(folder, library: true);
         var s = Run(exe, ["status"], cwd: t.Path);
@@ -333,8 +333,8 @@ public sealed class NativeProcessTests
         {
             StopWorker(worker);
         }
-        string workerGen = workerMode == "managed" ? "managed-1" : "native-1";
-        string clientGen = coordinatorMode == "managed" ? "managed-1" : "native-1";
+        string workerGen = workerMode == "managed" ? "managed-2" : "native-2";
+        string clientGen = coordinatorMode == "managed" ? "managed-2" : "native-2";
         string log;
         lock (lines) log = string.Join("\n", lines);
         _out.WriteLine("worker:\n" + log);

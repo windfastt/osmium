@@ -1,3 +1,5 @@
+using Osmium.Core.Archives;
+using Osmium.Core.Codecs.Native;
 using Osmium.Core.Container;
 using Osmium.Core.Distributed;
 using Osmium.Core.Planning;
@@ -36,11 +38,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private readonly Dictionary<string, string> _sessionPasswords = new(StringComparer.OrdinalIgnoreCase);
     private readonly InvocationCoalescer _coalescer;
     private readonly WatchFolderEngine _watch;
-    private readonly List<FileSystemWatcher> _watchers = [];
+    private readonly WatchFolderWatchers _watchers;
     private readonly HashSet<string> _retryPassword = new(StringComparer.OrdinalIgnoreCase);
     private readonly StagingRecords _staging;
-    private string? _watchKey;
-    private IDisposable? _rewatch;
     private readonly List<JobSnapshot> _recentFinished = [];
     private readonly List<IDisposable> _timers = [];
     private readonly JobFeed _feed = new();
@@ -51,7 +51,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     private Task? _workerTask;
     private string? _workerWarning, _workerErrorNotified, _lastTickError, _lastTooltip;
     private TrayProgress? _lastProgress;
-    private bool _pausedForBattery, _exiting, _started, _iconAdded;
+    private bool _exiting, _started, _iconAdded;
     private LogEntry? _lastLogSent;
     private IReadOnlyList<string> _lastStatus = [];
 
@@ -62,8 +62,11 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <param name="parts">The tray thread, the icon and the platform.</param>
     /// <param name="window">Makes the window process's requests (the real launcher, or a fake in tests).</param>
     /// <param name="historyFile">The job history; null keeps none.</param>
+    /// <param name="watchFile">The watch folders' records across runs; null keeps none.</param>
+    /// <param name="encoders">Chooses the encoders when the first job starts, from the setting and the crash marker
+    /// (Use only the built-in encoders); null keeps the process's default (tests).</param>
     public TrayHost(SettingsStore store, OsmiumSettings settings, AppCommand command, string? pipeName, TrayParts parts,
-        Func<TrayHost, IWindow> window, string? historyFile = null)
+        Func<TrayHost, IWindow> window, string? historyFile = null, string? watchFile = null, EncoderChoice? encoders = null)
     {
         _store = store;
         Settings = settings;
@@ -75,12 +78,12 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _balloons = new BalloonQueue(_icon, _loop);
         _coalescer = new InvocationCoalescer(TimeSpan.FromMilliseconds(settings.Integration.CoalesceMs), TimeSpan.FromSeconds(4), clock: () => _loop.Now);
         LoadRules();
-        Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile, _platform.Recycler);
-        // The engine fingerprint names the encoders, and computing it chooses them for the process: it is logged with
-        // the first job, never at start.
-        Jobs.FirstJobStarting += () => AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
+        Jobs = new JobManager(() => Settings, () => GlobalRules, historyFile, _platform.Recycler, encoders);
+        // The engine fingerprint names the encoders, and computing it fixes them for the process: it is logged with the
+        // first job, after the job manager chose them, never at start.
+        Jobs.FirstJobStarting += () => AppLog.Info($"Encoders: {NativeEncoders.Describe()}; engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         Jobs.JobFinished += j => _loop.Post(() => Guard("job", () => OnJobFinished(j)));
-        Jobs.BusyChanged += busy => _loop.Post(() => Guard("busy", () => _platform.SetBusy(busy, Settings.Performance.Priority, Settings.Performance.KeepAwake)));
+        Jobs.BusyChanged += busy => _loop.Post(() => Guard("busy", () => OnBusyChanged(busy)));
         Jobs.PasswordPrompt = AskPassword;
         Jobs.PasswordRejected = ForgetPassword;
         // Questions from the job's thread go to the window process; with no answer (it cannot start, or it ended while
@@ -90,8 +93,17 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         Jobs.ConfirmSlowKeyDerivation = (_, q) => Window!.AskFromWorker(q, "Check anyway", "Cancel", "Slow password check", yesIsDefault: false);
         Jobs.ConfirmOpenAnyway = (_, q) => Window!.AskFromWorker(q, "Open anyway", "Cancel", "Osmium", yesIsDefault: false);
         if (Jobs.HistoryProblem is { } problem) AppLog.Warn(problem);
-        _watch = new WatchFolderEngine { Settings = () => Settings, IsBusy = Jobs.IsBeingWritten };
+        _watch = new WatchFolderEngine(() => _loop.Now) { Settings = () => Settings, IsBusy = Jobs.IsBeingWritten };
         _watch.Paused += (folder, text) => _loop.Post(() => Guard("watch", () => OnWatchPaused(folder, text)));
+        _watchers = new WatchFolderWatchers(_watch, () => Settings, new WatchHostParts
+        {
+            Clock = () => _loop.Now,
+            Post = a => _loop.Post(() => Guard("watch", a)),
+            After = (delay, a) => _loop.After(delay, () => Guard("watch", a)),
+            Wake = Wake,
+            StateChanged = PushWatch,
+            Log = AppLog.Warn,
+        }, records: new WatchRecords(watchFile, AppLog.Warn));
         _staging = new StagingRecords(StagingRecords.DefaultFile, m => AppLog.Warn(m));
         _staging.Changed += () => _loop.Post(() => Guard("staging", () => Pushed?.Invoke(StagingPageNow())));
         Window = window(this);
@@ -137,24 +149,45 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _started = true;
         AddIcon(afterRestart: false, attempt: 1);
         _icon.SetTooltip("Osmium");
-        _timers.Add(_loop.Every(TimeSpan.FromMilliseconds(100), () => Guard("shell", Tick100)));
-        _timers.Add(_loop.Every(TimeSpan.FromMilliseconds(500), () => Guard("refresh", Refresh)));
+        AppLog.Changed += OnLogChanged;
+        Wake();
         if (PipeName is not null)
         {
             _ipc = new IpcServer(PipeName, m => { _loop.Post(() => Guard("ipc", () => HandleMessage(m))); return Task.CompletedTask; });
+            string? lastProblem = null;
+            _ipc.Problem += why =>
+            {
+                if (why == lastProblem) return; // retried with a back-off; each distinct reason is logged once
+                lastProblem = why;
+                AppLog.Warn("The pipe for Explorer commands could not be opened (it is tried again): " + why);
+            };
             _ipc.Start();
         }
         ApplyRuntimeSettings();
         ShowUnfinishedExtractions();
         if (Command.Kind == "invoke") HandleMessage(new IpcMessage { Verb = Command.Verb, Profile = Command.Profile, Args = Command.Paths ?? [] });
-        else if (Command.Kind is not ("tray" or "selftest")) ShowMain();
+        else if (Command.Kind != "tray") ShowMain();
         AppLog.Info($"Osmium started ({(AppPaths.Portable ? "portable" : "installed")})");
+        foreach (var w in _store.Warnings) AppLog.Warn("settings: " + w);
     }
 
+    /// <summary>Answers a self-test run's requests; null outside a self-test run (they are refused).</summary>
+    internal Func<SelfTestRequest, LinkMessage>? SelfTestHandler { get; set; }
+
+    /// <summary>rules.json was saved: the window loads it again where it shows it.</summary>
+    public void RulesSaved() => Pushed?.Invoke(new RulesChanged());
+
+    /// <summary>Loads rules.json. A rule that cannot be used (an unknown method, a bad pattern) is left out and logged,
+    /// so it fails no job; a file that cannot be read or parsed leaves no global rules, and Osmium starts all the same.</summary>
     public void LoadRules()
     {
-        try { GlobalRules = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet(); }
-        catch (Exception e) when (e is IOException or System.Text.Json.JsonException)
+        try
+        {
+            var loaded = File.Exists(AppPaths.RulesFile) ? RuleSet.Load(AppPaths.RulesFile, RuleSet.LayerGlobal) : new RuleSet();
+            GlobalRules = loaded.WithoutInvalid(Osmium.Core.Pipeline.MethodRegistry.Default, out var leftOut);
+            foreach (var problem in leftOut) AppLog.Error("rules.json: " + problem);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or FormatException)
         {
             AppLog.Error("rules.json could not be read: " + e.Message);
             GlobalRules = new RuleSet();
@@ -232,12 +265,21 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     /// <summary>
     /// Stores <paramref name="s"/> as the complete new settings and applies what changed. Callers start from a clone of
     /// <see cref="Settings"/> taken right before the change (the window's edits arrive as a <see cref="SettingsChange"/>
-    /// through <see cref="ApplySettings"/>), so a stale copy never overwrites changes made elsewhere.
+    /// through <see cref="ApplySettings"/>), so a stale copy never overwrites changes made elsewhere. When settings.json
+    /// could not be read at the start, the settings in use are only the defaults: the file is read first and only what
+    /// <paramref name="s"/> changed is saved over it; while it still cannot be read nothing is saved
+    /// (<see cref="IOException"/>).
     /// </summary>
     public void SaveSettings(OsmiumSettings s)
     {
-        s.Cluster.ClusterKey = ClusterSettings.NormalizeClusterKey(s.Cluster.ClusterKey);
         var old = Settings;
+        if (_store.Unreadable)
+        {
+            var real = _store.Load();
+            if (_store.Unreadable) throw new IOException(_store.LastError ?? "settings.json cannot be read.");
+            s = SettingsEdits.Rebase(old, s, real);
+        }
+        s.Cluster.ClusterKey = ClusterSettings.NormalizeClusterKey(s.Cluster.ClusterKey);
         bool startupChanged = s.General.StartWithWindows != old.General.StartWithWindows;
         bool integrationChanged = s.Integration.ContextMenu != old.Integration.ContextMenu
             || s.Integration.FileAssociation != old.Integration.FileAssociation
@@ -253,8 +295,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             else if (startupChanged) _platform.SetStartup(s.General.StartWithWindows);
             if (workerChanged && _worker is not null) StopWorker(); // restarted below with the new configuration
             ApplyRuntimeSettings();
+            if (Jobs.AnyActive) _platform.SetBusy(true, s.Performance.Priority, s.Performance.KeepAwake);
         }
-        finally { PushSettings(); }
+        finally { PushSettings(); Wake(); }
     }
 
     /// <summary>The window's settings edits: only the edited keys are taken over the current settings
@@ -265,6 +308,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         try { merged = SettingsEdits.Apply(Settings, change.Working, change.EditedKeys); }
         catch (ArgumentException e) { return new ApplySettingsReply(false, [e.Message]); }
         if (!change.EditedKeys.Contains("Cluster.ClusterKey", StringComparer.Ordinal)) merged.Cluster.ClusterKey = Settings.Cluster.ClusterKey;
+        if (change.EditedKeys.Contains(SettingsEdits.WatchFolders, StringComparer.Ordinal) && WatchFolderEngine.CannotSave(merged.Watch.Folders) is { } refused)
+            return new ApplySettingsReply(false, [refused]);
         try { SaveSettings(merged); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -274,6 +319,13 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         return new ApplySettingsReply(true, []);
     }
 
+    /// <summary>A tray menu toggle: saved, or an error box says why nothing changed.</summary>
+    private void SaveFromMenu(OsmiumSettings s)
+    {
+        try { SaveSettings(s); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { ShowError("The settings could not be saved: " + e.Message); }
+    }
+
     /// <summary>Saves a new cluster key (normalised; an invalid key is refused with the reason).</summary>
     public string? SaveClusterKey(string key)
     {
@@ -281,7 +333,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (normalized.Length > 0 && ClusterSettings.ValidateClusterKey(normalized) is { } problem) return problem;
         var s = Settings.Clone();
         s.Cluster.ClusterKey = normalized;
-        SaveSettings(s);
+        try { SaveSettings(s); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return "The settings could not be saved: " + e.Message; }
         return null;
     }
 
@@ -299,7 +352,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         var copy = Settings.Clone();
         bool set = !string.IsNullOrWhiteSpace(copy.Cluster.ClusterKey);
         copy.Cluster.ClusterKey = "";
-        return new SettingsState(copy, set);
+        var warnings = (_store.LastError is { } e ? [e] : Array.Empty<string>()).Concat(_store.Warnings).Select(LinkLimits.Name).ToList();
+        return new SettingsState(copy, set) { Warnings = warnings };
     }
 
     private void PushSettings()
@@ -332,8 +386,12 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
         // The notified flag stays: a worker that keeps failing on every settings save is not announced again.
         WorkerError = null;
+        _platform.SetBusy(true, Settings.Performance.Priority, Jobs.AnyActive && Settings.Performance.KeepAwake); // serving workers runs at the set priority
         _workerWarning = null;
-        AppLog.Info($"Engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
+        // The worker encodes with the process's encoders: they are chosen (setting, crash marker) before the fingerprint
+        // fixes them.
+        Jobs.ChooseEncoders();
+        AppLog.Info($"Encoders: {NativeEncoders.Describe()}; engine fingerprint {Desktop.AboutInfo.EngineFingerprint()}");
         _workerCts = new CancellationTokenSource();
         _worker = new WorkerServer(new WorkerOptions
         {
@@ -345,6 +403,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         });
         var w = _worker;
         var token = _workerCts.Token;
+        _workerTick ??= _loop.Every(TimeSpan.FromSeconds(2), () => Guard("worker", PushFigures));
         _workerTask = Task.Run(async () =>
         {
             try { await w.RunAsync(token); }
@@ -363,8 +422,11 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _worker = null;
         _workerTask = null;
         _workerCts = null;
+        StopWorkerTick();
+        if (!Jobs.AnyActive) _platform.SetBusy(false, Settings.Performance.Priority, keepAwake: false);
         ReportWorkerProblem($"This PC is not lending itself: the worker stopped ({message}).", "Not lending this PC: the worker stopped");
         Pushed?.Invoke(new ClusterStateMessage(ClusterStateNow()));
+        Wake();
     }
 
     /// <summary>Shown on the Cluster page and in the tray tooltip; announced once per distinct problem.</summary>
@@ -391,8 +453,21 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _workerCts?.Cancel();
         // wait for the listener to close so a restart can bind the same port again
         try { _workerTask?.Wait(TimeSpan.FromSeconds(3)); } catch (AggregateException) { }
+        bool was = _worker is not null;
         _worker = null;
         _workerTask = null;
+        StopWorkerTick();
+        if (was && !Jobs.AnyActive) _platform.SetBusy(false, Settings.Performance.Priority, keepAwake: false);
+    }
+
+    /// <summary>While this PC lends itself, its figures (coordinators, tasks) change without a job here: every 2 s they
+    /// are sent to the window when they changed. The tick ends with the worker.</summary>
+    private IDisposable? _workerTick;
+
+    private void StopWorkerTick()
+    {
+        _workerTick?.Dispose();
+        _workerTick = null;
     }
 
     /// <summary>The cluster's state as the Cluster page shows it.</summary>
@@ -403,8 +478,11 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             : WorkerError is { } e ? e
             : c.LendThisPc ? "Not lending this PC: no cluster key"
             : "Off";
-        return new ClusterState(_worker is not null, c.UseWorkers, LinkLimits.Name(status), _workerWarning);
+        var figures = _worker?.Stats is { } w ? new WorkerFigures(w.Connections, w.Running, w.TasksDone, w.BytesIn) : null;
+        return new ClusterState(_worker is not null, c.UseWorkers, LinkLimits.Name(status), _workerWarning, figures);
     }
+
+    private ClusterState? _lastCluster;
 
     /// <summary>The workers that answer on this network with the saved key, then the configured ones, each checked.</summary>
     public async Task<IReadOnlyList<string>> FindWorkersAsync()
@@ -433,96 +511,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     // ------------------------------------------------------------------ watch folders
 
-    /// <summary>Starts a watcher for each enabled watch folder (once per folder; nested folders too, each event goes to
-    /// the most specific one). Watchers are made again only when the watch settings changed, or after one failed.</summary>
-    private void SetupWatchFolders(bool force = false)
-    {
-        var w = Settings.Watch;
-        string key = string.Join("|", w.Enabled, Settings.Security.EncryptByDefault,
-            string.Join(";", w.Folders.Select(f => $"{f.Enabled}:{f.Path}:{f.IncludeSubfolders}")));
-        if (!force && key == _watchKey) { PushWatch(); return; }
-        _watchKey = key;
-        foreach (var x in _watchers) x.Dispose();
-        _watchers.Clear();
-        if (w.Enabled)
-        {
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            foreach (var cfg in w.Folders.Where(f => f.Enabled && Directory.Exists(f.Path)))
-            {
-                string full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(cfg.Path));
-                if (!seen.Add(full)) { AppLog.Warn($"watch folder {cfg.Path} is listed twice; it is watched once"); continue; }
-                try { _watchers.Add(Watch(cfg)); _watch.ReportError(cfg.Path, null); }
-                catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException or PlatformNotSupportedException)
-                {
-                    _watch.ReportError(cfg.Path, e.Message);
-                    AppLog.Warn($"watch folder {cfg.Path}: {e.Message}");
-                }
-            }
-        }
-        PushWatch();
-    }
-
-    private FileSystemWatcher Watch(WatchFolderConfig cfg)
-    {
-        var started = DateTime.UtcNow;
-        var fsw = new FileSystemWatcher(cfg.Path)
-        {
-            IncludeSubdirectories = cfg.IncludeSubfolders,
-            InternalBufferSize = 64 * 1024,
-            NotifyFilter = NotifyFilters.FileName | NotifyFilters.Size | NotifyFilters.LastWrite | NotifyFilters.Attributes,
-        };
-        fsw.Created += (_, e) => Touch(cfg, e.FullPath);
-        fsw.Changed += (_, e) => Touch(cfg, e.FullPath);
-        fsw.Renamed += (_, e) => Touch(cfg, e.FullPath);
-        fsw.Error += (_, e) =>
-        {
-            string why = e.GetException().Message;
-            AppLog.Warn($"watch folder {cfg.Path}: {why}");
-            _loop.Post(() => Guard("watch", () => OnWatcherError(cfg, why, started)));
-        };
-        fsw.EnableRaisingEvents = true;
-        return fsw;
-    }
-
-    /// <summary>The one rule for which files a watch folder takes, when an event arrives and when it settles: it exists
-    /// and is not hidden, system or offline (a cloud placeholder).</summary>
-    internal static (long Size, DateTime Mtime)? Eligible(string path)
-    {
-        try
-        {
-            var fi = new FileInfo(path);
-            if (!fi.Exists || (fi.Attributes & (FileAttributes.Hidden | FileAttributes.System | FileAttributes.Offline)) != 0) return null;
-            return (fi.Length, fi.LastWriteTimeUtc);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { return null; }
-    }
-
-    private void Touch(WatchFolderConfig cfg, string path)
-    {
-        if (Eligible(path) is { } st) _watch.Touch(cfg, path, st.Size, st.Mtime);
-    }
-
-    /// <summary>A watcher failed (its buffer overflowed, or the folder went away): it is made again after a pause, and
-    /// the files changed since it started are looked at again, so a burst is not lost.</summary>
-    private void OnWatcherError(WatchFolderConfig cfg, string why, DateTime started)
-    {
-        _watch.ReportError(cfg.Path, why);
-        PushWatch();
-        _rewatch?.Dispose();
-        _rewatch = _loop.After(TimeSpan.FromSeconds(5), () => Guard("watch", () =>
-        {
-            _rewatch = null;
-            SetupWatchFolders(force: true);
-            if (!Directory.Exists(cfg.Path)) return;
-            var options = new EnumerationOptions { RecurseSubdirectories = cfg.IncludeSubfolders, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
-            int n = 0;
-            foreach (var f in new DirectoryInfo(cfg.Path).EnumerateFiles("*", options))
-            {
-                if (++n > 100_000) break;
-                if (f.LastWriteTimeUtc >= started.AddMinutes(-1)) Touch(cfg, f.FullName);
-            }
-        }));
-    }
+    /// <summary>The watchers follow the settings (<see cref="WatchFolderWatchers.Apply"/>); the folders' states are sent.</summary>
+    private void SetupWatchFolders() => _watchers.Apply();
 
     private void OnWatchPaused(string folder, string text)
     {
@@ -558,7 +548,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private static string StagingText(StagingPending p) =>
         $"Osmium stopped before it finished extracting {Osmium.Core.Text.DisplayText.Escape(Path.GetFileName(p.Record.Archive))}. "
-        + $"{p.Files:N0} file{(p.Files == 1 ? " is" : "s are")} in {Osmium.Core.Text.DisplayText.Escape(p.Record.Staging)}.";
+        + $"{p.Files:N0} file{(p.Files == 1 ? " is" : "s are")} in {Osmium.Core.Text.DisplayText.Message(p.Record.Staging)}.";
 
     /// <summary>The pending records as the window shows them.</summary>
     public StagingPage StagingPageNow() =>
@@ -593,7 +583,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             case "show": ShowMain(m.Page); break;
             case "quit": _ = ExitAppAsync(confirm: false); break;
-            case "invoke": _coalescer.Add(m); break;
+            case "invoke": _coalescer.Add(m); Wake(); break;
         }
     }
 
@@ -678,6 +668,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
             return Guid.Empty;
         }
         PushJobs();
+        Wake();
         return id;
     }
 
@@ -686,17 +677,21 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         switch (action)
         {
-            case JobAction.Pause when job is { } id: Jobs.Pause(id); break;
-            case JobAction.Resume when job is { } id: Jobs.Resume(id); break;
+            case JobAction.Pause when job is { } id: Jobs.Pause(id); _pauses.Paused(id); break; // stays paused on AC
+            case JobAction.Resume when job is { } id: Jobs.Resume(id); _pauses.Resumed(id, OnBatteryNow); break; // and stays running on battery
             case JobAction.Cancel when job is { } id: Jobs.Cancel(id); break;
             case JobAction.PauseAll: Jobs.PauseAll(); break;
-            case JobAction.ResumeAll: Jobs.ResumeAll(); _pausedForBattery = false; break;
+            case JobAction.ResumeAll:
+                Jobs.ResumeAll();
+                _pauses.ResumedAll(Jobs.Snapshot().Where(j => j.IsActive).Select(j => j.Id), OnBatteryNow);
+                break;
             case JobAction.ClearFinished:
                 Jobs.ClearFinished();
                 foreach (var page in JobPages()) Pushed?.Invoke(page);
                 break;
         }
         PushJobs();
+        Wake();
     }
 
     /// <summary>The jobs, capped and paged, as sent on connect; what was sent is recorded so that later changes follow.</summary>
@@ -731,7 +726,9 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
     private async Task ExtractArchiveAsync()
     {
-        var files = await Window.PickFilesAsync("Open an archive", ["Osmium archive|*.osa"], multiple: false);
+        // Every archive type the Archives page opens, as its own Open offers them.
+        string archives = "Archives|" + string.Join(';', ArchiveSources.Extensions.Select(e => "*" + e));
+        var files = await Window.PickFilesAsync("Open an archive", [archives, "All files|*"], multiple: false);
         if (files.Count > 0) await Window.OpenArchiveAsync(files[0]);
     }
 
@@ -755,7 +752,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             var s = Settings.Clone();
             s.Compression.Profile = p;
-            SaveSettings(s);
+            SaveFromMenu(s);
         }, Checked: Settings.Compression.Profile == p)).ToList();
         items.Add(new TrayMenuItem("Default &profile", Submenu: profiles));
 
@@ -776,12 +773,12 @@ public sealed class TrayHost : ITrayEvents, IDisposable
 
         items.Add(new TrayMenuItem(Jobs.PausedAll ? "Res&ume all jobs" : "P&ause all jobs",
             () => Control(Jobs.PausedAll ? JobAction.ResumeAll : JobAction.PauseAll, null)));
-        items.Add(new TrayMenuItem("&Watch folders", () =>
+        items.Add(new TrayMenuItem(Settings.Watch.Enabled && _watchers.Running == 0 ? "&Watch folders (not running)" : "&Watch folders", () =>
         {
             var s = Settings.Clone();
             s.Watch.Enabled = !s.Watch.Enabled;
-            SaveSettings(s);
-        }, Checked: Settings.Watch.Enabled, Enabled: Settings.Watch.Folders.Count > 0));
+            SaveFromMenu(s);
+        }, Checked: Settings.Watch.Enabled, Enabled: Settings.Watch.Enabled || Settings.Watch.Folders.Count > 0));
         // The check shows the setting; whether a worker really runs is in the text (and on the Cluster page).
         bool lending = Settings.Cluster.LendThisPc;
         bool noKey = string.IsNullOrWhiteSpace(Settings.Cluster.ClusterKey);
@@ -789,7 +786,7 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         {
             var s = Settings.Clone();
             s.Cluster.LendThisPc = !s.Cluster.LendThisPc;
-            SaveSettings(s);
+            SaveFromMenu(s);
         }, Checked: lending, Enabled: lending || !noKey));
         items.Add(TrayMenuItem.Separator);
         items.Add(new TrayMenuItem("&Settings…", () => ShowMain("Settings")));
@@ -843,6 +840,18 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _platform.ShowError(text);
     }
 
+    /// <summary>Jobs started or all ended: the priority follows the settings (also while this PC serves workers), and
+    /// when the queue empties the memory a large job used is given back with one compacting collection.</summary>
+    private void OnBusyChanged(bool busy)
+    {
+        _platform.SetBusy(busy || _worker is not null, Settings.Performance.Priority, busy && Settings.Performance.KeepAwake);
+        Wake();
+        if (busy) return;
+        System.Runtime.GCSettings.LargeObjectHeapCompactionMode = System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+        GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
+        AppLog.Info("Jobs finished; their memory was given back.");
+    }
+
     /// <summary>What a balloon's tag opens: a job → Jobs with that job selected; the cluster's warning → Cluster;
     /// several jobs → Jobs; anything else (or a click with no recorded show) → the main window.</summary>
     private void OpenForTag(bool known, string? tag)
@@ -871,12 +880,38 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         }
     }
 
-    /// <summary>Every 100 ms: the Explorer verbs that are due, the jobs' changes (at most ten a second) and new log lines.</summary>
+    /// <summary>The timers run only while something needs them: the 100 ms tick while Explorer verbs wait to be
+    /// batched, jobs are active or log lines wait to be sent; the 500 ms refresh while jobs are active, watch-folder files
+    /// wait to settle or jobs are paused for the battery. Whatever makes them needed again (a verb, a job, a log line, a
+    /// watched file) wakes them. A worker that runs has its own 2 s tick for its figures (<see cref="_workerTick"/>).</summary>
+    public void Wake()
+    {
+        if (_exiting || !_started) return;
+        _fast ??= _loop.Every(TimeSpan.FromMilliseconds(100), () => Guard("shell", Tick100));
+        _slow ??= _loop.Every(TimeSpan.FromMilliseconds(500), () => Guard("refresh", Refresh));
+    }
+
+    /// <summary>Whether a timer runs (tests).</summary>
+    internal bool TimersRunning => _fast is not null || _slow is not null;
+
+    private IDisposable? _fast, _slow;
+    private int _logDirty;
+
+    private void OnLogChanged()
+    {
+        // Any thread: wake the tray thread once per burst of lines.
+        if (Interlocked.Exchange(ref _logDirty, 1) == 0) _loop.Post(Wake);
+    }
+
+    /// <summary>Every 100 ms while needed: the Explorer verbs that are due, the jobs' changes (at most ten a second) and
+    /// new log lines.</summary>
     private void Tick100()
     {
         foreach (var b in _coalescer.Due()) _ = GuardAsync("shell", () => HandleBatchAsync(b));
         PushJobs();
+        Interlocked.Exchange(ref _logDirty, 0);
         PushLog();
+        if (!_coalescer.HasPending && !Jobs.AnyActive && Volatile.Read(ref _logDirty) == 0) { _fast?.Dispose(); _fast = null; }
     }
 
     private async Task GuardAsync(string what, Func<Task> work)
@@ -912,17 +947,44 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         return LinkLimits.Pages(all.Select(LinkLimits.Cap).ToList(), (items, page, last) => new LogPage(items) { Page = page, Last = last });
     }
 
-    /// <summary>The status line's segments: the jobs, the default profile and the worker.</summary>
+    /// <summary>The status line's segments: the jobs, the default profile, the worker (with what it has done) and, for a
+    /// portable copy, "Portable mode".</summary>
     public IReadOnlyList<string> StatusNow()
     {
         var jobs = Jobs.Snapshot();
         int running = jobs.Count(j => j.State == JobState.Running), queued = jobs.Count(j => j.State == JobState.Queued);
         string first = running + queued == 0 ? "Idle" : running > 0 ? $"{running} running" + (queued > 0 ? $", {queued} queued" : "") : $"{queued} queued";
-        string worker = _worker is not null ? "Worker: on" : WorkerError is not null ? "Worker: not running" : "Worker: off";
-        return [first, $"Profile: {Settings.Compression.Profile}", worker];
+        string worker = _worker?.Stats is { } w ? $"Worker: {w.Connections} coordinator(s), {w.TasksDone} task(s) done"
+            : WorkerError is not null ? "Worker: not running" : "Worker: off";
+        return AppPaths.Portable ? [first, $"Profile: {Settings.Compression.Profile}", worker, "Portable mode"]
+            : [first, $"Profile: {Settings.Compression.Profile}", worker];
     }
 
     private void Refresh()
+    {
+        RefreshNow();
+        if (!Jobs.AnyActive && _watch.PendingCount == 0 && !_watchers.Ticking && !_pauses.AnyBatteryPaused) { _slow?.Dispose(); _slow = null; }
+    }
+
+    /// <summary>Which jobs the battery paused, and which the user paused or resumed (<see cref="BatteryPauses"/>).</summary>
+    private readonly BatteryPauses _pauses = new();
+
+    private bool OnBatteryNow => Settings.Performance.PauseOnBattery && _platform.OnBattery;
+
+    /// <summary>Sends the status line and, while this PC lends itself or has just stopped, the cluster state, each when
+    /// it changed.</summary>
+    private void PushFigures()
+    {
+        var status = StatusNow();
+        if (!status.SequenceEqual(_lastStatus)) { _lastStatus = status; Pushed?.Invoke(new StatusLine(status)); }
+        if (_worker is not null || _lastCluster?.Worker is not null)
+        {
+            var cluster = ClusterStateNow();
+            if (cluster != _lastCluster) { _lastCluster = cluster; Pushed?.Invoke(new ClusterStateMessage(cluster)); }
+        }
+    }
+
+    private void RefreshNow()
     {
         var jobs = Jobs.Snapshot();
         var tip = TrayText.Tooltip(jobs, _workerWarning);
@@ -930,28 +992,38 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         var active = jobs.FirstOrDefault(j => j.State is JobState.Running or JobState.Paused);
         var progress = active is null ? null : new TrayProgress(TrayText.Bucket(active.Fraction), active.State == JobState.Paused, false);
         if (progress != _lastProgress) { _icon.SetProgress(progress); _lastProgress = progress; }
-        var status = StatusNow();
-        if (!status.SequenceEqual(_lastStatus)) { _lastStatus = status; Pushed?.Invoke(new StatusLine(status)); }
+        PushFigures();
 
-        // pause on battery
-        if (Settings.Performance.PauseOnBattery)
+        // Pause on battery: each job that runs or waits is paused and remembered; on AC power only those resume.
+        var (pause, resume) = _pauses.Step(OnBatteryNow, Jobs.PausedAll, jobs);
+        foreach (var j in pause)
         {
-            bool onBattery = _platform.OnBattery;
-            if (onBattery && !_pausedForBattery && Jobs.AnyActive && !Jobs.PausedAll) { Jobs.PauseAll(); _pausedForBattery = true; AppLog.Info("paused: running on battery"); }
-            else if (!onBattery && _pausedForBattery) { Jobs.ResumeAll(); _pausedForBattery = false; AppLog.Info("resumed: back on AC power"); }
+            Jobs.Pause(j.Id);
+            AppLog.Info($"paused on battery: {j.Name}");
+        }
+        if (resume.Count > 0)
+        {
+            foreach (var id in resume) Jobs.Resume(id);
+            AppLog.Info($"resumed on AC power: {resume.Count} job(s)");
         }
 
-        // settled watch-folder files become jobs
-        foreach (var (cfg, path) in _watch.Tick(Eligible))
+        // settled watch-folder files become jobs; they are looked at away from this thread
+        _watchers.Tick(TakeWatched);
+    }
+
+    /// <summary>A settled watch-folder file becomes a job. Throws when no job is made (the output folder cannot be
+    /// created, or Osmium is exiting and its queue is closed): the file then stays waiting.</summary>
+    internal void TakeWatched(WatchFolderConfig cfg, string path)
+    {
+        if (_exiting) throw new InvalidOperationException("Osmium is exiting; the file waits for the next start.");
+        var outDir = WatchFolderEngine.OutputFolderOf(cfg);
+        Directory.CreateDirectory(outDir);
+        var id = Enqueue(new JobRequest
         {
-            var outDir = Path.Combine(cfg.Path, WatchFolderEngine.OutputSubfolderOf(cfg));
-            Directory.CreateDirectory(outDir);
-            Enqueue(new JobRequest
-            {
-                Kind = JobKind.Compress, Inputs = [path], Profile = cfg.Profile.ToString().ToLowerInvariant(), Origin = "watch",
-                Output = InvocationCoalescer.Unique(Path.Combine(outDir, Path.GetFileName(path) + ".osa")),
-            });
-        }
+            Kind = JobKind.Compress, Inputs = [path], Profile = cfg.Profile.ToString().ToLowerInvariant(), Origin = "watch",
+            Output = InvocationCoalescer.Unique(Path.Combine(outDir, Path.GetFileName(path) + ".osa")),
+        });
+        if (id == Guid.Empty) throw new InvalidOperationException("The job queue is closed; the file waits for the next start.");
     }
 
     // ------------------------------------------------------------------ exit
@@ -968,7 +1040,8 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         if (confirm)
         {
             var unsaved = await Window.UnsavedPagesAsync();
-            if (TrayText.ExitQuestion(Settings.General.ConfirmExit && Jobs.AnyActive, unsaved) is { } question
+            var operations = await Window.RunningOperationsAsync();
+            if (TrayText.ExitQuestion(Settings.General.ConfirmExit && Jobs.AnyActive, unsaved, operations) is { } question
                 && !await Window.AskAsync(question, "Exit", "Keep running", "Osmium", yesIsDefault: false))
                 return false;
         }
@@ -986,6 +1059,11 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         foreach (var t in _timers) t.Dispose();
         _timers.Clear();
+        _fast?.Dispose();
+        _slow?.Dispose();
+        _fast = _slow = null;
+        StopWorkerTick();
+        AppLog.Changed -= OnLogChanged;
         _aggregate?.Dispose();
         _iconRetry?.Dispose();
         _balloons.Clear();
@@ -1059,6 +1137,20 @@ public sealed class TrayHost : ITrayEvents, IDisposable
         _loop.Quit();
     }
 
+    /// <summary>The PC woke: the watch folders' files wait a whole settle time again, since the clock jumped forward
+    /// while their programs could not write (a wake is often followed by both events, which is harmless).</summary>
+    void ITrayEvents.OnResumed()
+    {
+        AppLog.Info("The PC woke from sleep");
+        _watch.ResetSettle();
+    }
+
+    /// <summary>How many watch-folder files wait to settle (tests).</summary>
+    internal int WatchPending => _watch.PendingCount;
+
+    /// <summary>Whether a look at the waiting watch-folder files runs (tests).</summary>
+    internal bool WatchTicking => _watchers.Ticking;
+
     void ITrayEvents.OnIconOpen() => ShowMain();
     void ITrayEvents.OnIconMenu(int x, int y) => Guard("menu", () => _platform.ShowMenu(TrayMenu.Items, x, y));
     void ITrayEvents.OnBalloonShown() => _balloons.Shown();
@@ -1074,8 +1166,82 @@ public sealed class TrayHost : ITrayEvents, IDisposable
     {
         if (!_exiting) Stop();
         StopWorker();
-        foreach (var w in _watchers) w.Dispose();
+        _watchers.Dispose();
         _ipc?.DisposeAsync().AsTask().Wait(TimeSpan.FromSeconds(2));
         (Window as IDisposable)?.Dispose();
+    }
+}
+
+/// <summary>
+/// Pause on battery, decided per job: on battery every job that runs or waits is paused (unless the user paused it,
+/// resumed it on battery, or paused everything); back on AC power exactly the jobs paused for the battery resume, never
+/// one the user paused, and none while everything is paused.
+/// </summary>
+public static class BatteryRule
+{
+    public static (IReadOnlyList<JobSnapshot> Pause, IReadOnlyList<Guid> Resume) Step(bool onBattery, bool pausedAll,
+        IReadOnlyList<JobSnapshot> jobs, IReadOnlySet<Guid> batteryPaused, IReadOnlySet<Guid> userPaused, IReadOnlySet<Guid>? userResumed = null)
+    {
+        if (onBattery)
+            return (pausedAll ? [] : jobs.Where(j => j.State is JobState.Running or JobState.Queued && !batteryPaused.Contains(j.Id)
+                && !userPaused.Contains(j.Id) && userResumed?.Contains(j.Id) != true).ToList(), []);
+        if (pausedAll) return ([], []); // the user's Pause all wins; Resume all resumes them
+        return ([], batteryPaused.Where(id => !userPaused.Contains(id)).ToList());
+    }
+}
+
+/// <summary>
+/// The tray's bookkeeping for pause on battery: the jobs the battery paused (only these resume on AC power), the jobs
+/// the user paused one by one (a queued job paused stays "queued", so the state cannot tell), and the jobs the user
+/// resumed while on battery (not paused again until the PC has been on AC power). A job that ended is forgotten.
+/// </summary>
+public sealed class BatteryPauses
+{
+    private readonly HashSet<Guid> _battery = [];
+    private readonly HashSet<Guid> _userPaused = [];
+    private readonly HashSet<Guid> _userResumed = [];
+
+    /// <summary>The jobs remembered.</summary>
+    public int Count => _battery.Count + _userPaused.Count + _userResumed.Count;
+
+    /// <summary>Some job waits for AC power.</summary>
+    public bool AnyBatteryPaused => _battery.Count > 0;
+
+    /// <summary>The user paused <paramref name="id"/>: it stays paused on AC power.</summary>
+    public void Paused(Guid id)
+    {
+        _battery.Remove(id);
+        _userResumed.Remove(id);
+        _userPaused.Add(id);
+    }
+
+    /// <summary>The user resumed <paramref name="id"/>; on battery it is then left running.</summary>
+    public void Resumed(Guid id, bool onBattery)
+    {
+        _battery.Remove(id);
+        _userPaused.Remove(id);
+        if (onBattery) _userResumed.Add(id);
+    }
+
+    /// <summary>The user resumed every job (<paramref name="jobs"/>: those not ended); on battery they are left running.</summary>
+    public void ResumedAll(IEnumerable<Guid> jobs, bool onBattery)
+    {
+        _battery.Clear();
+        _userPaused.Clear();
+        if (onBattery) _userResumed.UnionWith(jobs);
+    }
+
+    /// <summary>One refresh: the jobs to pause and to resume, remembered; jobs that ended are forgotten first.</summary>
+    public (IReadOnlyList<JobSnapshot> Pause, IReadOnlyList<Guid> Resume) Step(bool onBattery, bool pausedAll, IReadOnlyList<JobSnapshot> jobs)
+    {
+        var live = jobs.Where(j => j.IsActive).Select(j => j.Id).ToHashSet();
+        _battery.IntersectWith(live);
+        _userPaused.IntersectWith(live);
+        _userResumed.IntersectWith(live);
+        if (!onBattery) _userResumed.Clear();
+        var (pause, resume) = BatteryRule.Step(onBattery, pausedAll, jobs, _battery, _userPaused, _userResumed);
+        _battery.UnionWith(pause.Select(j => j.Id));
+        _battery.ExceptWith(resume);
+        return (pause, resume);
     }
 }

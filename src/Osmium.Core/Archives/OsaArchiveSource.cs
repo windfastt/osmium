@@ -2,6 +2,7 @@ using Osmium.Core.Archives.Foreign;
 using Osmium.Core.Container;
 using Osmium.Core.Crypto;
 using Osmium.Core.Pipeline;
+using Osmium.Core.Text;
 
 namespace Osmium.Core.Archives;
 
@@ -86,16 +87,30 @@ public sealed class OsaArchiveSource : IArchiveSource
         var limits = request.Limits ?? _limits;
         var selection = Selection(request.Indices, request.Select);
         var map = PrefixMap(request.StripPrefix);
-        // What will be written: an entry whose path is refused, and with Skip a file already there, is not counted.
-        string root = System.IO.Path.GetFullPath(destination);
+        var options = new ExtractOptions
+        {
+            Overwrite = request.Overwrite,
+            RestoreTimes = request.RestoreTimes,
+            RestoreAttributes = request.RestoreAttributes,
+            KeepBroken = request.KeepBroken,
+            MemoryBudget = limits.MemoryBudgetBytes,
+            MapPath = map,
+            BeforeReplace = request.BeforeReplace,
+            WrittenEarlier = request.WrittenEarlier,
+            Gate = request.Gate,
+        };
+        // What will be written, planned as the extraction plans it: an entry it refuses or skips is not counted, and one
+        // that gets a free name (beside the archive itself, or a file written earlier) is.
+        var entries = new List<ArchiveEntry>();
+        foreach (var e in Reader.Entries)
+            if ((selection?.Invoke(e) ?? true) && (map is null || map(e.Path) is not null)) entries.Add(e);
         var chosen = new List<ArchiveEntry>();
         int folders = 0;
-        foreach (var e in Reader.Entries)
+        foreach (var (e, t) in Extractor.PlanTargets(Reader.Path, System.IO.Path.GetFullPath(destination), entries, e => map is null ? e.Path : map(e.Path)!, options))
         {
-            if (!(selection?.Invoke(e) ?? true) || (map is null ? e.Path : map(e.Path)) is not { } relative || PathSafety.Validate(relative) is not null) continue;
+            if (t.Outcome != TargetNames.Outcome.Planned) continue;
             if (e.IsDirectory) folders++;
-            else if (request.Overwrite != OverwriteMode.Skip || !File.Exists(System.IO.Path.Combine(root, relative.Replace('/', System.IO.Path.DirectorySeparatorChar))))
-                chosen.Add(e);
+            else chosen.Add(e);
         }
         CheckExpansion(chosen, limits);
         FreeSpace.CheckBefore(destination, FreeSpace.Allocation(chosen.Select(e => e.Size), folders), limits);
@@ -107,18 +122,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             Interlocked.Exchange(ref sinceCheck, 0);
             FreeSpace.CheckWhileWriting(destination, limits);
         }
-        var result = Extractor.Extract(Reader, destination, selection, new ExtractOptions
-        {
-            OnWritten = Written,
-            Overwrite = request.Overwrite,
-            RestoreTimes = request.RestoreTimes,
-            RestoreAttributes = request.RestoreAttributes,
-            KeepBroken = request.KeepBroken,
-            MemoryBudget = limits.MemoryBudgetBytes,
-            MapPath = map,
-            BeforeReplace = request.BeforeReplace,
-            WrittenEarlier = request.WrittenEarlier,
-        }, progress, ct);
+        var result = Extractor.Extract(Reader, destination, selection, options with { OnWritten = Written }, progress, ct);
         return Map(result);
     }
 
@@ -145,6 +149,7 @@ public sealed class OsaArchiveSource : IArchiveSource
             SkippedUnsafe = r.SkippedUnsafe,
             Renamed = r.Renamed,
             NeedNewerVersion = newer,
+            NotChecked = r.FilesNotChecked,
             FoldersFailed = r.FoldersFailed,
             Errors = r.Errors,
             Warnings = r.Warnings,
@@ -209,7 +214,7 @@ public sealed class OsaArchiveSource : IArchiveSource
         new("Original size", Bytes(r.TotalUnpacked)),
         new("Archive size", Bytes(r.FileLength)),
         new("Ratio", $"{(double)r.FileLength / Math.Max(1, r.TotalUnpacked):P2}"),
-        new("Extraction", $"~{Duration(TimeSpan.FromSeconds(r.EstimatedDecodeSeconds))} single-core"),
+        new("Extraction", $"~{Units.CompactDuration(r.EstimatedDecodeSeconds)} single-core"),
         new("Memory per block", $"up to {Bytes(r.MaxBlockDecodeMemory)}"),
         new("Encrypted", r.Header.Encrypted ? "yes" : "no"),
         // An open source has checked the password and authenticated the file list.
@@ -223,14 +228,5 @@ public sealed class OsaArchiveSource : IArchiveSource
         new("Experimental features", r.Header.Experimental ? "yes" : "no"),
     ];
 
-    private static string Bytes(long b) => b switch
-    {
-        < 1024 => $"{b} B",
-        < 1 << 20 => $"{b / 1024.0:F1} KB",
-        < 1 << 30 => $"{b / 1048576.0:F1} MB",
-        _ => $"{b / 1073741824.0:F2} GB",
-    };
-
-    private static string Duration(TimeSpan t) =>
-        t.TotalSeconds < 60 ? $"{t.TotalSeconds:F0}s" : t.TotalMinutes < 60 ? $"{(int)t.TotalMinutes}m {t.Seconds:D2}s" : $"{(int)t.TotalHours}h {t.Minutes:D2}m";
+    private static string Bytes(long b) => Units.Size(b, SizeStyle.Short);
 }

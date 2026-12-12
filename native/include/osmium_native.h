@@ -85,7 +85,7 @@ typedef int32_t (*osn_progress)(void* user, uint64_t input_done);
 
 OSN_API int32_t     osn_abi(void);
 OSN_API const char* osn_generation(void);   /* e.g. "native-1" */
-OSN_API const char* osn_versions(void);     /* e.g. "lzma-sdk 26.06; zstd 1.5.7" */
+OSN_API const char* osn_versions(void);     /* e.g. "lzma-sdk 26.06; zstd 1.6.0" */
 
 /* Largest output of an n-byte input: LZMA n + n/3 + 128, Zstandard ZSTD_compressBound(n). OSN_E_PARAM when n is
  * above OSN_MAX_INPUT or bound is NULL. */

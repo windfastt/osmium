@@ -9,7 +9,7 @@ namespace Osmium.Desktop.Tests;
 /// </summary>
 public sealed class RecycleGateTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-recycle-gate-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-recycle-gate-");
     private readonly string _folder, _child, _file;
     private readonly List<string> _rechecked = [];
 
@@ -23,8 +23,7 @@ public sealed class RecycleGateTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     /// <summary>A gate whose last check records each item it checks and answers with <paramref name="reason"/>.</summary>

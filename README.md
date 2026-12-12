@@ -70,8 +70,8 @@ Linux 6.18, .NET 10), not on Windows. Tool versions and the compression commands
 [docs/BENCHMARKS.md](docs/BENCHMARKS.md); [tools/crosscheck.py](tools/crosscheck.py), which ran the comparison, has
 the exact compression and extraction commands. The *mixed folder* (33 files, 16.0 MiB) holds license texts (some
 duplicated), a .NET assembly, two x64 ELF binaries, PNG and gzip files, and four files generated for the test: a CSV,
-12-byte records, a WAV and a BMP. *Program files* (284 files, 124.0 MiB) is Osmium's own self-contained Windows x64
-build, mostly .NET ReadyToRun DLLs. The SHA-256 of every file measured is in
+12-byte records, a WAV and a BMP. *Program files* (284 files, 124.0 MiB) is the self-contained Windows x64 build of
+Osmium 0.1.1, mostly .NET ReadyToRun DLLs. The SHA-256 of every file measured is in
 [docs/benchmarks-0.1.1-corpus.sha256](docs/benchmarks-0.1.1-corpus.sha256). xz and Zstandard ran single-threaded
 (their multi-threaded modes lose ratio), the other tools with their default threading and Osmium on all four cores,
 so compression times are not like for like. Tools marked
@@ -107,9 +107,17 @@ Windows*, the Explorer menu and the `.osa` association are ticked by default; a 
 installs only), adding `osmium` to PATH and a firewall rule for the cluster (all-users installs only) are not.
 Uninstalling removes Osmium's registrations and asks before deleting settings, rules, job history and logs.
 
+An all-users upgrade or uninstall, also a silent one run as SYSTEM by a deployment tool, first asks every signed-in
+user's Osmium to quit, as Exit does: running jobs are canceled and their part files removed. If a file in the
+installation folder is still in use after that, nothing is changed: setup exits with code 7 and the uninstaller with
+code 1, and the log (`/LOG=<file>`) names what is in use. Setup cannot start Osmium again in another user's session, so
+an Osmium an upgrade closed starts again at that user's next sign-in if *Start with Windows* is on; the log names those
+users.
+
 **Testing.** Automated tests run on Linux and on GitHub's Windows Server x64 runners, not on Windows 10 or on a
 Windows 11 x64 PC. The ARM64 downloads of 0.1.1 were built on x64 and not run in CI; on `main`, CI also tests the
-engine and the command-line tool on Windows 11 ARM64.
+engine and the command-line tool on Windows 11 ARM64 and runs the ARM64 downloads there: the app's self-test and a
+command-line round trip.
 
 **Not code-signed yet.** Windows SmartScreen may warn before the installer or the program runs. You can first compare
 the file's checksum with `SHA256SUMS.txt` from the same release (in PowerShell: `Get-FileHash <file>`): a match shows
@@ -122,12 +130,14 @@ the [roadmap](ROADMAP.md), once a code-signing certificate is available.
 ## Quick start
 
 **App.** Osmium runs in the notification area. Click its icon, drop files or folders on the *Compress* page, choose a
-profile and press *Compress*. *Jobs* shows progress and the planner's decisions; *Archives* lists, tests and extracts
-`.osa` files. To encrypt, tick *Encrypt (AES-256, names hidden)*.
+profile and press *Compress*. *Jobs* shows progress and the planner's decisions; *Archives* opens, tests and extracts
+`.osa` archives and the other formats below, and offers *Recover files* for a damaged `.osa`. To encrypt, tick
+*Encrypt with a password*.
 
-**Explorer.** Right-click files or folders and choose *Osmium* → *Add to archive…* or *Compress to .osa (Balanced)*.
-Right-click an `.osa` file for *Extract here*, *Extract to folder* or *Test archive*. On Windows 11 these entries are
-under *Show more options*.
+**Explorer.** Right-click files or folders and choose *Osmium* → *Add to archive…*, *Compress to .osa (Balanced)* or
+*Compress to ZIP*. Right-click an `.osa` file for *Extract here*, *Extract to folder* or *Test archive*; ZIP, 7z, TAR
+and the other formats below get an *Osmium* menu with *Open in Osmium*, the same three and *Add to archive…*. On
+Windows 11 these entries are under *Show more options*.
 
 **Command line.** `osmium` is on PATH only if you ticked that option in the installer.
 
@@ -187,8 +197,8 @@ off the command line, where other programs on the PC can read it.
   Your PC decodes and checks every block a worker returns and spot-checks about 5 % of its trial results (none for
   Deflate or Brotli); a worker caught returning a wrong result is not used for the rest of the job.
 - Helper PCs must accept TCP 46510 (changeable) and, for discovery (`--workers auto`), UDP 46511 (IPv4 broadcast on
-  the local network). The installer's optional firewall rule covers only the tray app, on private networks; in 0.1.1
-  it opens TCP 46510 only.
+  the local network). The installer's optional firewall rules cover the tray app and the `osmium` command-line
+  tool, on private networks; in 0.1.1 they opened TCP 46510 for the tray app only.
 
 ## How it works
 
@@ -230,31 +240,37 @@ dotnet build Osmium.sln -c Release
 dotnet test -c Release --project tests/Osmium.Core.Tests      # codecs, filters, format, planner, cluster
 dotnet test -c Release --project tests/Osmium.Desktop.Tests   # settings, jobs, IPC, Explorer registration
 dotnet test -c Release --project tests/Osmium.Cli.Tests       # the osmium command-line tool
+dotnet test -c Release --project tests/Osmium.Tray.Tests      # the tray process
+dotnet test -c Release --project tests/Osmium.Ui.Tests        # the window, rendered headless
 ```
 
 On Windows, `pwsh build/publish.ps1 -Arch x64` (or `-Arch arm64`, with optional `-Version 1.2.3` and
-`-SkipInstaller`) writes the self-contained app and command-line tool, the single-file tool, the license files, the
-portable ZIP and the installer to `artifacts/`. If Inno Setup 6 is missing, the script installs it with Chocolatey.
+`-SkipInstaller`) writes the app (the tray and the window, compiled to native code) with the self-contained
+command-line tool, the single-file tool, the license files, the portable ZIP and the installer to `artifacts/`.
+Native code needs the Visual Studio C++ build tools for the target architecture. Unless Inno Setup 6.7.1 is
+installed, the script downloads that version's Chocolatey package, checks its SHA-256 and installs it.
 
 CI builds and tests on Linux, Windows x64 and natively on Windows 11 ARM64, checks `docs/index.html` and
-`docs/SETTINGS.md` against their generators, builds the downloads, and on Windows x64 runs a UI self-test (real work
-on a generated sample folder, every page and dialog in light and dark) and a command-line round trip. Golden vectors
-pin the bytes Osmium CM and every filter produce for fixed inputs. A `v*` tag publishes a release with `SHA256SUMS.txt`.
+`docs/SETTINGS.md` against their generators, builds the downloads, and on Windows x64 runs the installer tests
+(upgrades over a running 0.1.1 included), a UI self-test of the tray and the window (real work on a generated sample
+folder, every page, dialog and tray state in light and dark) and a command-line round trip; on ARM64 it runs the
+installer tests, the self-test and the round trip on the ARM64 downloads. Golden vectors pin the bytes Osmium CM and
+every filter produce for fixed inputs. A `v*` tag publishes a release with `SHA256SUMS.txt`.
 
 ## Status
 
 The latest release is **0.1.1** (24 November 2026). **0.2.0** is in progress on `main` and not in any download yet;
-builds from `main` still report 0.1.1. The work so far includes license texts in every download and `osmium license`,
-the UDP firewall rule, app fixes, better handling of archives from newer versions, the CM2 context-mixing codec for
-x86/x64 code, a cheaper parameter search, `osmium salvage` for damaged archives, spare copies of the file list and header, the Recycle Bin option,
-ZIP, 7z, TAR and single compressed files on the command line, and Argon2id password protection; still being built is
-the new interface. See the
-[roadmap](ROADMAP.md) and the unreleased section of the [changelog](CHANGELOG.md).
+builds from `main` carry a development version ending in `-dev`. The work so far includes license texts in every
+download and `osmium license`, the UDP firewall rule, app fixes, better handling of archives from newer versions, the
+CM2 context-mixing codec for x86/x64 code, a cheaper parameter search, `osmium salvage` for damaged archives, spare
+copies of the file list and header, the Recycle Bin option, ZIP, 7z, TAR and single compressed files on the command
+line and in the app, Argon2id password protection, and the new window and tray: compiled to native code, so the app no
+longer needs the .NET Windows Desktop runtime in its folder. See the [roadmap](ROADMAP.md) and the unreleased section
+of the [changelog](CHANGELOG.md).
 
 Limitations today:
 - Osmium writes `.osa` archives and ZIP files. It opens, tests and extracts ZIP, 7z, TAR and single compressed files
-  from the command line (see *Other formats* above); the app shows them once the new interface ships. RAR archives
-  are not supported.
+  (see *Other formats* above), in the app and from the command line. RAR archives are not supported.
 - Already-compressed files (JPEG, PNG, MP4, ZIP, 7z and similar) are stored as they are; recompressing them is planned.
 - Archives that use context mixing (possible from Ultra up) extract slowly.
 
@@ -271,12 +287,13 @@ Osmium is free software under the [MIT License](LICENSE), copyright Osmium contr
 Keep backups, and test archives with `osmium t` before you delete the originals.
 
 **Third-party software.** The downloads contain ZstdSharp.Port, SharpCompress (with its Bouncy Castle notice), the
-LZMA SDK, System.IO.Hashing and the .NET runtimes (including Windows Forms), under their own licenses; the installer
-is built with Inno Setup. They are listed with their license texts in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
-From 0.2.0 the installer and the portable ZIP contain `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` and the .NET
-runtime's `dotnet-LICENSE.txt` and `dotnet-THIRD-PARTY-NOTICES.txt`; the single-file tool prints its notices with
-`osmium license` and has the .NET runtime's license and notices attached to the release next to it. Osmium CM is a context-mixing codec that uses techniques described for the
-PAQ/lpaq family of compressors.
+LZMA SDK, System.IO.Hashing, the .NET runtime, and in the window Avalonia with MicroCom.Runtime, SkiaSharp,
+HarfBuzzSharp, ANGLE and three typefaces under the SIL Open Font License, under their own licenses; the installer is
+built with Inno Setup. They are listed with their license texts in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+From 0.2.0 the installer and the portable ZIP contain `LICENSE.txt`, `THIRD-PARTY-NOTICES.txt` and the .NET runtime's
+`dotnet-LICENSE.txt` and `dotnet-THIRD-PARTY-NOTICES.txt`; the single-file tool prints its notices with
+`osmium license` and has the .NET runtime's license and notices attached to the release next to it. Osmium CM is a
+context-mixing codec that uses techniques described for the PAQ/lpaq family of compressors.
 
 **Trademarks.** Microsoft, Windows, SmartScreen, PowerShell and .NET are trademarks of the Microsoft group of
 companies. GitHub is a trademark of GitHub, Inc. Intel and Xeon are trademarks of Intel Corporation or its
