@@ -177,11 +177,12 @@ public class SpecimenTests
         Assert.Contains(LongPath, d.CopyText, StringComparison.Ordinal);
         Assert.DoesNotContain(PathText.Break, d.CopyText);
         Assert.DoesNotContain(PathText.Join, d.CopyText);
-        // Every wrapped line but the last ends right after a separator.
+        // Every wrapped line but the last ends right after a separator, unless the line holds part of a single name
+        // that is wider than the line by itself (with Cascadia Mono on Windows the longest folder name here is).
         foreach (var l in line.TextLayout.TextLines.SkipLast(1))
         {
             string text = line.Text!.Substring(l.FirstTextSourceIndex, l.Length).TrimEnd(PathText.Break, PathText.Join);
-            Assert.True(text.EndsWith('\\'), $"a line of the path ends inside a name: '{text}'");
+            Assert.True(text.EndsWith('\\') || !text.Contains('\\'), $"a line of the path ends inside a name: '{text}'");
         }
         Assert.True(line.TextLayout.TextLines.Count > 1);
         d.Close();
