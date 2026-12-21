@@ -8,6 +8,8 @@ name: UI
 # run of the cross-built folder.
 
 on:
+  push:
+    branches: [ui-all]
   pull_request:
     paths:
       - 'src/Osmium.Ui/**'
