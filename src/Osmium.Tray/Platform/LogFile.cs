@@ -64,14 +64,18 @@ public static class LogFile
             {
                 Directory.CreateDirectory(AppPaths.LogDir);
                 string path = PathOf(entry.Time);
-                if (_fullDay == path) return;
+                // The file is looked at every time: a full day's file that was deleted or emptied takes lines again.
                 var info = new FileInfo(path);
                 if (info.Exists && info.Length >= MaxFileBytes)
                 {
-                    _fullDay = path;
-                    File.AppendAllText(path, AppLog.Format(entry with { Level = "warn", Message = "This day's log is full; later lines of the day are not written." }) + Environment.NewLine);
+                    if (_fullDay != path)
+                    {
+                        _fullDay = path;
+                        File.AppendAllText(path, AppLog.Format(entry with { Level = "warn", Message = "This day's log is full; later lines of the day are not written." }) + Environment.NewLine);
+                    }
                     return;
                 }
+                if (_fullDay == path) _fullDay = null;
                 File.AppendAllText(path, AppLog.Format(entry) + Environment.NewLine);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

@@ -206,5 +206,10 @@ public class TrayUpkeepTests
         Assert.Equal(LogFile.MaxFileBytes + ("10:00:00.000 [warn] This day's log is full; later lines of the day are not written." + Environment.NewLine).Length,
             new FileInfo(full).Length);
         File.Delete(full);
+
+        // Once the full file is gone, the day's lines are written again.
+        LogFile.WriteNow(new LogEntry(day, "info", "three"));
+        Assert.Equal("10:00:00.000 [info] three" + Environment.NewLine, File.ReadAllText(full));
+        File.Delete(full);
     }
 }
