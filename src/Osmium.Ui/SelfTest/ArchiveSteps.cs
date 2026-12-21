@@ -90,7 +90,10 @@ internal static partial class SelfTest
         ctx.Step("Archives page: open a file", () =>
         {
             var launched = new List<string>();
+            var asked = new List<string>();
+            var unattended = Ui.Unattended;
             ShellLaunch.Override = launched.Add;
+            Ui.Unattended = asked.Add; // the program question is expected here, and answered No
             try
             {
                 page.EnterFolder(page.Shown!.Tree.Root);
@@ -100,9 +103,15 @@ internal static partial class SelfTest
                 if (File.ReadAllText(path) != "The quarterly report.\n") throw new InvalidOperationException("The opened file's content differs.");
                 if (Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(path)!).Count() != 1) throw new InvalidOperationException("Other files were written.");
                 ctx.Await(page.OpenFileAsync(page.FileList.Rows.Cast<ArchiveRow>().First(r => r.Name == "setup.exe")));
-                if (launched.Count != 1) throw new InvalidOperationException("setup.exe was launched without a question.");
+                if (launched.Count != 1) throw new InvalidOperationException("setup.exe was launched after No.");
+                if (!asked.Any(q => q.Contains("setup.exe", StringComparison.Ordinal))) throw new InvalidOperationException("setup.exe was opened without a question.");
+                if (asked.Count != 1) throw new InvalidOperationException("Unexpected messages: " + string.Join(" | ", asked));
             }
-            finally { ShellLaunch.Override = null; }
+            finally
+            {
+                ShellLaunch.Override = null;
+                Ui.Unattended = unattended;
+            }
         });
 
         ctx.Step("Archives page: drag and copy", () =>

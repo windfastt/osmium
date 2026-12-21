@@ -37,7 +37,8 @@ public sealed record ZipResult
     /// <summary>Files that are not in the ZIP because they could not be read, were links, pipes or devices when opened,
     /// or have a name a ZIP file cannot hold safely.</summary>
     public int LeftOutUnreadable { get; init; }
-    /// <summary>Files that changed while they were read and are not in the ZIP.</summary>
+    /// <summary>Files that are not in the ZIP because they changed: after the scan, found when opened (never read), or
+    /// while they were read. Each has a line in <see cref="Warnings"/> that says which.</summary>
     public int LeftOutChanged { get; init; }
     /// <summary>Inputs the scan left out (a folder that could not be listed, a path not found, a link, a cloud
     /// placeholder), and inputs that are the ZIP file itself; each has a line in <see cref="Warnings"/>.</summary>
@@ -69,9 +70,10 @@ public static class ZipCreator
     /// of name. An input that is the output file itself (by its path or its file identity) is left out too
     /// (<see cref="ZipResult.LeftOutSkipped"/>, with what the scan skipped). Each such file or folder has a line in
     /// <see cref="ZipResult.Warnings"/>; so does each set of names that differ only in case. A file whose size or
-    /// last-write time changes while it is read is left out too (<see cref="ZipResult.LeftOutChanged"/>): the ZIP is
-    /// written again without it, never with a torn copy. The third time files change, the operation fails with
-    /// <see cref="Osmium.Core.Planning.SourceChangedException"/>.</para>
+    /// last-write time is no longer the scanned one when it is opened, or changes while it is read, is left out too
+    /// (<see cref="ZipResult.LeftOutChanged"/>), and no file is read past its scanned size: the ZIP is written again
+    /// without a file that changed while it was read, never with a torn copy. The third time files change while they
+    /// are read, the operation fails with <see cref="Osmium.Core.Planning.SourceChangedException"/>.</para>
     /// <para>Progress: while files are added (<see cref="ZipPhase.Writing"/>), <see cref="ZipProgress.Current"/> names
     /// the file being added and BytesDone counts the source bytes read; a file that cannot be read is taken off the
     /// totals. While the finished ZIP is checked (<see cref="ZipPhase.Verifying"/>), Current is null, FilesDone equals

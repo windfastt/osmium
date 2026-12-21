@@ -48,6 +48,7 @@ public class Card : HeaderedContentControl
             DockPanel.SetDock(row, Dock.Top);
             border.Bind(Border.BackgroundProperty, card.GetResourceObservable(Tokens.Card));
             border.Bind(Border.BorderBrushProperty, card.GetResourceObservable(Tokens.Line));
+            border.Bind(Border.BorderThicknessProperty, card.GetResourceObservable(Tokens.BorderWidth));
             return border;
         });
         HeaderTemplate = new FuncDataTemplate<object?>((h, _) => h as Control ?? new TextBlock { Text = h?.ToString(), Classes = { "heading" } });

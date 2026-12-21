@@ -6,7 +6,8 @@ using Osmium.Desktop.Shell;
 namespace Osmium.Tray.Platform;
 
 /// <summary>Applies or removes the Explorer integration plan (HKCU for per-user installs, HKLM for all-users), and the
-/// Start with Windows entry. Unchanged in behaviour from the app it replaces; the registry is the tray process's.</summary>
+/// Start with Windows entry, which is always the user's own (HKCU). Removing the all-users integration also removes an
+/// all-users Run value an earlier version wrote.</summary>
 [SupportedOSPlatform("windows")]
 internal static class Registration
 {
@@ -21,7 +22,7 @@ internal static class Registration
         {
             string icon = Path.Combine(AppContext.BaseDirectory, "icons", "archive.ico");
             var root = Root(scope);
-            foreach (var v in ShellRegistrationPlan.Build(Exe, icon, features, quickProfiles))
+            foreach (var v in ShellRegistrationPlan.Build(Exe, icon, ShellRegistrationPlan.ForScope(scope, features), quickProfiles))
             {
                 using var k = root.CreateSubKey(v.Key, writable: true);
                 k.SetValue(v.Name ?? "", v.Value);

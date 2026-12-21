@@ -18,7 +18,7 @@ BEGIN
             VALUE "FileDescription", "Osmium native encoders (@OSN_GEN_generation@)"
             VALUE "FileVersion", "@OSN_VERSION_DEFINE@"
             VALUE "InternalName", "osmium_native-@OSN_ARCH@"
-            VALUE "LegalCopyright", "Copyright (c) 2026 Osmium contributors. MIT. Contains the LZMA SDK (public domain) and Zstandard (BSD)."
+            VALUE "LegalCopyright", "Copyright (c) 2026 Osmium contributors. MITNC-1.0. Contains the LZMA SDK (public domain) and Zstandard (BSD)."
             VALUE "OriginalFilename", "osmium_native-@OSN_ARCH@.dll"
             VALUE "ProductName", "Osmium"
             VALUE "ProductVersion", "@OSN_VERSION_DEFINE@"

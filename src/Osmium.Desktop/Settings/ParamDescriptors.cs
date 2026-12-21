@@ -73,11 +73,13 @@ public static class ParamDescriptors
     public static string? ValidateSize(ParamDef d, string text)
     {
         long v;
+        string range = $"between {ParamValues.FormatSize(d.Min)} and {ParamValues.FormatSize(d.Max)}";
         try { v = ParamValues.ParseNumber(text.Trim()); }
+        catch (ValueOutOfRangeException) { return $"The value is out of range: it must be {range}."; }
         catch (Exception e) when (e is FormatException or OverflowException)
         {
             return "Enter a size in bytes or with K, M or G, for example 64M.";
         }
-        return v < d.Min || v > d.Max ? $"Must be between {ParamValues.FormatSize(d.Min)} and {ParamValues.FormatSize(d.Max)}." : null;
+        return v < d.Min || v > d.Max ? $"Must be {range}." : null;
     }
 }

@@ -16,7 +16,7 @@ public sealed class CliProtectionTests : IDisposable
 {
     private const string Pw = "a passphrase of five long words";
     private static readonly KdfParameters Compatible = KdfParameters.Pbkdf2(100_000);
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-cli-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-cli-");
 
     public CliProtectionTests()
     {
@@ -27,7 +27,7 @@ public sealed class CliProtectionTests : IDisposable
     public void Dispose()
     {
         Cli.StandardInputOverride = null;
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);
@@ -147,6 +147,14 @@ public sealed class CliProtectionTests : IDisposable
         var r = await Run("", "t", Write("c.osa", Compatible), "--mem", "99999999999G");
         Assert.Equal(1, r.ExitCode);
         Assert.Contains("error: --mem is too large: give a size such as 8G or 512M.", r.Error);
+    }
+
+    [Fact]
+    public async Task ASizeTooFarBelowZeroIsAnErrorThatDoesNotCallItTooLarge()
+    {
+        var r = await Run("", "t", Write("c.osa", Compatible), "--mem", "-99999999999G");
+        Assert.Equal(1, r.ExitCode);
+        Assert.Contains("error: --mem is out of range: give a size such as 8G or 512M.", r.Error);
     }
 
     [Theory]

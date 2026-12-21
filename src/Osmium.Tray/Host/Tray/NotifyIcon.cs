@@ -48,7 +48,7 @@ internal sealed unsafe partial class NotifyIcon(TrayWindow window) : ITrayIcon, 
     public void Remove()
     {
         var d = Data(0);
-        Shell_NotifyIconW(NIM_DELETE, &d);
+        if (!Shell_NotifyIconW(NIM_DELETE, &d)) AppLog.Info($"The notification-area icon was already gone (NIM_DELETE, error {Marshal.GetLastPInvokeError()}).");
     }
 
     public void SetTooltip(string text)
@@ -84,8 +84,16 @@ internal sealed unsafe partial class NotifyIcon(TrayWindow window) : ITrayIcon, 
     private void Modify(uint flags)
     {
         var d = Data(flags);
-        Shell_NotifyIconW(NIM_MODIFY, &d);
+        if (Shell_NotifyIconW(NIM_MODIFY, &d)) { _lastModifyError = 0; return; }
+        // Logged once per distinct error: the tooltip and frames change often.
+        int error = Marshal.GetLastPInvokeError();
+        if (error == _lastModifyError) return;
+        _lastModifyError = error;
+        AppLog.Warn($"The notification-area icon was not updated (Shell_NotifyIcon NIM_MODIFY failed, error {error}).");
     }
+
+    private int _lastModifyError;
+    private int _framesSize;
 
     private NOTIFYICONDATAW Data(uint flags)
     {
@@ -119,6 +127,7 @@ internal sealed unsafe partial class NotifyIcon(TrayWindow window) : ITrayIcon, 
     private nint CurrentIcon()
     {
         int size = IconSize();
+        if (size != _framesSize) { DestroyFrames(); _framesSize = size; } // the taskbar's DPI changed: frames at the new size
         if (_progress is not { } p) return AppIcon(size);
         bool light = Registration.TaskbarIsLight();
         var key = (size, p.Bucket, p.Paused, p.Failed, light);

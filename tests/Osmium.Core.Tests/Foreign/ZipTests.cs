@@ -6,6 +6,7 @@ using Osmium.Core.Archives;
 using Osmium.Core.Archives.Foreign;
 using Osmium.Core.Archives.Foreign.Zip;
 using Osmium.Core.Container;
+using Osmium.Core.Text;
 using static Osmium.Core.Tests.Foreign.TarAndStreamTests;
 
 namespace Osmium.Core.Tests.Foreign;
@@ -686,16 +687,18 @@ public class ZipTests
     }
 
     [Fact]
-    public void TheCommentIsShownEscaped()
+    public void TheCommentIsKeptAsStoredForTheViewToEscape()
     {
         using var t = new TempDir();
-        var z = new ZipCraft { Comment = Encoding.ASCII.GetBytes("made \u001b[31mred\u001b[0m " + new string('x', 600)) };
+        string stored = "made \u001b[31mred\u001b[0m " + new string('x', 600);
+        var z = new ZipCraft { Comment = Encoding.ASCII.GetBytes(stored) };
         z.Add("a.txt", "a"u8.ToArray());
         using var s = Open(ForeignData.Write(t, "c.zip", z.Build()));
         var comment = s.Details.Single(d => d.Label == "Comment").Value;
-        Assert.StartsWith("made \\u001b[31mred", comment);
-        Assert.DoesNotContain('\u001b', comment);
-        Assert.True(comment.Length < 560);
+        Assert.Equal(stored, comment);
+        var shown = DisplayText.Escape(comment, DisplayText.MetadataMax);
+        Assert.StartsWith("made \\u001b[31mred\\u001b[0m xxx", shown);
+        Assert.Equal(DisplayText.MetadataMax, shown.Length);
     }
 
     [Fact]

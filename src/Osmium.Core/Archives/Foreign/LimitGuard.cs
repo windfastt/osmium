@@ -8,13 +8,21 @@ namespace Osmium.Core.Archives.Foreign;
 /// <see cref="Count"/> (including bytes read through entries nobody asked for), which also observes cancellation at
 /// least every MiB. Declared sizes are only used for early refusals; the counters never trust them.
 /// </summary>
-internal sealed class LimitGuard(ImportLimits limits, long archiveLength, CancellationToken ct)
+internal sealed class LimitGuard(ImportLimits limits, long archiveLength, CancellationToken ct, Osmium.Core.Pipeline.PauseGate? gate = null)
 {
     private const long CancelInterval = 1 << 20;
     private long _nextCancelCheck = CancelInterval;
 
     public ImportLimits Limits { get; } = limits;
     public CancellationToken Token { get; } = ct;
+    public Osmium.Core.Pipeline.PauseGate? Gate { get; } = gate;
+
+    /// <summary>Waits while paused, then observes cancellation.</summary>
+    public void Checkpoint()
+    {
+        Gate?.WaitIfPaused(Token);
+        Token.ThrowIfCancellationRequested();
+    }
     /// <summary>Decompressed bytes so far.</summary>
     public long Output { get; private set; }
 
@@ -24,7 +32,7 @@ internal sealed class LimitGuard(ImportLimits limits, long archiveLength, Cancel
         Output = Output > long.MaxValue - bytes ? long.MaxValue : Output + bytes;
         if (Output >= _nextCancelCheck)
         {
-            Token.ThrowIfCancellationRequested();
+            Checkpoint();
             _nextCancelCheck = Output + CancelInterval;
         }
         if (Exceeds(Output)) throw new ExpansionLimitException(Limits.MaxExpansionRatio, Output);
@@ -147,11 +155,5 @@ internal static partial class FreeSpace
             throw new FreeSpaceException($"Extraction stopped: the drive has only {Bytes(p.Free)} free, and {Bytes(reserve)} must stay free.");
     }
 
-    internal static string Bytes(long b) => b switch
-    {
-        < 1024 => $"{b} B",
-        < 1 << 20 => string.Create(CultureInfo.InvariantCulture, $"{b / 1024.0:F1} KB"),
-        < 1 << 30 => string.Create(CultureInfo.InvariantCulture, $"{b / 1048576.0:F1} MB"),
-        _ => string.Create(CultureInfo.InvariantCulture, $"{b / 1073741824.0:F2} GB"),
-    };
+    internal static string Bytes(long b) => Text.Units.Size(b, Text.SizeStyle.Short);
 }

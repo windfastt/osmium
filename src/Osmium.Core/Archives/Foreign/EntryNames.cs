@@ -41,6 +41,15 @@ internal static class EntryNames
         return null;
     }
 
+    /// <summary>Whether a name stands for the top of the archive ("", ".", "./", "/", "\"): only empty and "."
+    /// components. Such a folder entry is the destination itself; a file entry of such a name is still refused.</summary>
+    public static bool IsRoot(string name)
+    {
+        foreach (var part in name.Split('/', '\\'))
+            if (part.Length > 0 && part != ".") return false;
+        return true;
+    }
+
     /// <summary>The device name a component names ("CON", "aux.txt", "COM1 .log"), or null.</summary>
     private static string? IsDeviceName(string part)
     {

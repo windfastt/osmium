@@ -518,7 +518,7 @@ public class ReaderPolicyTests
         string other = t.Sub("other.osa");
         using (var w = new OsaWriter(other, new OsaWriterOptions { Creator = creator }))
         {
-            w.Finish([], new Dictionary<string, byte[]> { ["creator"] = "someone else"u8.ToArray() });
+            w.Finish([], new Dictionary<string, byte[]> { ["creator"] = "someone else"u8.ToArray() }, ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: true);
         }
         using (var r = OsaReader.Open(other)) Assert.Equal(creator, r.Creator);
@@ -526,7 +526,7 @@ public class ReaderPolicyTests
         string longer = t.Sub("longer.osa");
         using (var w = new OsaWriter(longer, new OsaWriterOptions { Creator = new string('c', 64 << 10) }))
         {
-            w.Finish([]);
+            w.Finish([], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: true);
         }
         using (var r = OsaReader.Open(longer)) Assert.Equal(new string('c', OsaReader.MaxCreatorBytes), r.Creator);

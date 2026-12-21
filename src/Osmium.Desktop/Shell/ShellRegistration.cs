@@ -11,7 +11,8 @@ public sealed record RegistryValue(string Key, string? Name, string Value);
 
 /// <summary>
 /// The Explorer integration as data (snapshot-testable on Linux). The Windows app applies it under HKCU (per-user
-/// install) or HKLM (all-users install) and the uninstaller removes exactly <see cref="OwnedKeys"/>.
+/// install) or HKLM (all-users install, without the Run value: <see cref="ForScope"/>) and the uninstaller removes
+/// exactly <see cref="OwnedKeys"/>.
 /// No COM shell extension: classic verbs (Windows 11 shows them under "Show more options").
 /// </summary>
 public static class ShellRegistrationPlan
@@ -25,6 +26,11 @@ public static class ShellRegistrationPlan
     /// uninstaller remove the keys of every extension in it.</summary>
     public static IReadOnlyList<string> ArchiveExtensionsEverRegistered { get; } =
         [".osa", ".zip", ".7z", ".tar", ".gz", ".tgz", ".tbz", ".tbz2", ".bz2", ".xz", ".txz", ".zst", ".tzst"];
+
+    /// <summary>The features <paramref name="scope"/> may register: Start with Windows is a per-user Run value, so an
+    /// all-users ("machine") registration never writes one under HKLM.</summary>
+    public static ShellFeatures ForScope(string? scope, ShellFeatures features) =>
+        scope == "machine" ? features & ~ShellFeatures.Startup : features;
 
     /// <summary>The key of an extension's Osmium menu (never the extension's own default value or open-with keys).</summary>
     public static string MenuKey(string extension) => $@"{Classes}\SystemFileAssociations\{extension}\shell\Osmium";
@@ -144,8 +150,9 @@ public static class ShellPaths
 {
     /// <summary>
     /// The full path for <paramref name="raw"/>, or null for a path Osmium refuses: a device or volume path ("\\?\",
-    /// "\\.\"), a ':' after the drive (an alternate data stream on Windows), or anything that is not a path. Explorer's
-    /// "%V." on a drive root ("C:\." or the quoting accident "C:\"") gives the drive root.
+    /// "\\.\", in any mix of separators that Windows makes into one), a ':' after the drive (an alternate data stream
+    /// on Windows), or anything that is not a path. Explorer's "%V." on a drive root ("C:\." or the quoting accident
+    /// "C:\"") gives the drive root.
     /// </summary>
     public static string? Accept(string raw)
     {
@@ -158,6 +165,7 @@ public static class ShellPaths
         try
         {
             string full = Path.GetFullPath(a);
+            if (full.StartsWith(@"\\?\", StringComparison.Ordinal) || full.StartsWith(@"\\.\", StringComparison.Ordinal)) return null;
             return full.EndsWith(Path.DirectorySeparatorChar + ".", StringComparison.Ordinal) ? full[..^1] : full;
         }
         catch (Exception e) when (e is ArgumentException or NotSupportedException or PathTooLongException) { return null; }
@@ -174,7 +182,7 @@ public sealed record AppCommand(string Kind, string? Verb = null, string? Profil
         {
             case "--tray": return new("tray");
             case "--quit": return new("quit");
-            case "--selftest-ui": return new("selftest", Arg: args.Length > 1 ? args[1] : "selftest");
+            case "--selftest-ui": return new("selftest", Arg: args.Length > 1 ? args[1] : "selftest", Paths: args.Length > 2 ? args[2..] : null);
             case "--register":
             case "--unregister":
             {

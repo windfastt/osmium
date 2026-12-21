@@ -1,3 +1,4 @@
+using Osmium.Core.Text;
 using System.Globalization;
 using Osmium.Core.Archives;
 using Osmium.Core.Container;
@@ -94,6 +95,16 @@ public sealed class ArchiveOpenFlow
         }
     }
 
+    private bool Unrecognised
+    {
+        get
+        {
+            if (!_path.EndsWith(".osa", StringComparison.OrdinalIgnoreCase)) return false;
+            try { return ArchiveSources.Detect(_path) is null; }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException) { return false; }
+        }
+    }
+
     public OpenOutcome Run(CancellationToken ct)
     {
         var allow = OpenAllowances.None;
@@ -166,7 +177,11 @@ public sealed class ArchiveOpenFlow
                 if (!Ask(ExpansionQuestion(Name, e, "Keep reading it?", "Keep reading"))) return Cancelled;
                 allow = allow with { AllowLargeExpansion = true };
             }
-            catch (NotSupportedException e) { return Error(Escape(e.Message)); }
+            catch (NotSupportedException e)
+            {
+                // A file named .osa that no format recognises may be one whose magic and footer are both damaged.
+                return new OpenOutcome(null, null, new OpenBanner(BannerTone.Error, Escape(e.Message), OfferRecover: Unrecognised), false);
+            }
             catch (Exception e) when (e is CorruptDataException or IOException or InvalidDataException or UnauthorizedAccessException
                 or EntryLimitException or FreeSpaceException)
             {
@@ -185,7 +200,7 @@ public sealed class ArchiveOpenFlow
 
     private static OpenOutcome Error(string text) => new(null, null, new OpenBanner(BannerTone.Error, text), false);
 
-    private static string Escape(string s) => Core.Text.DisplayText.Escape(s);
+    private static string Escape(string s) => Core.Text.DisplayText.Message(s);
 
     /// <summary>
     /// The expansion question (S2.3): "photos.tar.gz expands to more than 1,000 times its size (1.2 GB so far). Archives
@@ -198,11 +213,9 @@ public sealed class ArchiveOpenFlow
             yes, "Stop");
 
     /// <summary>Memory in the units the questions use: "4 GiB", "1.8 GiB", "512 MiB".</summary>
-    public static string GiB(long bytes) => bytes switch
-    {
-        < 1L << 30 => (bytes / 1048576.0).ToString("#,0.#", CultureInfo.InvariantCulture) + " MiB",
-        _ => (bytes / 1073741824.0).ToString("#,0.#", CultureInfo.InvariantCulture) + " GiB",
-    };
+    public static string GiB(long bytes) => Units.Size(bytes, MemoryStyle);
+
+    private static readonly SizeStyle MemoryStyle = new(null, null, [("KiB", null), ("MiB", "#,0.#"), ("GiB", "#,0.#")]);
 
     /// <summary>The cost as the questions quote it: "Argon2id, 8 GiB, 4 passes" or "PBKDF2, 1,000 iterations".</summary>
     public static string CostText(KdfParameters p) => p.Algorithm switch

@@ -31,13 +31,13 @@ internal static class Links
 /// <summary>The temporary folder for opened, dragged and copied files: what is deleted, what is kept, and where.</summary>
 public sealed class TempSessionTests : IDisposable
 {
-    private readonly string _base = Path.Combine(Path.GetTempPath(), "osm-session-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _base = TestFolder.Create("osm-session-");
 
     public TempSessionTests() => Directory.CreateDirectory(_base);
 
     public void Dispose()
     {
-        try { Directory.Delete(_base, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        TestFolder.Delete(_base);
     }
 
     private string Root => Path.Combine(_base, "tmp");
@@ -343,13 +343,13 @@ public sealed class TempSessionTests : IDisposable
 /// <summary>The one banner for changed copies, and saving them.</summary>
 public sealed class ChangedCopiesTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-changed-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-changed-");
 
     public ChangedCopiesTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     [Fact]

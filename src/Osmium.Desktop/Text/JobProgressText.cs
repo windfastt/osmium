@@ -39,14 +39,14 @@ public static class JobProgressText
 
     private static string Join(params string?[] parts) => string.Join(" · ", parts.Where(p => !string.IsNullOrEmpty(p)));
 
-    /// <summary>The state's word and its dot: Queued, Running, Paused, Completed (with items left out: a warning),
-    /// Failed, Canceled.</summary>
+    /// <summary>The state's word and its dot: Queued, Running, Paused, Completed (with items left out or with
+    /// warnings: a warning), Failed, Canceled.</summary>
     public static (string Word, JobStateKind Kind) State(JobSnapshot j) => j.State switch
     {
         JobState.Queued => ("Queued", JobStateKind.Queued),
         JobState.Running => ("Running", JobStateKind.Live),
         JobState.Paused => ("Paused", JobStateKind.Warning),
-        JobState.Completed when j.LeftOut > 0 => ("Completed", JobStateKind.Warning),
+        JobState.Completed when j.LeftOut > 0 || j.Warnings > 0 => ("Completed", JobStateKind.Warning),
         JobState.Completed => ("Completed", JobStateKind.Success),
         JobState.Failed => ("Failed", JobStateKind.Danger),
         _ => ("Canceled", JobStateKind.Muted),

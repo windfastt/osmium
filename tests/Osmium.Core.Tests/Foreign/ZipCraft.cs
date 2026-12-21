@@ -23,7 +23,11 @@ public sealed class ZipCraft
         public ushort MadeBy = 20;
         public byte[] Extra = [];
         public ushort DosTime = 0x6000, DosDate = 0x58A6;
-        public uint? LocalSize, LocalCrc;
+        public uint? LocalSize, LocalCrc, LocalPacked;
+        /// <summary>The local header's own name and extra field, when they differ from the central record's.</summary>
+        public byte[]? LocalName, LocalExtra;
+        /// <summary>Bytes written right after the data (a data descriptor).</summary>
+        public byte[] After = [];
         /// <summary>Use the local header and data of this earlier item instead of writing new ones.</summary>
         public int? SameDataAs;
     }
@@ -67,9 +71,11 @@ public sealed class ZipCraft
             offsets[i] = ms.Position;
             w.Write(0x04034b50u);
             w.Write((ushort)20); w.Write(it.Flags); w.Write(it.Method); w.Write(it.DosTime); w.Write(it.DosDate);
-            w.Write(it.LocalCrc ?? it.Crc); w.Write((uint)it.Stored.Length); w.Write(it.LocalSize ?? (uint)it.Size);
-            w.Write((ushort)it.Name.Length); w.Write((ushort)it.Extra.Length);
-            w.Write(it.Name); w.Write(it.Extra); w.Write(it.Stored);
+            w.Write(it.LocalCrc ?? it.Crc); w.Write(it.LocalPacked ?? (uint)it.Stored.Length); w.Write(it.LocalSize ?? (uint)it.Size);
+            var localName = it.LocalName ?? it.Name;
+            var localExtra = it.LocalExtra ?? it.Extra;
+            w.Write((ushort)localName.Length); w.Write((ushort)localExtra.Length);
+            w.Write(localName); w.Write(localExtra); w.Write(it.Stored); w.Write(it.After);
         }
         long cdStart = ms.Position;
         for (int i = 0; i < Items.Count; i++)

@@ -196,10 +196,13 @@ public sealed class OsmiumTree : UserControl
         e.Handled = true;
     }
 
-    /// <summary>The list that makes tree items for screen readers.</summary>
+    /// <summary>The list that makes tree items for screen readers: a tree to UI Automation, with the list's Selection and
+    /// Scroll patterns.</summary>
     private sealed class TreeList(OsmiumTree owner) : ListBox
     {
         protected override Type StyleKeyOverride => typeof(ListBox);
+
+        protected override AutomationPeer OnCreateAutomationPeer() => new TreeListPeer(this);
 
         protected override Control CreateContainerForItemOverride(object? item, int index, object? recycleKey) => new TreeItem(owner);
 
@@ -218,6 +221,11 @@ public sealed class OsmiumTree : UserControl
                 AutomationProperties.SetHelpText(container, $"level {n.Level + 1}, {n.PositionInSet} of {n.SizeOfSet}");
             }
         }
+    }
+
+    private sealed class TreeListPeer(ListBox owner) : ListBoxAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Tree;
     }
 
     /// <summary>A row's container: a tree item with the ExpandCollapse pattern.</summary>

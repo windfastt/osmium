@@ -50,6 +50,7 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(JobChanged), "job-changed")]
 [JsonDerivedType(typeof(JobProgress), "job-progress")]
 [JsonDerivedType(typeof(LogAppended), "log-appended")]
+[JsonDerivedType(typeof(RulesChanged), "rules-changed")]
 // Tray to window: requests.
 [JsonDerivedType(typeof(ShowPage), "show")]
 [JsonDerivedType(typeof(OpenArchive), "open-archive")]
@@ -88,10 +89,13 @@ public enum StatePart { Jobs, History, Settings, Staging, WatchFolders, Cluster,
 [JsonDerivedType(typeof(ForgetPassword), "forget-password")]
 [JsonDerivedType(typeof(NotifyRequest), "notify")]
 [JsonDerivedType(typeof(FingerprintRequest), "fingerprint")]
+[JsonDerivedType(typeof(EncodersRequest), "encoders")]
+[JsonDerivedType(typeof(EncodersReply), "encoders-reply")]
 [JsonDerivedType(typeof(TextReply), "text")]
 [JsonDerivedType(typeof(ExitAppRequest), "exit-app")]
 [JsonDerivedType(typeof(MayExitRequest), "may-exit")]
 [JsonDerivedType(typeof(WindowLog), "window-log")]
+[JsonDerivedType(typeof(SelfTestRequest), "selftest")]
 public abstract record LinkMessage
 {
     public long Id { get; init; }
@@ -128,7 +132,12 @@ public sealed record JobsPage(IReadOnlyList<JobSnapshot> Jobs) : PagedPart;
 public sealed record HistoryPage(IReadOnlyList<JobSnapshot> Jobs) : PagedPart;
 /// <summary>The settings as the tray holds them, with the cluster key withheld (<see cref="ClusterKeySet"/> says
 /// whether one is set; the key itself comes only through <see cref="RevealClusterKey"/>).</summary>
-public sealed record SettingsState(OsmiumSettings Settings, bool ClusterKeySet) : LinkMessage;
+public sealed record SettingsState(OsmiumSettings Settings, bool ClusterKeySet) : LinkMessage
+{
+    /// <summary>What the last load of settings.json repaired or could not take (a value from a newer version, a damaged
+    /// or unreadable file); the window shows it.</summary>
+    public IReadOnlyList<string> Warnings { get; init; } = [];
+}
 public sealed record StagingPage(IReadOnlyList<StagingItem> Items) : PagedPart;
 public sealed record WatchFoldersPage(IReadOnlyList<WatchFolderState> Folders) : PagedPart;
 public sealed record ClusterStateMessage(ClusterState State) : LinkMessage;
@@ -143,6 +152,8 @@ public sealed record JobChanged(JobSnapshot Job) : LinkMessage;
 public sealed record JobProgress(Guid Job, string Phase, double Fraction, long BytesIn, long BytesOut, long BytesTotal,
     TimeSpan Elapsed, TimeSpan? Eta, string? Detail) : LinkMessage;
 public sealed record LogAppended(IReadOnlyList<LogEntry> Entries) : LinkMessage;
+/// <summary>rules.json was saved: pages that show the rules load them again.</summary>
+public sealed record RulesChanged : LinkMessage;
 
 // ------------------------------------------------------------------ tray to window: requests
 
@@ -208,6 +219,12 @@ public sealed record RememberPassword(string Path, string Password) : LinkMessag
 public sealed record ForgetPassword(string Path) : LinkMessage;
 public sealed record NotifyRequest(NotifyKind Kind, string Title, string Body, string? Tag) : LinkMessage;
 public sealed record FingerprintRequest : LinkMessage;
+/// <summary>Which LZMA and Zstandard encoders the tray's jobs use, asked before the window's Lab first compresses, so
+/// that it measures what jobs produce.</summary>
+public sealed record EncodersRequest : LinkMessage;
+/// <summary>The answer to <see cref="EncodersRequest"/>: why the jobs use the built-in encoders (the setting, a crash
+/// in a native encoder), or null when they may use the native ones.</summary>
+public sealed record EncodersReply(string? BuiltInReason) : LinkMessage;
 public sealed record TextReply(string Text) : LinkMessage;
 /// <summary>Exit Osmium, asking first when <see cref="Confirm"/> is set (the tray's question names the pages with
 /// unsaved changes).</summary>
@@ -216,6 +233,11 @@ public sealed record ExitAppRequest(bool Confirm) : LinkMessage;
 public sealed record MayExitRequest : LinkMessage;
 /// <summary>The window's log lines, forwarded to the tray's log.</summary>
 public sealed record WindowLog(IReadOnlyList<LogEntry> Entries) : LinkMessage;
+/// <summary>A self-test run's request to the tray process (refused unless the link is in self-test mode):
+/// <c>shoot-tray-menu</c> and <c>shoot-tray-frames</c> (<see cref="Data"/>: the PNG's file name; the reply's text is
+/// "width height"), <c>tray-stats</c> (private bytes and handle counts) and <c>hand-over</c> (<see cref="Data"/>: the
+/// window's failure count, then the queued tray checks, one per line).</summary>
+public sealed record SelfTestRequest(string Action, string? Data) : LinkMessage;
 
 // ------------------------------------------------------------------ the data the messages carry
 
@@ -230,11 +252,16 @@ public sealed record StagingItem(string Id, string Archive, string Description, 
 /// <summary>A watch folder's state as the window shows it.</summary>
 public sealed record WatchFolderState(string Folder, string Status, DateTime? LastRun, string? LastError);
 
-/// <summary>The cluster worker's state: lending this PC, using workers, a status line and the warning announced once.</summary>
-public sealed record ClusterState(bool Lending, bool UsingWorkers, string Status, string? Warning)
+/// <summary>The cluster worker's state: lending this PC, using workers, a status line, the warning announced once, and
+/// while this PC lends itself, what its worker has done.</summary>
+public sealed record ClusterState(bool Lending, bool UsingWorkers, string Status, string? Warning, WorkerFigures? Worker = null)
 {
     public static ClusterState Off { get; } = new(false, false, "Off", null);
 }
+
+/// <summary>What this PC's worker has done since it started: the coordinators connected now, the tasks running and
+/// done, and the bytes received.</summary>
+public sealed record WorkerFigures(int Coordinators, int Running, long TasksDone, long BytesReceived);
 
 /// <summary>One line of Osmium's log: local time, level ("info", "warn", "error") and the message.</summary>
 public sealed record LogEntry(DateTime Time, string Level, string Message);

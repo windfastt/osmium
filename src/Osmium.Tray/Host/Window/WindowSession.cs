@@ -1,4 +1,5 @@
 using System.Threading.Channels;
+using Osmium.Core.Codecs.Native;
 using Osmium.Core.Planning;
 using Osmium.Desktop.Link;
 using Osmium.Desktop.Settings;
@@ -215,8 +216,10 @@ internal sealed class WindowSession
     {
         LinkMessage? reply;
         try { reply = await AnswerAsync(m); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException)
+        catch (Exception e) when (e is not OutOfMemoryException)
         {
+            // Every request gets an answer, so the window never waits for one that will not come; the reason is the
+            // exception's message (never the request's body).
             AppLog.Error($"A request from the window failed ({LinkCodec.KindOf(m)}): {e.Message}");
             reply = new Failed(e.Message);
         }
@@ -247,6 +250,7 @@ internal sealed class WindowSession
                 var rules = RuleSet.Parse(s.Json, RuleSet.LayerGlobal);
                 rules.Save(AppPaths.RulesFile);
                 _host.LoadRules();
+                _host.RulesSaved();
                 return new Done();
             case SaveClusterKey k:
                 return _host.SaveClusterKey(k.Key) is { } problem ? new Failed(problem) : new Done();
@@ -269,12 +273,22 @@ internal sealed class WindowSession
                 _host.Notify(n.Kind, n.Title, n.Body, n.Tag);
                 return null;
             case FingerprintRequest:
+                // Reading the fingerprint fixes the encoders: they are chosen first (the setting, the crash marker).
+                _host.Jobs.ChooseEncoders();
                 return new TextReply(Desktop.AboutInfo.EngineFingerprint());
+            case EncodersRequest:
+                // The window's Lab compresses with the encoders the jobs use: chosen here first, as for the fingerprint.
+                _host.Jobs.ChooseEncoders();
+                return new EncodersReply(NativeEncoders.Mode == EncoderMode.Managed ? NativeEncoders.StatusMessage : null);
             case ExitAppRequest x:
                 _host.ExitApp(x.Confirm);
                 return null;
             case MayExitRequest:
                 return new MayExitReply(_launcher.MayExit(this));
+            case SelfTestRequest st:
+                return _mode == LinkMode.SelfTest && _host.SelfTestHandler is { } selfTest
+                    ? selfTest(st)
+                    : new Failed("Self-test requests are taken only in a self-test run.");
             case WindowLog w:
                 foreach (var e in w.Entries.Take(LinkProtocol.MaxLeftOutLines * 10))
                     AppLog.Add(LinkLimits.Cap(e with { Message = "window: " + e.Message }));

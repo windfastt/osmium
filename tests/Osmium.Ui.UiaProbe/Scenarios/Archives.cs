@@ -34,7 +34,10 @@ public static partial class Probe
         ctx.Expect(ctx.Find("Go to docs", "Button") is not null, "Archives: the path bar's last segment is 'Go to docs'");
 
         ctx.Expect(ctx.Find("Search the archive", "Edit") is not null, "Archives: the search box is named 'Search the archive'");
-        ctx.Expect(all.Any(e => e.Name == "2 items in this folder"), "Archives: the selection summary reads '2 items in this folder'");
+        var summary = all.FirstOrDefault(e => e.ControlType == "Text" && e.Name.EndsWith("in this folder", StringComparison.Ordinal))
+            ?? all.FirstOrDefault(e => e.ControlType == "Text" && (e.Name.StartsWith("Copied ", StringComparison.Ordinal) || e.Name.StartsWith("Ready: ", StringComparison.Ordinal) || e.Name.Contains(" selected", StringComparison.Ordinal)));
+        ctx.Expect(all.Any(e => e.Name == "2 items in this folder"),
+            $"Archives: the selection summary reads '2 items in this folder'{(summary is null ? "" : $" (it reads '{summary.Name}')")}");
         ctx.Expect(ctx.Find("More actions", "Button") is not null, "Archives: the More button is named");
     }
 }

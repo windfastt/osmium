@@ -36,4 +36,14 @@ public class ModuleCheckTests
         Assert.True(error.Error);
         Assert.EndsWith("libSkiaSharp.dll", error.Path, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void AWindowsLibrarysNameFromOutsideWindowsIsAnError()
+    {
+        string root = P(Path.GetTempPath(), "mc");
+        string program = P(root, "Osmium"), windows = P(root, "Windows"), downloads = P(root, "Downloads");
+        var findings = ModuleCheck.Classify([P(downloads, "version.dll"), P(windows, "System32", "version.dll"), P(program, "version.dll")],
+            program, [], windows, [], name => name == "version.dll");
+        Assert.Equal([P(downloads, "version.dll"), P(program, "version.dll")], findings.Where(f => f.Error).Select(f => f.Path));
+    }
 }

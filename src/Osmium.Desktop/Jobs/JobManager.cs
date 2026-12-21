@@ -153,19 +153,26 @@ public sealed class JobManager : IDisposable
     /// wait until the settings that choose them have been applied.</summary>
     public event Action? FirstJobStarting;
     private int _firstJobStarted;
-    private int _encodersChosen;
+    private readonly object _encoderLock = new();
+    private volatile bool _encodersChosen;
     private string? _encoderNotice;
 
     /// <summary>
-    /// Chooses the process's encoders from the setting and the crash marker, once; later calls do nothing. The first
-    /// job calls it; so must anything that shows the engine fingerprint before a job ran (About), because reading the
-    /// fingerprint fixes the encoders. A notice about a crash goes into the first job's warnings.
+    /// Chooses the process's encoders from the setting and the crash marker, once; a call while the choice is being
+    /// made waits until it is, and later calls do nothing. The first job calls it; so must anything that shows the
+    /// engine fingerprint before a job ran (About), because reading the fingerprint fixes the encoders. A notice about
+    /// a crash goes into the first job's warnings.
     /// </summary>
     public void ChooseEncoders()
     {
-        if (_encoders is null || Interlocked.Exchange(ref _encodersChosen, 1) != 0) return;
-        try { _encoderNotice = _encoders.Apply(_settings().Compression.BuiltInEncodersOnly); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _encoderNotice = "the encoder choice could not be read: " + e.Message; }
+        if (_encoders is null || _encodersChosen) return;
+        lock (_encoderLock)
+        {
+            if (_encodersChosen) return;
+            try { _encoderNotice = _encoders.Apply(_settings().Compression.BuiltInEncodersOnly); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { _encoderNotice = "the encoder choice could not be read: " + e.Message; }
+            finally { _encodersChosen = true; }
+        }
     }
     public event Action<bool>? BusyChanged;
 
@@ -504,6 +511,9 @@ public sealed class JobManager : IDisposable
         await op;
     }
 
+    /// <summary>The planner's thread count for these settings: Performance → Threads, or every logical processor.</summary>
+    public static int PlanThreads(OsmiumSettings s) => s.Performance.Threads > 0 ? s.Performance.Threads : Environment.ProcessorCount;
+
     /// <summary>Translates settings + request into planner options (shared with the CLI semantics).</summary>
     public static PlanOptions BuildPlanOptions(OsmiumSettings s, JobRequest r, RuleSet globalRules, Action<string>? log)
     {
@@ -549,7 +559,7 @@ public sealed class JobManager : IDisposable
         {
             Profile = profile,
             Rules = rules,
-            Threads = s.Performance.Threads > 0 ? s.Performance.Threads : Environment.ProcessorCount,
+            Threads = PlanThreads(s),
             MemoryBudget = MemoryBudget(s),
             Dedup = s.Compression.Dedup switch { DedupSetting.Off => DedupMode.Off, DedupSetting.Files => DedupMode.Files, DedupSetting.Chunks => DedupMode.Chunks, _ => null },
             BlockCap = s.Compression.BlockSizeMiB > 0 ? (long)s.Compression.BlockSizeMiB << 20 : null,
@@ -655,6 +665,7 @@ public sealed class JobManager : IDisposable
                 Threads = po.Threads + (cluster?.RemoteSlots ?? 0),
                 MemoryBudget = po.MemoryBudget,
                 StorePlanLog = s.Compression.StorePlanLog,
+                SpareCopies = s.Compression.SparePolicy(),
                 Gate = j.Gate,
                 Compressor = cluster is { Nodes.Count: > 0 }
                     ? cluster.BlockCompressor(shipSymmetric: s.Experimental is { Enabled: true, DistributeSymmetric: true })
@@ -690,7 +701,7 @@ public sealed class JobManager : IDisposable
     /// <summary>Records what a compress job left out: the scan's skipped inputs plus <paramref name="more"/>.</summary>
     private static void LeftOutOfScan(Job j, ScanResult scan, int moreCount, IReadOnlyList<string> more)
     {
-        var lines = scan.Skipped.Concat(more).Select(DisplayText.Escape).ToList();
+        var lines = scan.Skipped.Concat(more).Select(DisplayText.Message).ToList();
         foreach (var l in lines) j.Add("left out: " + l);
         j.LeftOut = scan.Skipped.Count + moreCount;
         j.LeftOutDetails = Capped(lines, j.LeftOut);
@@ -713,7 +724,7 @@ public sealed class JobManager : IDisposable
         j.Phase = "Scanning";
         var scan = Scanner.Scan(r.Inputs, new ScanOptions { Excludes = s.Compression.Excludes, IncludeHidden = s.Compression.IncludeHidden }, ct);
         if (scan.Files.Count == 0 && scan.Dirs.Count == 0) { LeftOutOfScan(j, scan, 0, []); throw new InvalidOperationException(NothingToCompress); }
-        j.Phase = "Compressing";
+        j.Phase = "Writing";
         j.Total = scan.Files.Sum(f => f.Size);
         var zip = await ZipCreator.CreateAsync(scan, new ZipOptions
         {
@@ -723,10 +734,12 @@ public sealed class JobManager : IDisposable
             Gate = j.Gate,
             Progress = p =>
             {
-                j.In = p.BytesDone;
-                j.Total = p.BytesTotal;
-                j.Fraction = p.BytesTotal == 0 ? 0 : (double)p.BytesDone / p.BytesTotal;
-                j.Detail = $"{p.FilesDone}/{p.FilesTotal} files";
+                var v = ZipStatus(p);
+                j.Phase = v.Phase;
+                j.Fraction = v.Fraction;
+                if (v.Total is { } total) j.Total = total;
+                if (v.In is { } read) j.In = read;
+                j.Detail = v.Detail;
             },
         }, ct);
         j.In = zip.BytesIn;
@@ -920,7 +933,7 @@ public sealed class JobManager : IDisposable
             try
             {
                 using var source = Open(j, archive, st, limits, ct);
-                foreach (var w in source.Warnings) { j.Warnings++; j.Add("warning: " + DisplayText.Escape(w)); }
+                foreach (var w in source.Warnings) { j.Warnings++; j.Add("warning: " + DisplayText.Message(w)); }
                 return operation(source);
             }
             catch (WrongPasswordException)
@@ -992,6 +1005,32 @@ public sealed class JobManager : IDisposable
         + (e.MayBeDamage ? "It may be damaged, or it may have been changed by other software." : "It may have been made by modified software.")
         + " Open it anyway?";
 
+    /// <summary>The part of a ZIP job's fraction that writing takes; checking the written ZIP takes the rest.</summary>
+    internal const double ZipWritingShare = 0.8;
+
+    /// <summary>What a ZIP job shows for one progress report: "Writing" with the source bytes read, then "Verifying"
+    /// while the written ZIP is checked, its fraction going on from where writing ended; a null part is left as it is.</summary>
+    internal static (string Phase, double Fraction, long? Total, long? In, string Detail) ZipStatus(ZipProgress p)
+    {
+        double done = p.BytesTotal > 0 ? Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1) : 0;
+        return p.Phase == ZipPhase.Verifying
+            ? ("Verifying", ZipWritingShare + (1 - ZipWritingShare) * done, null, null, $"checking {p.FilesTotal:N0} files")
+            : ("Writing", ZipWritingShare * done, p.BytesTotal, p.BytesDone, $"{p.FilesDone}/{p.FilesTotal} files");
+    }
+
+    /// <summary>What an extract or test job shows for one progress report; a null part is left as it is.</summary>
+    internal static (string Phase, double Fraction, long? Total, long? In, string? Detail) ExtractStatus(ExtractProgress p, bool test)
+    {
+        // The password is checked before anything is written: a phase of its own, its fraction the bytes checked.
+        if (p.CheckingPassword)
+            return ("Checking the password", p.CheckTotal > 0 ? Math.Clamp((double)p.CheckDone / p.CheckTotal, 0, 1) : 0, null, null, null);
+        string phase = test ? "Testing" : "Extracting";
+        return p.BytesTotal > 0
+            ? (phase, Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1), p.BytesTotal, p.BytesDone, $"{p.FilesDone}/{p.FilesTotal} files")
+            // The total is unknown: the fraction stays 0 and BytesIn counts archive bytes read.
+            : (phase, 0, 0, p.BytesDone, $"{p.FilesDone} files so far");
+    }
+
     private void Extract(Job j, string? password, CancellationToken ct, bool test)
     {
         var r = j.Request;
@@ -1000,27 +1039,17 @@ public sealed class JobManager : IDisposable
         var limits = ImportLimits.Default with { MemoryBudgetBytes = MemoryBudget(s) };
         var st = new OpenState { FirstPassword = password };
         password = null;
-        // A queued job that was paused waits here; once it runs it cannot stop in the middle.
+        // A queued job that was paused waits here; once it runs, extraction stops at its next checkpoint while paused.
         j.Gate.WaitIfPaused(ct);
 
         var progress = new SyncProgress<ExtractProgress>(p =>
         {
-            j.Phase = test ? "Testing" : "Extracting";
-            if (p.BytesTotal > 0)
-            {
-                j.Total = p.BytesTotal;
-                j.In = p.BytesDone;
-                j.Fraction = Math.Clamp((double)p.BytesDone / p.BytesTotal, 0, 1);
-                j.Detail = $"{p.FilesDone}/{p.FilesTotal} files";
-            }
-            else
-            {
-                // The total is unknown: the fraction stays 0 and BytesIn counts archive bytes read.
-                j.Total = 0;
-                j.In = p.BytesDone;
-                j.Fraction = 0;
-                j.Detail = $"{p.FilesDone} files so far";
-            }
+            var v = ExtractStatus(p, test);
+            j.Phase = v.Phase;
+            j.Fraction = v.Fraction;
+            if (v.Total is { } total) j.Total = total;
+            if (v.In is { } read) j.In = read;
+            if (v.Detail is { } detail) j.Detail = detail;
         });
 
         ArchiveExtractResult res;
@@ -1076,19 +1105,26 @@ public sealed class JobManager : IDisposable
         j.Out = fileLength;
         j.Unverified = res.Unverified;
         j.Warnings += res.Warnings.Count;
-        foreach (var w in res.Warnings) j.Add("warning: " + DisplayText.Escape(w));
-        foreach (var e in res.Errors) j.Add("error: " + DisplayText.Escape(e));
+        foreach (var w in res.Warnings) j.Add("warning: " + DisplayText.Message(w));
+        foreach (var e in res.Errors) j.Add("error: " + DisplayText.Message(e));
         if (res.Renamed > 0) j.Add($"{res.Renamed} file(s) got a free name beside an existing one");
         j.LeftOut = res.LeftOut;
-        j.LeftOutDetails = Capped(res.Errors.Select(DisplayText.Escape).ToList(), res.LeftOut);
+        j.LeftOutDetails = Capped(res.Errors.Select(DisplayText.Message).ToList(), res.LeftOut);
         if (res.FilesFailed > 0 || res.NeedNewerVersion > 0)
         {
             int newer = res.NeedNewerVersion, damaged = res.FilesFailed;
             bool onlyNewer = damaged == 0 && res.SkippedUnsafe + res.SkippedLinks + res.SkippedUnsupported == 0 && res.Unverified == 0;
-            if (newer > 0 && onlyNewer)
+            if (newer > 0 && onlyNewer && res.NotChecked == 0)
                 throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium; every other file verified.");
-            throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}; {res.Errors.Count} error(s).");
+            if (newer > 0 && onlyNewer)
+                throw new InvalidDataException($"{newer} file(s) need a newer version of Osmium, {res.NotChecked} could not be checked within the memory limit; "
+                    + "none was found damaged. Raise the memory limit in Settings and test again.");
+            throw new InvalidDataException($"{damaged} file(s) failed verification{(newer > 0 ? $", {newer} need a newer version of Osmium" : "")}"
+                + $"{(res.NotChecked > 0 ? $", {res.NotChecked} could not be checked within the memory limit" : "")}; {res.Errors.Count} error(s).");
         }
+        if (res.NotChecked > 0)
+            throw new InvalidDataException($"{res.NotChecked} file(s) could not be checked within the memory limit; none was found damaged. "
+                + "Raise the memory limit in Settings and test again.");
     }
 
     /// <summary>Thrown inside an operation to open the archive again with the allowances changed.</summary>
@@ -1157,7 +1193,7 @@ public sealed class JobManager : IDisposable
         var before = st.AllowLargeExpansion ? null : Existing(target);
         var request = new ArchiveExtractRequest
         {
-            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace,
+            Select = firstSelect, StripPrefix = strip, Overwrite = mode, BeforeReplace = beforeReplace, Gate = j.Gate,
             Limits = limits with { AllowLargeExpansion = st.AllowLargeExpansion, MemoryBudgetBytes = st.MemoryBudget ?? limits.MemoryBudgetBytes },
         };
         try
@@ -1274,7 +1310,8 @@ public sealed class JobManager : IDisposable
         RecycleSummary? Recycle = null,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int LeftOut = 0,
         [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Unverified = 0,
-        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? LeftOutDetails = null);
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<string>? LeftOutDetails = null,
+        [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)] int Warnings = 0);
 
     private void SaveHistory()
     {
@@ -1285,7 +1322,7 @@ public sealed class JobManager : IDisposable
             lock (_lock)
                 h = _jobs.Where(j => j.Terminal).TakeLast(50)
                     .Select(j => new HistoryEntry(Snap(j, withLog: false).Name, j.Request.Kind, j.State, j.In, j.Out, j.Output, j.Created, j.Clock.Elapsed.TotalSeconds, j.Error, j.Recycle,
-                        j.LeftOut, j.Unverified, j.LeftOutDetails.Count == 0 ? null : j.LeftOutDetails)).ToList();
+                        j.LeftOut, j.Unverified, j.LeftOutDetails.Count == 0 ? null : j.LeftOutDetails, j.Warnings)).ToList();
             AtomicFile.WriteAllText(_historyFile, JsonSerializer.Serialize(h, DesktopJson.Default.ListHistoryEntry));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException) { }
@@ -1309,7 +1346,7 @@ public sealed class JobManager : IDisposable
             var j = new Job(new JobRequest { Kind = h.Kind, Name = h.Name, Output = h.Output ?? "" }, ++_seq)
             {
                 State = h.State, In = h.In, Out = h.Out, Output = h.Output, Created = h.Created, Error = h.Error, Phase = h.State.ToString(), Fraction = 1,
-                Recycle = h.Recycle, LeftOut = Math.Max(0, h.LeftOut), Unverified = Math.Max(0, h.Unverified),
+                Recycle = h.Recycle, LeftOut = Math.Max(0, h.LeftOut), Unverified = Math.Max(0, h.Unverified), Warnings = Math.Max(0, h.Warnings),
                 LeftOutDetails = h.LeftOutDetails?.Where(l => l is not null).Take(MaxLeftOutLines + 1).ToList() ?? [],
             };
             lock (_lock) _jobs.Add(j);

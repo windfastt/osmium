@@ -193,17 +193,17 @@ public sealed class RecoverDialog : ThemedDialog
             },
         };
         var body = new StackPanel { Spacing = 12, Width = 560, Children = { DialogParts.Heading("Recovered from", Path.GetFileName(r.ArchivePath)), tiles } };
-        if (r.Refused is { } refused) body.Children.Add(new Banner { Kind = BannerKind.Error, Text = DisplayText.Escape(refused) });
+        if (r.Refused is { } refused) body.Children.Add(new Banner { Kind = BannerKind.Error, Text = DisplayText.Message(refused) });
         if (r.Lost.Count > 0)
         {
             body.Children.Add(new TextBlock { Text = $"Lost ({r.Lost.Count:N0})", Classes = { "strong" } });
             var lost = new StackPanel { Spacing = 2 };
             foreach (var l in r.Lost.Take(20))
-                lost.Children.Add(new TextBlock { Text = $"{DisplayText.Escape(l.Path)}: {DisplayText.Escape(l.Reason)}", Classes = { "user" }, TextWrapping = TextWrapping.Wrap });
+                lost.Children.Add(new TextBlock { Text = $"{DisplayText.Escape(l.Path)}: {DisplayText.Message(l.Reason)}", Classes = { "user" }, TextWrapping = TextWrapping.Wrap });
             if (r.Lost.Count > 20) lost.Children.Add(DialogParts.Caption($"and {r.Lost.Count - 20:N0} more in the report"));
             body.Children.Add(lost);
         }
-        var details = new TextBlock { Text = string.Join(Environment.NewLine, r.Summary().Select(DisplayText.Escape)), Classes = { "mono" }, TextWrapping = TextWrapping.Wrap };
+        var details = new TextBlock { Text = string.Join(Environment.NewLine, r.Summary().Select(DisplayText.Message)), Classes = { "mono" }, TextWrapping = TextWrapping.Wrap };
         var box = new Border { Padding = new Thickness(12), CornerRadius = new CornerRadius(6), Child = new ScrollViewer { MaxHeight = 200, Content = details } };
         box.Bind(Border.BackgroundProperty, box.GetResourceObservable(Tokens.Code));
         body.Children.Add(new Expander { Header = "Details", Content = box, IsExpanded = false, HorizontalAlignment = HorizontalAlignment.Stretch });
@@ -238,7 +238,7 @@ public sealed class ArchiveDetailsDialog : ThemedDialog
         {
             grid.RowDefinitions.Add(new RowDefinition(GridLength.Auto));
             var label = new TextBlock { Text = d.Label, Classes = { "caption" } };
-            var value = new TextBlock { Text = DisplayText.Escape(d.Value), Classes = { "user" }, TextWrapping = TextWrapping.Wrap };
+            var value = new TextBlock { Text = DisplayText.Escape(d.Value, DisplayText.MetadataMax), Classes = { "user" }, TextWrapping = TextWrapping.Wrap };
             Grid.SetRow(label, row);
             Grid.SetRow(value, row);
             Grid.SetColumn(value, 1);

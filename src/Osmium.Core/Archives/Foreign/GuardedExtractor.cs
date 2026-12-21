@@ -37,11 +37,15 @@ internal sealed class GuardedExtractor : IEntrySink
 
     // Where each entry goes: names compared case-insensitively on every system (foreign archives come from anywhere).
     private readonly TargetNames _plan;
+    private readonly IReadOnlySet<int> _skippedAtStart;
     private readonly List<string> _createdDirs = [];
     // Keyed as the file system compares names: a folder entry spelled in another case is the folder made for it.
     private readonly HashSet<string> _createdDirSet = new(TargetNames.DefaultComparer);
     private readonly List<(ForeignEntry Entry, string Path)> _dirEntries = [];
     private readonly Dictionary<string, (string Path, string? Identity)> _filesByArchivePath = new(StringComparer.Ordinal);
+    /// <summary>The first copy written for each file entry that hard links name (<see cref="ForeignEntry.LinkTargetIndex"/>):
+    /// later links to the same file copy it instead of reading the archive again.</summary>
+    private readonly Dictionary<int, (string Path, string? Identity)> _linkCopies = [];
     private readonly Dictionary<string, int> _copies = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> _errors = [], _warnings = [];
     private readonly List<ExtractedFile> _out = [];
@@ -49,12 +53,19 @@ internal sealed class GuardedExtractor : IEntrySink
     private long _sinceFreeCheck;
     private int _ok, _failed, _existing, _unsafe, _links, _unsupported, _renamed, _unverified, _foldersFailed;
 
+    /// <summary>True when this run wrote a file under the archive path <paramref name="key"/> (normalized).</summary>
+    internal bool Wrote(string key) => _filesByArchivePath.ContainsKey(key);
+
     /// <param name="reservedTargets">Relative paths (as the archive names them, after the prefix) of every selected
     /// file and folder, when the listing is complete: their own names, which a free name never takes.</param>
+    /// <param name="skippedAtStart">Entries (by index) that <see cref="SkippedAtStart"/> found already there in Skip
+    /// mode before the start: left alone, whatever is at their name by now, as the checks before the start left them out.</param>
     public GuardedExtractor(string destination, ArchiveExtractRequest request, ImportLimits limits, LimitGuard guard,
-        ProgressReporter progress, string archivePath, ZoneMark zone, IEnumerable<string>? reservedTargets, CancellationToken ct)
+        ProgressReporter progress, string archivePath, ZoneMark zone, IEnumerable<string>? reservedTargets, IReadOnlySet<int>? skippedAtStart,
+        CancellationToken ct)
     {
-        _root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar;
+        _root = Root(destination);
+        _skippedAtStart = skippedAtStart ?? new HashSet<int>();
         _request = request;
         _limits = limits;
         _guard = guard;
@@ -64,24 +75,67 @@ internal sealed class GuardedExtractor : IEntrySink
         _zone = ZoneOverride ?? zone.Text;
         if (ZoneOverride is null && zone.Warning is { } zoneWarning) _warnings.Add(zoneWarning);
         _writeZone = ZoneWriterOverride ?? Extractor.WriteZoneIdentifier;
-        var own = new List<string>();
-        foreach (var rel in reservedTargets ?? [])
-            if (EntryNames.Normalize(rel, int.MaxValue, out var n) is null && n is not null)
-            {
-                EntryNames.MapForWindows(n, out var mapped);
-                if (PathSafety.Validate(mapped) is null) own.Add(Full(mapped));
-            }
-        // The archive being read is taken like a file of an earlier pass: an entry of its name gets a free name in every
-        // mode, so extracting next to the archive never replaces it; by its file identity also when the destination
-        // reaches it by another path (a link to its folder, a junction, a mapped drive).
-        _plan = new TargetNames(_root, StringComparer.OrdinalIgnoreCase, own, [.. request.WrittenEarlier ?? [], Path.GetFullPath(archivePath)],
-            TargetNames.FileIdentity(archivePath));
+        _plan = NewPlan(_root, request, archivePath, reservedTargets);
         try { CreateRoot(); }
         catch
         {
             Abort(); // the levels made before one failed
             throw;
         }
+    }
+
+    /// <summary>The destination's full path, ending in a separator.</summary>
+    private static string Root(string destination) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(destination)) + Path.DirectorySeparatorChar;
+
+    /// <summary>The plan of one extraction's targets: names compared case-insensitively, every selected entry's own name
+    /// reserved. The archive being read is taken like a file of an earlier pass: an entry of its name gets a free name in
+    /// every mode, so extracting next to the archive never replaces it; by its file identity also when the destination
+    /// reaches it by another path (a link to its folder, a junction, a mapped drive).</summary>
+    private static TargetNames NewPlan(string root, ArchiveExtractRequest request, string archivePath, IEnumerable<string>? reservedTargets)
+    {
+        var own = new List<string>();
+        foreach (var rel in reservedTargets ?? [])
+            if (EntryNames.Normalize(rel, int.MaxValue, out var n) is null && n is not null)
+            {
+                EntryNames.MapForWindows(n, out var mapped);
+                if (PathSafety.Validate(mapped) is null) own.Add(PathSafety.Resolve(root, mapped));
+            }
+        return new TargetNames(root, StringComparer.OrdinalIgnoreCase, own, [.. request.WrittenEarlier ?? [], Path.GetFullPath(archivePath)],
+            TargetNames.FileIdentity(archivePath));
+    }
+
+    /// <summary>The entry's path below the destination as the extraction writes it (normalised, with the characters
+    /// Windows does not allow mapped), or null when its name is refused.</summary>
+    private static string? Mapped(string relativePath, ImportLimits limits)
+    {
+        if (EntryNames.Normalize(relativePath, limits.MaxPathDepth, out var normalized) is not null) return null;
+        EntryNames.MapForWindows(normalized!, out var mapped);
+        return PathSafety.Validate(mapped) is null ? mapped : null;
+    }
+
+    /// <summary>
+    /// Before the start, in Skip mode: the file and hard-link entries (by index) an extraction leaves alone because their
+    /// names are already in the destination (a link by its own name, whatever file it names), planned in archive order exactly as <see cref="Accept"/> plans them (the same names, the
+    /// same case-insensitive comparison, the archive being read and files of an earlier pass taken). The extraction then
+    /// skips exactly these, so the checks before the start may leave them out.
+    /// </summary>
+    internal static HashSet<int> SkippedAtStart(string destination, ArchiveExtractRequest request, ImportLimits limits, string archivePath,
+        IEnumerable<string>? reservedTargets, IEnumerable<(ForeignEntry Entry, string Relative)> entries)
+    {
+        var skipped = new HashSet<int>();
+        if (request.Overwrite != OverwriteMode.Skip) return skipped;
+        string root = Root(destination);
+        var plan = NewPlan(root, request, archivePath, reservedTargets);
+        foreach (var (e, rel) in entries)
+        {
+            if (e.Type is not (EntryType.File or EntryType.Directory or EntryType.HardLink) || e.Unsafe is not null || e.Unsupported is not null) continue;
+            if (e.Type == EntryType.Directory && EntryNames.IsRoot(rel)) continue;
+            if (Mapped(rel, limits) is not { } mapped) continue;
+            string full = PathSafety.Resolve(root, mapped);
+            var target = plan.Plan(full, e.Type == EntryType.Directory, request.Overwrite, TargetNames.SpelledOtherwise(root, mapped, full));
+            if (target.Outcome == TargetNames.Outcome.Skipped && (e.HasData || e.Type == EntryType.HardLink)) skipped.Add(e.Index);
+        }
+        return skipped;
     }
 
     private static readonly AsyncLocal<string?> ZoneSeam = new();
@@ -98,10 +152,13 @@ internal sealed class GuardedExtractor : IEntrySink
     internal static long? FreeSpaceIntervalOverride { get => FreeSpaceIntervalSeam.Value; set => FreeSpaceIntervalSeam.Value = value; }
     /// <summary>For tests: how many file entries may have one name (<see cref="MaxCopiesOfOneName"/>).</summary>
     internal static int? MaxCopiesOverride { get => MaxCopiesSeam.Value; set => MaxCopiesSeam.Value = value; }
+    /// <summary>How many file entries of one run may have the same name.</summary>
+    internal static int MaxCopies => MaxCopiesOverride ?? MaxCopiesOfOneName;
     /// <summary>For tests: the part file name for a target, instead of <see cref="Extractor.PartName"/>.</summary>
     internal static Func<string, string>? PartNameOverride { get => PartNameSeam.Value; set => PartNameSeam.Value = value; }
 
     private static string Esc(string s) => DisplayText.Escape(s);
+    private static string Msg(string s) => DisplayText.Message(s);
     private string Full(string relative) => PathSafety.Resolve(_root, relative);
     private string Relative(string full) => Path.GetRelativePath(_root, full).Replace('\\', '/');
 
@@ -115,10 +172,11 @@ internal sealed class GuardedExtractor : IEntrySink
         while (missing.TryPop(out var d)) CreateDir(d);
     }
 
+    /// <summary>Makes one folder whose parent exists; recorded as this run's only when this run made it (a folder
+    /// another program made meanwhile is never removed).</summary>
     private void CreateDir(string full)
     {
-        Directory.CreateDirectory(full);
-        if (_createdDirSet.Add(full)) _createdDirs.Add(full);
+        if (Extractor.MakeFolder(full) && _createdDirSet.Add(full)) _createdDirs.Add(full);
     }
 
     /// <summary>Creates the missing folders from the destination down to <paramref name="dir"/>, one level at a time,
@@ -149,18 +207,25 @@ internal sealed class GuardedExtractor : IEntrySink
     private void Refuse(ref int counter, ForeignEntry e, string why)
     {
         counter++;
-        _errors.Add($"{Esc(e.Path)}: not extracted: {Esc(why)}");
+        _errors.Add($"{Esc(e.Path)}: not extracted: {Msg(why)}");
     }
 
     public void Accept(ForeignEntry e, string relativePath, Func<EntryContent>? open)
     {
-        _ct.ThrowIfCancellationRequested();
+        _guard.Checkpoint();
         if (e.Type == EntryType.Anti)
         {
-            _warnings.Add($"{Esc(e.Path)}: a deletion marker of an update, not a file; skipped");
+            _warnings.Add(e.AntiWarning());
             return;
         }
         if (e.Unsafe is { } overlap) { Refuse(ref _unsafe, e, overlap); return; }
+        if (_skippedAtStart.Contains(e.Index))
+        {
+            _existing++;
+            return;
+        }
+        // A folder named ".", "./" or "/" is the destination itself, which exists already.
+        if (e.Type == EntryType.Directory && EntryNames.IsRoot(relativePath)) return;
         if (EntryNames.Normalize(relativePath, _limits.MaxPathDepth, out var normalized) is { } why) { Refuse(ref _unsafe, e, why); return; }
         bool renamed = EntryNames.MapForWindows(normalized!, out var mapped);
         if (PathSafety.Validate(mapped) is { } invalid) { Refuse(ref _unsafe, e, invalid); return; }
@@ -178,7 +243,11 @@ internal sealed class GuardedExtractor : IEntrySink
         if (e.Type == EntryType.HardLink)
         {
             string? key = e.LinkTarget is { } lt && EntryNames.Normalize(lt, int.MaxValue, out var ln) is null ? ln : null;
-            if (key is null || !_filesByArchivePath.TryGetValue(key, out hardLinkSource))
+            bool found = e.LinkTargetIndex is { } ti
+                ? _linkCopies.TryGetValue(ti, out hardLinkSource)
+                : key is not null && _filesByArchivePath.TryGetValue(key, out hardLinkSource);
+            // A file this run did not write (not selected, or skipped) is copied from the archive when the format can.
+            if (!found && open is null)
             {
                 Refuse(ref _links, e, $"a hard link to '{e.LinkTarget}', which is not a file this extraction wrote; links are never created");
                 return;
@@ -190,7 +259,7 @@ internal sealed class GuardedExtractor : IEntrySink
             string full = Full(mapped);
             if (e.Type != EntryType.Directory)
             {
-                int copies = _copies[full] = _copies.GetValueOrDefault(full) + 1, max = MaxCopiesOverride ?? MaxCopiesOfOneName;
+                int copies = _copies[full] = _copies.GetValueOrDefault(full) + 1, max = MaxCopies;
                 if (copies > max)
                 {
                     Refuse(ref _unsafe, e, $"more than {max.ToString("N0", CultureInfo.InvariantCulture)} entries of this archive have this name");
@@ -208,7 +277,7 @@ internal sealed class GuardedExtractor : IEntrySink
                     return;
                 case TargetNames.Outcome.Failed:
                     _failed++;
-                    _errors.Add($"{Esc(e.Path)}: {Esc(plan.Reason ?? "it could not be written")}");
+                    _errors.Add($"{Esc(e.Path)}: {Msg(plan.Reason ?? "it could not be written")}");
                     return;
             }
             string target = plan.Path!;
@@ -232,6 +301,24 @@ internal sealed class GuardedExtractor : IEntrySink
                 using var copy = new CountingStream(source, _guard);
                 Write(e, target, replace, renamed, new EntryContent(copy, Verified: false));
             }
+            else if (e.Type == EntryType.HardLink)
+            {
+                EntryContent content;
+                try { content = open!(); }
+                catch (Exception ex) when (ForeignErrors.IsDecoderFailure(ex))
+                {
+                    _failed++;
+                    _errors.Add($"{Esc(e.Path)}: damaged data ({Esc(ForeignErrors.Reason(ex))})");
+                    return;
+                }
+                try
+                {
+                    using (content.Stream) Write(e, target, replace, renamed, content);
+                }
+                catch (EntryDataException) { } // counted and reported; the archive's own pass goes on
+                if (e.LinkTargetIndex is { } ti && _out.Count > 0 && _out[^1].Index == e.Index)
+                    _linkCopies.TryAdd(ti, (_out[^1].Path, _lastIdentity));
+            }
             else
             {
                 EntryContent content;
@@ -239,14 +326,14 @@ internal sealed class GuardedExtractor : IEntrySink
                 catch (NotSupportedException ex)
                 {
                     _unsupported++;
-                    _errors.Add(ex.Message.StartsWith(Esc(e.Path), StringComparison.Ordinal) ? ex.Message : $"{Esc(e.Path)}: {Esc(ex.Message)}");
+                    _errors.Add(ex.Message.StartsWith(Esc(e.Path), StringComparison.Ordinal) ? ex.Message : $"{Esc(e.Path)}: {Msg(ex.Message)}");
                     return;
                 }
                 catch (Exception ex) when (ForeignErrors.IsDecoderFailure(ex))
                 {
                     // Damaged before the first byte (a wrong verifier, a damaged header of the data): the same as later.
                     _failed++;
-                    _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Esc(ForeignErrors.Reason(ex))})");
+                    _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Msg(ForeignErrors.Reason(ex))})");
                     throw new EntryDataException(ex);
                 }
                 Write(e, target, replace, renamed, content);
@@ -260,7 +347,7 @@ internal sealed class GuardedExtractor : IEntrySink
             // A folder that could not be made, a file that could not be opened… (data errors are handled in Write).
             if (e.HasData) _failed++;
             else if (e.Type == EntryType.Directory) _foldersFailed++;
-            _errors.Add($"{Esc(e.Path)}: {Esc(ex.Message)}");
+            _errors.Add($"{Esc(e.Path)}: {Msg(ex.Message)}");
         }
     }
 
@@ -291,6 +378,7 @@ internal sealed class GuardedExtractor : IEntrySink
                 var buf = new byte[CopyBuffer];
                 while (true)
                 {
+                    _guard.Gate?.WaitIfPaused(_ct);
                     int n = ReadContent(content.Stream, buf);
                     if (n == 0) break;
                     fs.Write(buf, 0, n);
@@ -312,7 +400,7 @@ internal sealed class GuardedExtractor : IEntrySink
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
                     _failed++;
-                    _errors.Add($"{Esc(e.Path)}: the existing file was not replaced ({Esc(ex.Message)})");
+                    _errors.Add($"{Esc(e.Path)}: the existing file was not replaced ({Msg(ex.Message)})");
                     return;
                 }
             }
@@ -342,7 +430,7 @@ internal sealed class GuardedExtractor : IEntrySink
         catch (EntryDataException ex)
         {
             _failed++;
-            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Esc(ForeignErrors.Reason(ex.InnerException!))})");
+            _errors.Add($"{Esc(e.Path)}: {(e.Encrypted ? "wrong password or damaged file" : "damaged data")} ({Msg(ForeignErrors.Reason(ex.InnerException!))})");
             keep = _request.KeepBroken;
             // A broken file that is kept holds bytes the archive chose, as a finished one does: it gets the mark too.
             if (keep && _zone is not null && _writeZone(part, _zone) is { } why) _warnings.Add(Extractor.ZoneWarning(Esc(e.Path), why));
@@ -351,7 +439,7 @@ internal sealed class GuardedExtractor : IEntrySink
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException && ex is not (ExpansionLimitException or FreeSpaceException or EntryLimitException))
         {
             _failed++;
-            _errors.Add($"{Esc(e.Path)}: {Esc(ex.Message)}");
+            _errors.Add($"{Esc(e.Path)}: {Msg(ex.Message)}");
         }
         finally
         {
@@ -418,9 +506,14 @@ internal sealed class GuardedExtractor : IEntrySink
         // on folders this run created.
         foreach (var (e, path) in _dirEntries.OrderByDescending(d => d.Path.Length))
         {
+            // Each on its own: a time the file system refuses does not keep Hidden from being set.
             try
             {
                 if (_request.RestoreTimes && e.ModifiedUtc is { } m) Directory.SetLastWriteTimeUtc(path, Clamp(m));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException) { }
+            try
+            {
                 if (_request.RestoreAttributes && OperatingSystem.IsWindows() && e.Hidden)
                     File.SetAttributes(path, File.GetAttributes(path) | FileAttributes.Hidden);
             }

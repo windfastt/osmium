@@ -10,26 +10,12 @@ using Osmium.Core.Planning;
 
 namespace Osmium.Core.Tests;
 
+/// <summary>A new temporary folder for one test, removed with what it holds (read-only files included) when disposed.</summary>
 public sealed class TempDir : IDisposable
 {
-    public string Path { get; } = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "osmium-test-" + Guid.NewGuid().ToString("N")[..8]);
-    public TempDir() => Directory.CreateDirectory(Path);
+    public string Path { get; } = TestFolder.Create("osmium-test-");
     public string Sub(string p) => System.IO.Path.Combine(Path, p);
-    public void Dispose()
-    {
-        try { Directory.Delete(Path, true); }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            // Read-only files (an extracted desktop.ini, say) cannot be deleted on Windows until the attribute is cleared.
-            try
-            {
-                foreach (var f in Directory.EnumerateFileSystemEntries(Path, "*", SearchOption.AllDirectories))
-                    File.SetAttributes(f, FileAttributes.Normal);
-                Directory.Delete(Path, true);
-            }
-            catch (Exception e2) when (e2 is IOException or UnauthorizedAccessException) { }
-        }
-    }
+    public void Dispose() => TestFolder.Delete(Path);
 }
 
 public class ArchiveTests

@@ -158,12 +158,9 @@ public sealed class StagingRecords
     }
 
     /// <summary>Whether <paramref name="path"/> lies inside <paramref name="folder"/>: the folder followed by a separator
-    /// starts the path (never a bare prefix, so "D:\x-y" is not inside "D:\x").</summary>
-    public static bool IsInside(string path, string folder)
-    {
-        string p = Path.GetFullPath(path), f = Path.TrimEndingDirectorySeparator(Path.GetFullPath(folder)) + Path.DirectorySeparatorChar;
-        return p.Length > f.Length && p.StartsWith(f, StringComparison.OrdinalIgnoreCase);
-    }
+    /// starts the path (never a bare prefix, so "D:\x-y" is not inside "D:\x"), and a drive's root contains its files.</summary>
+    public static bool IsInside(string path, string folder) =>
+        Archives.PathContainment.IsBelowByName(Path.GetFullPath(folder), Path.GetFullPath(path));
 
     private static bool IsLink(string path)
     {

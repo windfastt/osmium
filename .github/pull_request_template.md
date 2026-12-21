@@ -25,4 +25,4 @@
   THIRD-PARTY-NOTICES.md.
 - [ ] No personal data (names, email addresses, user or computer names, local paths) in code, docs, test data or
   screenshots, apart from third-party copyright and license notices kept as published.
-- [ ] I agree that this contribution is licensed under the MIT License, as CONTRIBUTING.md describes.
+- [ ] I agree that this contribution is licensed under MITNC-1.0, Osmium's license, as CONTRIBUTING.md describes.

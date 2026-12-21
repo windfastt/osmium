@@ -56,7 +56,8 @@ internal static class LayoutAudit
     private static void Clip(Control c, List<string> findings)
     {
         if (c.GetVisualParent() is not Control parent || c is PopupRoot) return;
-        if (c.GetVisualAncestors().Any(a => a is ScrollContentPresenter or VirtualizingPanel or ItemsPresenter)) return;
+        if (c.GetVisualAncestors().Any(a => a is ScrollContentPresenter or VirtualizingPanel or ItemsPresenter or Viewbox)) return;
+        if (parent.GetType().Name == "ViewboxContainer") return; // a Viewbox scales its child into its own bounds
         var b = c.Bounds;
         if (b.X < -Tolerance || b.Y < -Tolerance || b.Right > parent.Bounds.Width + Tolerance || b.Bottom > parent.Bounds.Height + Tolerance)
             if (parent.ClipToBounds || parent is Border { CornerRadius: { TopLeft: > 0 } })
@@ -69,7 +70,12 @@ internal static class LayoutAudit
     {
         if (string.IsNullOrEmpty(tb.Text)) return;
         var layout = tb.TextLayout;
-        if (layout.TextLines.Any(l => l.HasCollapsed || l.HasOverflowed) || layout.WidthIncludingTrailingWhitespace > tb.Bounds.Width + 1)
+        // Trimming is a design where the full text stays reachable: a list cell (its row's name and the cell's automation
+        // name hold it) or text with a tooltip. Trailing spaces of a wrapped line are not drawn, so they do not count.
+        bool fullTextReachable = tb.TextTrimming != TextTrimming.None
+            && (ToolTip.GetTip(tb) is not null || tb.GetVisualAncestors().Any(a => a is IListRow) || tb is MiddleEllipsis);
+        if ((layout.TextLines.Any(l => l.HasCollapsed) && !fullTextReachable) || layout.TextLines.Any(l => l.HasOverflowed)
+            || layout.Width > tb.Bounds.Width + 1)
             findings.Add($"(b) text is cut: \"{Short(tb.Text)}\": {PathOf(tb)}");
         if (FontManager.Current.TryGetGlyphTypeface(new Typeface(tb.FontFamily, tb.FontStyle, tb.FontWeight), out var glyphs)
             && TypeScale.BundledFiles.Any(b => b.Family == glyphs.FamilyName))
@@ -126,3 +132,7 @@ internal static class LayoutAudit
             findings.Add(string.Create(CultureInfo.InvariantCulture, $"(e) hit target {c.Bounds.Width:0.#}×{c.Bounds.Height:0.#} is below 24×24: {PathOf(c)}"));
     }
 }
+
+/// <summary>A row of the kit's list: its cells trim with an ellipsis by design (the row's and the cell's automation names
+/// hold the full text).</summary>
+internal interface IListRow;

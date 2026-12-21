@@ -135,6 +135,8 @@ internal sealed partial class TargetNames
                     default: path = FreeName(path, folder: false); break;
                 }
             }
+            // Nothing there yet, but Explorer would read it in such a folder: it gets a free name in every mode.
+            else if (CustomizedFolderFile(path)) path = FreeName(path, folder: false);
         }
         _files.Add(path);
         return new(Outcome.Planned, path, replaces, !_names.Equals(path, own), null);
@@ -158,11 +160,14 @@ internal sealed partial class TargetNames
     }
 
     /// <summary>Windows: <paramref name="path"/> is the desktop.ini of a folder that is ReadOnly or System, which
-    /// Explorer reads to customise the folder (its icon can be a path on another computer). An archive never replaces it.</summary>
+    /// Explorer reads to customise the folder (its icon can be a path on another computer). An archive never writes
+    /// one there under that name, nor replaces one. A folder not made yet is made by this run, never ReadOnly or System;
+    /// one whose attributes cannot be read counts as customised.</summary>
     private static bool CustomizedFolderFile(string path)
     {
         if (!OperatingSystem.IsWindows() || !string.Equals(Path.GetFileName(path), "desktop.ini", StringComparison.OrdinalIgnoreCase)) return false;
         try { return (File.GetAttributes(Path.GetDirectoryName(path)!) & (FileAttributes.ReadOnly | FileAttributes.System)) != 0; }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return false; }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return true; }
     }
 
@@ -329,10 +334,12 @@ internal sealed partial class TargetNames
         public uint VolumeSerialNumber, FileSizeHigh, FileSizeLow, NumberOfLinks, FileIndexHigh, FileIndexLow;
     }
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetFileInformationByHandleEx(SafeFileHandle handle, int infoClass, [Out] byte[] info, int size);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static partial bool GetFileInformationByHandle(SafeFileHandle handle, out ByHandleFileInformation info);
@@ -344,38 +351,7 @@ internal sealed partial class TargetNames
     private const int MaxName = 255;
     private const string MaxNumber = " (1000000)";
 
-    private const uint NameSurrogateBit = 0x20000000;
-
     /// <summary>Windows: the reparse tag of <paramref name="path"/> marks a name surrogate (fails closed: true when the
-    /// tag cannot be read).</summary>
-    private static bool IsNameSurrogate(string path)
-    {
-        // The long-path form, so that a folder deep in a long path is checked rather than refused.
-        string longPath = path.StartsWith(@"\\?\", StringComparison.Ordinal) ? path
-            : path.StartsWith(@"\\", StringComparison.Ordinal) ? @"\\?\UNC\" + path[2..]
-            : @"\\?\" + path;
-        var handle = FindFirstFileW(longPath, out var data);
-        if (handle == new IntPtr(-1)) return true;
-        FindClose(handle);
-        return (data.dwFileAttributes & (uint)FileAttributes.ReparsePoint) != 0 && (data.dwReserved0 & NameSurrogateBit) != 0;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private unsafe struct Win32FindData
-    {
-        public uint dwFileAttributes;
-        public FileTime ftCreationTime, ftLastAccessTime, ftLastWriteTime;
-        public uint nFileSizeHigh, nFileSizeLow;
-        public uint dwReserved0; // the reparse tag when FILE_ATTRIBUTE_REPARSE_POINT is set
-        public uint dwReserved1;
-        public fixed ushort cFileName[260]; // UTF-16 code units; the names are not read
-        public fixed ushort cAlternateFileName[14];
-    }
-
-    [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
-    private static partial IntPtr FindFirstFileW(string fileName, out Win32FindData data);
-
-    [LibraryImport("kernel32.dll")]
-    [return: MarshalAs(UnmanagedType.Bool)]
-    private static partial bool FindClose(IntPtr handle);
+    /// tag cannot be read); the search handle is a <see cref="IO.FileStat.FindHandle"/>, closed however this returns.</summary>
+    private static bool IsNameSurrogate(string path) => IO.FileStat.IsNameSurrogate(path);
 }

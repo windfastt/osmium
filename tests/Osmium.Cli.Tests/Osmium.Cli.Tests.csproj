@@ -13,4 +13,9 @@
   <ItemGroup>
     <Using Include="Xunit" />
   </ItemGroup>
+  <ItemGroup>
+    <!-- Temporary folders: new and unique, removed whole (tests/Shared/TestFolder.cs). -->
+    <Compile Include="..\Shared\TestFolder.cs" Link="Shared\TestFolder.cs" />
+    <Using Include="Osmium.Testing" />
+  </ItemGroup>
 </Project>

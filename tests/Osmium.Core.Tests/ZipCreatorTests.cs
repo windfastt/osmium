@@ -404,7 +404,7 @@ public class ZipCreatorTests
         {
             string full = Path.Combine(input, name);
             if (!File.Exists(full)) File.WriteAllText(full, "the bytes of " + name);
-            return new SourceFile(full, relPath, new FileInfo(full).Length, when, when, FileAttributes.Normal);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, new FileInfo(full).LastWriteTimeUtc, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
         }
         var bad = new (string RelPath, string Reason)[]
         {
@@ -571,6 +571,82 @@ public class ZipCreatorTests
         expected.Remove("in/random.bin");
         AssertSameContent(expected, ReadWithBcl(output));
         Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
+    public async Task AFileThatGrewAfterTheScanIsLeftOutAsChanged()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        var scan = Scanner.Scan([input], ct: Ct);
+        string victim = Path.Combine(input, "random.bin");
+        using (var f = new FileStream(victim, FileMode.Append, FileAccess.Write)) f.Write(new byte[3 << 20]);
+        var reports = new ConcurrentQueue<ZipProgress>();
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output, Progress = reports.Enqueue }, new ZipTestHooks { EveryProgressStep = true }, Ct);
+
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal(0, r.LeftOutUnreadable);
+        Assert.Equal($"{victim}: it changed after it was scanned, so it was left out", Assert.Single(r.Warnings));
+        var expected = Expected(input);
+        expected.Remove("in/random.bin");
+        AssertSameContent(expected, ReadWithBcl(output));
+        // Nothing past the scanned sizes was read, and the file left out is off the totals.
+        long rest = scan.Files.Sum(f => f.Size) - 1_500_000;
+        Assert.All(reports, p => Assert.True(p.BytesDone <= p.BytesTotal));
+        Assert.Equal(rest, reports.Last(p => p.Phase == ZipPhase.Writing).BytesTotal);
+        Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
+    public async Task AFileThatGrowsWhileItIsReadIsNotReadPastItsScannedSize()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        string victim = Path.Combine(input, "random.bin"); // 1,500,000 bytes: more than one chunk
+        long most = 0;
+        bool grown = false;
+        var hooks = new ZipTestHooks
+        {
+            AfterChunk = (p, read) =>
+            {
+                if (p != victim) return;
+                most = Math.Max(most, read);
+                if (grown) return;
+                grown = true;
+                using var f = new FileStream(p, FileMode.Append, FileAccess.Write, FileShare.ReadWrite);
+                f.Write(new byte[3 << 20]);
+            },
+        };
+        string output = P(t, "out.zip");
+        var r = await Zip(input, output, hooks: hooks);
+
+        Assert.True(grown);
+        Assert.Equal(1_500_000, most);
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal($"{victim}: it changed while it was being read, so it was left out", Assert.Single(r.Warnings));
+        Assert.DoesNotContain("in/random.bin", ReadWithBcl(output).Keys);
+        Assert.Empty(Partials(t.Path));
+    }
+
+    [Fact]
+    public async Task AFileTouchedAfterTheScanIsLeftOutAsChanged()
+    {
+        using var t = new TempDir();
+        string input = P(t, "in");
+        MakeTree(input);
+        var scan = Scanner.Scan([input], ct: Ct);
+        string victim = Path.Combine(input, "docs", "readme.txt");
+        var seen = scan.Files.Single(f => f.FullPath == victim);
+        File.SetLastWriteTimeUtc(victim, seen.ModifiedUtc.AddSeconds(10)); // the same size, a new last-write time
+        string output = P(t, "out.zip");
+        var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output }, Ct);
+
+        Assert.Equal(1, r.LeftOutChanged);
+        Assert.Equal($"{victim}: it changed after it was scanned, so it was left out", Assert.Single(r.Warnings));
+        Assert.DoesNotContain("in/docs/readme.txt", ReadWithBcl(output).Keys);
     }
 
     [Fact]
@@ -830,14 +906,18 @@ public class ZipCreatorTests
     [Fact]
     public async Task AFileReplacedByAnotherAfterTheScanIsNotRead()
     {
-        Assert.SkipUnless(OperatingSystem.IsLinux(), "The scan records file ids on Linux only.");
+        // Linux tells the file by its id; Windows and macOS by its creation time, read from the open handle.
         using var t = new TempDir();
         string input = P(t, "in");
         MakeTree(input);
         var scan = Scanner.Scan([input], ct: Ct);
         string victim = Path.Combine(input, "docs", "readme.txt");
+        var seen = scan.Files.Single(f => f.FullPath == victim);
         File.WriteAllText(P(t, "other.txt"), "another file, moved into its place");
         File.Move(P(t, "other.txt"), victim, overwrite: true);
+        // Windows gives a file renamed into a name the creation time of the file it replaced, for a few seconds; the
+        // file here stands for one moved in later, which keeps its own.
+        if (!OperatingSystem.IsLinux()) File.SetCreationTimeUtc(victim, seen.CreatedUtc.AddHours(-1));
         string output = P(t, "out.zip");
         var r = await ZipCreator.CreateAsync(scan, new ZipOptions { OutputPath = output }, Ct);
         Assert.Equal(1, r.LeftOutUnreadable);
@@ -872,7 +952,7 @@ public class ZipCreatorTests
         {
             string full = Path.Combine(input, name);
             File.WriteAllText(full, name);
-            return new SourceFile(full, relPath, new FileInfo(full).Length, when, when, FileAttributes.Normal);
+            return new SourceFile(full, relPath, new FileInfo(full).Length, new FileInfo(full).LastWriteTimeUtc, new FileInfo(full).CreationTimeUtc, FileAttributes.Normal);
         }
         var scan = new ScanResult([Source("one", "in/Makefile"), Source("two", "in/makefile")], [new(input, "in", when, when, FileAttributes.Directory)], []);
         string output = P(t, "out.zip");

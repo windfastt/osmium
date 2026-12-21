@@ -1,6 +1,7 @@
 using System.Globalization;
 using Osmium.Desktop.Jobs;
 using Osmium.Desktop.Link;
+using Osmium.Desktop.Text;
 using Osmium.Desktop.Tray;
 
 namespace Osmium.Desktop.Tests;
@@ -8,10 +9,38 @@ namespace Osmium.Desktop.Tests;
 /// <summary>What the Jobs page, the tray menu and the balloons say about how a job ended.</summary>
 public class JobOutcomeTextTests
 {
-    private static JobSnapshot Job(JobKind kind, JobState state = JobState.Completed, int leftOut = 0, int unverified = 0, string name = "photos.zip") =>
+    private static JobSnapshot Job(JobKind kind, JobState state = JobState.Completed, int leftOut = 0, int unverified = 0, string name = "photos.zip", int warnings = 0) =>
         new(Guid.NewGuid(), name, kind, state, state == JobState.Completed ? "Done" : state.ToString(), 1, 1000, 400, 1000,
             TimeSpan.FromSeconds(3), null, null, state == JobState.Failed ? "Wrong password." : null, null, DateTime.UtcNow, [])
-        { LeftOut = leftOut, Unverified = unverified };
+        { LeftOut = leftOut, Unverified = unverified, Warnings = warnings };
+
+    [Theory]
+    [InlineData(JobKind.Compress, "Compression finished with warnings")]
+    [InlineData(JobKind.Extract, "Extraction finished with warnings")]
+    [InlineData(JobKind.Test, "Archive read with warnings")]
+    public void AJobWithWarningsGetsAWarningBalloonNotAPlainSuccess(JobKind kind, string title)
+    {
+        var j = Job(kind, warnings: 2, unverified: kind == JobKind.Test ? 1 : 0);
+        var (shown, body, error) = TrayText.Completion(j);
+        Assert.Equal(title, shown);
+        Assert.Contains("2 warnings", body, StringComparison.Ordinal);
+        Assert.Contains("Open Osmium to see the log", body, StringComparison.Ordinal);
+        Assert.DoesNotContain("every file verified", body, StringComparison.Ordinal);
+        Assert.False(error);
+        Assert.Equal(NotifyKind.Warning, TrayText.CompletionKind(j));
+        Assert.Equal("Completed with warnings", TrayText.FinishedStatus(Job(kind, warnings: 1)));
+    }
+
+    [Theory]
+    [InlineData(0, 0, JobStateKind.Success)]
+    [InlineData(0, 2, JobStateKind.Warning)]
+    [InlineData(1, 0, JobStateKind.Warning)]
+    public void ACompletedJobWithWarningsOrItemsLeftOutGetsAWarningDotInTheJobList(int leftOut, int warnings, JobStateKind kind)
+    {
+        var (word, shown) = JobProgressText.State(Job(JobKind.Extract, leftOut: leftOut, warnings: warnings));
+        Assert.Equal("Completed", word);
+        Assert.Equal(kind, shown);
+    }
 
     [Theory]
     [InlineData(JobKind.Extract, 1, "Completed — 1 item not extracted")]

@@ -11,7 +11,7 @@ namespace Osmium.Tray.Host.Window;
 /// name is passed, never a secret.
 /// </summary>
 [SupportedOSPlatform("windows")]
-internal sealed partial class WindowStarter : IWindowStarter
+internal sealed partial class WindowStarter(IReadOnlyList<string>? selfTestArgs = null) : IWindowStarter
 {
     /// <summary>The switch that asks for self-test mode (honoured only when the tray's handshake says self-test).</summary>
     public const string SelfTestSwitch = "--selftest-window";
@@ -19,7 +19,7 @@ internal sealed partial class WindowStarter : IWindowStarter
     public IWindowProcess? Start(string linkName, LinkMode mode)
     {
         var started = mode == LinkMode.SelfTest
-            ? ProgramStarter.Start(ProgramFiles.Window, "--link", linkName, SelfTestSwitch)
+            ? ProgramStarter.Start(ProgramFiles.Window, ["--link", linkName, SelfTestSwitch, .. selfTestArgs ?? []])
             : ProgramStarter.Start(ProgramFiles.Window, "--link", linkName);
         return started is null ? null : new WindowProcess(started.Handle, started.Id);
     }

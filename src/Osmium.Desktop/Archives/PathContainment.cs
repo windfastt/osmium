@@ -37,6 +37,16 @@ public static partial class PathContainment
     /// <summary>Strictly below <paramref name="root"/> (not the root itself).</summary>
     public static bool IsBelow(string root, string path) => IsInside(root, path) && !SamePath(root, path);
 
+    /// <summary>Whether the full path <paramref name="path"/> lies strictly below the full path <paramref name="root"/>
+    /// by name alone, without touching the disk (links are not followed): the root followed by a separator starts the
+    /// path, and a drive's root keeps its own separator, so "C:\" contains "C:\x" and "D:\x" never contains "D:\x-y".</summary>
+    public static bool IsBelowByName(string root, string path, StringComparison comparison = StringComparison.OrdinalIgnoreCase)
+    {
+        string r = Trim(root);
+        string prefix = r.Length > 0 && IsSeparator(r[^1]) ? r : r + Path.DirectorySeparatorChar;
+        return path.Length > prefix.Length && path.StartsWith(prefix, comparison);
+    }
+
     /// <summary>Whether two paths name the same final path.</summary>
     public static bool SamePath(string a, string b)
     {

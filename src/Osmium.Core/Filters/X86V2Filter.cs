@@ -35,8 +35,8 @@ public sealed class X86V2Filter : SameLengthFilter
         "Converts x64 RIP-relative addresses and CALL/JMP targets to absolute ones, following the instructions. For .exe/.dll (not .NET IL); needs Osmium 0.2.0 or newer to decompress.";
     public override IReadOnlyList<ParamDef> Params => Defs;
 
-    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p) => Transform(input, true, Get(p, "calls") != 0);
-    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p) => Transform(input, false, Get(p, "calls") != 0);
+    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx) => Transform(input, true, Get(p, "calls") != 0, ctx);
+    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx) => Transform(input, false, Get(p, "calls") != 0, ctx);
 
     // Operand flags per opcode: bit 0 = ModRM; bits 1-3 = immediate kind; bit 4 = CALL/JMP rel32.
     private const int M = 1;
@@ -46,13 +46,15 @@ public sealed class X86V2Filter : SameLengthFilter
     private static readonly byte[] One = BuildOne();
     private static readonly byte[] Two = BuildTwo();
 
-    internal static byte[] Transform(ReadOnlySpan<byte> input, bool encode, bool calls)
+    internal static byte[] Transform(ReadOnlySpan<byte> input, bool encode, bool calls, CodecContext? ctx = null)
     {
         var d = input.ToArray();
         int n = d.Length;
         int i = 0;
+        var check = new Checkpoints(ctx ?? CodecContext.None);
         while (i < n)
         {
+            check.At(i);
             // prefixes (40-4F are REX in 64-bit mode)
             bool p66 = false, p67 = false, rexW = false;
             while (i < n)

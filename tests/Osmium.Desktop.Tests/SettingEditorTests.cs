@@ -103,6 +103,8 @@ public class SettingEditorTests
         Assert.Null(dict.Validate("256M"));
         Assert.Contains("between 64K and 512M", dict.Validate("1K"));
         Assert.Contains("for example 64M", dict.Validate("lots"));
+        Assert.Contains("out of range", dict.Validate("99999999999G"));     // too large for a number, as on the command line
+        Assert.Contains("between 64K and 512M", dict.Validate("99999999999G"));
         dict.Set("1536K");
         Assert.Equal(1536L << 10, state.Get("dict", -1));
         Assert.Equal("1536K", dict.Get());

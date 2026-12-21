@@ -151,10 +151,13 @@ internal sealed class WinZipAesStream : ReadOnlyStream
     private int _keyPos = 16 * 1024;
     private long _left;
     private bool _checked;
+    private readonly CancellationToken _ct;
 
     /// <param name="inner">The entry's data, positioned after the salt and verifier.</param>
-    public WinZipAesStream(Stream inner, byte[] key, byte[] macKey, long cipherLength)
+    /// <param name="ct">Observed while the rest of the entry is authenticated after its decoder stopped.</param>
+    public WinZipAesStream(Stream inner, byte[] key, byte[] macKey, long cipherLength, CancellationToken ct = default)
     {
+        _ct = ct;
         _inner = inner;
         _aes = Aes.Create();
         _aes.Key = key;
@@ -190,6 +193,7 @@ internal sealed class WinZipAesStream : ReadOnlyStream
         var scratch = new byte[1 << 16];
         while (_left > 0)
         {
+            _ct.ThrowIfCancellationRequested();
             int n = _inner.Read(scratch, 0, (int)Math.Min(scratch.Length, _left));
             if (n <= 0) throw new CorruptDataException("damaged data (the entry ends early)");
             _hmac.AppendData(scratch, 0, n);

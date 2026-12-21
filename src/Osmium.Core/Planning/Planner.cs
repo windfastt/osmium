@@ -146,6 +146,9 @@ public sealed class Planner(PlanOptions o)
     private readonly MethodRegistry _reg = o.Registry;
     private void Log(string s) => o.Log?.Invoke(s);
 
+    /// <summary>How many files are analysed (and signed for ordering) at once: the thread count, at most eight.</summary>
+    public static int AnalysisDegree(int threads) => Math.Clamp(threads, 1, 8);
+
     /// <summary>How many groups are planned at once: enough to keep every thread busy while others wait for trials.</summary>
     internal static int GroupsAtOnce(int threads) => Math.Max(4, 4 * Math.Max(1, threads));
 
@@ -166,7 +169,7 @@ public sealed class Planner(PlanOptions o)
         }
         int analyzed = 0;
         var failed = new ConcurrentBag<PlanFile>();
-        await Parallel.ForEachAsync(candidates, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(o.Threads, 1, 8), CancellationToken = ct }, (f, token) =>
+        await Parallel.ForEachAsync(candidates, new ParallelOptions { MaxDegreeOfParallelism = AnalysisDegree(o.Threads), CancellationToken = ct }, (f, token) =>
         {
             try
             {
@@ -382,7 +385,7 @@ public sealed class Planner(PlanOptions o)
         int hashed = 0;
         SourceChangedException? changed = null;
         // Each signature depends only on its own file, so computing them in parallel does not change the order.
-        Parallel.For(0, files.Length, new ParallelOptions { MaxDegreeOfParallelism = Math.Clamp(o.Threads, 1, 8), CancellationToken = ct }, k =>
+        Parallel.For(0, files.Length, new ParallelOptions { MaxDegreeOfParallelism = AnalysisDegree(o.Threads), CancellationToken = ct }, k =>
         {
             try { signatures[k] = SimilarityOrder.Signature(plan.Files[files[k]].Src); }
             catch (SourceChangedException e) { Interlocked.CompareExchange(ref changed, e, null); }

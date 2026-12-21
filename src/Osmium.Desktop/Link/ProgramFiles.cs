@@ -31,6 +31,14 @@ public static partial class ProgramFiles
         return string.Equals(expected, actual, StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>Explorer's arguments to show a whole path: <c>/select,"file"</c> for a file, the quoted folder otherwise;
+    /// null for a path that is not whole or holds a quote or a control character (Windows paths never do).</summary>
+    public static string? ExplorerArguments(string fullPath, bool isFile)
+    {
+        if (!Path.IsPathFullyQualified(fullPath) || fullPath.Any(c => c == '"' || char.IsControl(c))) return null;
+        return isFile ? $"/select,\"{fullPath}\"" : $"\"{fullPath}\"";
+    }
+
     /// <summary>A final path as Windows reports it, without its <c>\\?\</c> or <c>\\?\UNC\</c> prefix.</summary>
     public static string StripPrefix(string path) =>
         path.StartsWith(@"\\?\UNC\", StringComparison.Ordinal) ? @"\\" + path[8..]

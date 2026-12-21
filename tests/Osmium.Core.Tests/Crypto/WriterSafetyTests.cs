@@ -65,7 +65,7 @@ public class WriterSafetyTests
         fail = false;
         // Going on would seal frame 1 again over other data (or the index with another layout): refused.
         Assert.Equal(OsaWriter.FailedEarlier, Assert.Throws<InvalidOperationException>(() => w.WriteBlock(d, h, p, 3000)).Message);
-        Assert.Equal(OsaWriter.FailedEarlier, Assert.Throws<InvalidOperationException>(() => w.Finish([])).Message);
+        Assert.Equal(OsaWriter.FailedEarlier, Assert.Throws<InvalidOperationException>(() => w.Finish([], ct: TestContext.Current.CancellationToken)).Message);
         Assert.Equal(2, w.Seals);
     }
 
@@ -82,10 +82,10 @@ public class WriterSafetyTests
         var (d, h, p) = Block(1);
         w.WriteBlock(d, h, p, 3000);
         failAt = 0; // the first write of Finish: the spare copy of the index, already sealed
-        Assert.Throws<IOException>(() => w.Finish([]));
+        Assert.Throws<IOException>(() => w.Finish([], ct: TestContext.Current.CancellationToken));
         int seals = w.Seals;
         failAt = int.MaxValue;
-        Assert.Equal(OsaWriter.FailedEarlier, Assert.Throws<InvalidOperationException>(() => w.Finish([])).Message);
+        Assert.Equal(OsaWriter.FailedEarlier, Assert.Throws<InvalidOperationException>(() => w.Finish([], ct: TestContext.Current.CancellationToken)).Message);
         Assert.Equal(seals, w.Seals);
     }
 

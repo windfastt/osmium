@@ -44,7 +44,9 @@ public class TrayWindowTests
         TrayMessages.Dispatch(rig.Events, TrayMessages.WM_SETTINGCHANGE, 0, 0, TaskbarCreated, "Environment"); // not a theme
         TrayMessages.Dispatch(rig.Events, TrayMessages.WM_THEMECHANGED, 0, 0, TaskbarCreated);
         TrayMessages.Dispatch(rig.Events, TrayMessages.WM_SYSCOLORCHANGE, 0, 0, TaskbarCreated);
-        Assert.Equal(4, rig.Platform.Calls.Count(c => c == "menu theme"));
+        TrayMessages.Dispatch(rig.Events, TrayMessages.WM_DISPLAYCHANGE, 0, 0, TaskbarCreated); // another display or DPI:
+        TrayMessages.Dispatch(rig.Events, TrayMessages.WM_DPICHANGED, 0, 0, TaskbarCreated);    // the frames are drawn again
+        Assert.Equal(6, rig.Platform.Calls.Count(c => c == "menu theme"));
     }
 
     [Fact]

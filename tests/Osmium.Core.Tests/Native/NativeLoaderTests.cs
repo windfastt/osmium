@@ -220,7 +220,7 @@ public sealed class NativeLoaderTests
         {
             "abi" => o with { ExpectedAbi = o.ExpectedAbi + 1 },
             "generation" => o with { ExpectedGeneration = "native-0" },
-            _ => o with { ExpectedVersions = "lzma-sdk 26.05; zstd 1.5.7" },
+            _ => o with { ExpectedVersions = "lzma-sdk 26.05; zstd 1.6.0" },
         };
         var r = NativeLibraryLoader.TryLoad(o);
         Assert.Equal(NativeStatus.Mismatch, r.Status);
@@ -235,8 +235,8 @@ public sealed class NativeLoaderTests
         var r = NativeLibraryLoader.TryLoad(NativeLibraryLoader.Defaults());
         Assert.Equal(NativeStatus.Active, r.Status);
         Assert.Equal(Path.Combine(NativeLibraryLoader.CanonicalFolder(AppContext.BaseDirectory), NativeTestSupport.LibraryFileName), r.Path);
-        Assert.Equal(EncoderGeneration.Native1, EncoderGeneration.Active);
-        Assert.StartsWith("native (LZMA SDK 26.06, Zstandard 1.5.7)", NativeEncoders.Describe());
+        Assert.Equal(EncoderGeneration.Native2, EncoderGeneration.Active);
+        Assert.StartsWith("native (LZMA SDK 26.06, Zstandard 1.6.0)", NativeEncoders.Describe());
     }
 
     [Fact]

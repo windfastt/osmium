@@ -1,4 +1,6 @@
 using System.Reflection;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Osmium.Desktop.Settings;
 
@@ -41,6 +43,33 @@ public static class SettingsEdits
             target.Set(value.Get());
         }
         return result;
+    }
+
+    /// <summary>
+    /// Returns <paramref name="onto"/> with every value in which <paramref name="after"/> differs from
+    /// <paramref name="before"/> taken from <paramref name="after"/>: an edit made on one copy of the settings, applied to
+    /// another (the settings read from the file when the copy edited was only the defaults).
+    /// </summary>
+    public static OsmiumSettings Rebase(OsmiumSettings before, OsmiumSettings after, OsmiumSettings onto)
+    {
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentNullException.ThrowIfNull(onto);
+        var from = (JsonObject)JsonSerializer.SerializeToNode(before, SettingsStore.Info)!;
+        var to = (JsonObject)JsonSerializer.SerializeToNode(after, SettingsStore.Info)!;
+        var result = (JsonObject)JsonSerializer.SerializeToNode(onto, SettingsStore.Info)!;
+        foreach (var (section, value) in to)
+        {
+            if (value is JsonObject edited && from[section] is JsonObject old && result[section] is JsonObject target)
+            {
+                foreach (var (key, v) in edited)
+                    if (!JsonNode.DeepEquals(v, old[key])) target[key] = v?.DeepClone();
+            }
+            else if (!JsonNode.DeepEquals(value, from[section])) result[section] = value?.DeepClone();
+        }
+        var rebased = result.Deserialize(SettingsStore.Info)!;
+        SettingsNormalizer.Normalize(rebased);
+        return rebased;
     }
 
     /// <summary>The edit keys of one category: what "Restore defaults" on that category changes.</summary>

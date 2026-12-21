@@ -24,7 +24,7 @@ namespace Osmium.Ui.Tests.Compress;
 [CollectionDefinition(nameof(CompressPageTests), DisableParallelization = true)]
 public sealed class CompressPageTests : IDisposable
 {
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-compress-page-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-compress-page-");
     private readonly string _samples;
     private readonly IReadOnlyList<string> _files;
 
@@ -37,7 +37,7 @@ public sealed class CompressPageTests : IDisposable
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, true); } catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     private static MainWindow Open(HostLink host, string theme, double width = 1040, double height = 760, double scale = 1.0)

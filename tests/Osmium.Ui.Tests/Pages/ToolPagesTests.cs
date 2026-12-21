@@ -2,10 +2,15 @@ using Avalonia;
 using Avalonia.Automation.Peers;
 using Avalonia.Controls;
 using Avalonia.VisualTree;
+using Osmium.Core.Codecs.Native;
 using Osmium.Core.Planning;
+using Osmium.Desktop.Jobs;
+using Osmium.Desktop.Link;
 using Osmium.Desktop.Samples;
+using Osmium.Desktop.Settings;
 using Osmium.Ui.Controls;
 using Osmium.Ui.Dialogs;
+using Osmium.Ui.Host;
 using Osmium.Ui.Pages;
 using Osmium.Ui.Pages.Parts;
 using Osmium.Ui.Shell;
@@ -83,6 +88,44 @@ public class ToolPagesTests
         w.Close();
     });
 
+    /// <summary>The Lab compresses with the encoders the jobs use: before its first candidate it asks the tray process
+    /// once, and with Use only the built-in encoders on, the built-in encoders are chosen for the window process.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public Task TheLabUsesTheEncodersTheJobsUse(bool builtInOnly) => Headless.Run(async () =>
+    {
+        string dir = TestFolder.Create("osm-lab-encoders-");
+        var configured = new List<(EncoderMode Mode, string Reason)>();
+        try
+        {
+            var settings = new OsmiumSettings();
+            settings.Compression.BuiltInEncodersOnly = builtInOnly;
+            var fake = new FakeHost(settings);
+            var encoders = new WindowEncoders(new EncoderChoice(Path.Combine(dir, "encoding-window.state"), () => false,
+                (mode, reason) => configured.Add((mode, reason)), (_, _) => false));
+            fake.Link.Encoders = encoders;
+            var w = PageShots.Open(PageNames.Lab, host: fake.Link);
+            var lab = w.Page<LabPage>(PageNames.Lab);
+            lab.SetFile(Tone);
+            lab.SelectProfile("max");
+            var run = lab.RunAsync();
+            await PageShots.Until(() => run.IsCompleted, 120_000);
+            Assert.NotEmpty(lab.Results);
+            Assert.Equal(1, fake.Count<EncodersRequest>());
+            if (builtInOnly) Assert.Equal([(EncoderMode.Managed, EncoderChoice.SettingReason)], configured);
+            else Assert.Empty(configured);
+            await encoders.ChooseAsync(fake.Link); // chosen once for the process
+            Assert.Equal(1, fake.Count<EncodersRequest>());
+            w.Close();
+        }
+        finally
+        {
+            NativeEncoders.NativeEncodeRunning = null;
+            TestFolder.Delete(dir);
+        }
+    });
+
     [Fact]
     public Task ClosingTheWindowStopsALabRun() => Headless.Run(async () =>
     {
@@ -95,6 +138,48 @@ public class ToolPagesTests
         await PageShots.Until(() => run.IsCompleted, 60_000);
         Assert.False(lab.Running);
     });
+
+    [Fact]
+    public Task ClosingTheWindowDuringALabRunSaysTheRunStops() => Headless.Run(async () =>
+    {
+        var asked = new List<string>();
+        var before = Ui.Unattended;
+        Ui.Unattended = asked.Add; // answers Keep running, the default
+        try
+        {
+            var w = PageShots.Open(PageNames.Lab);
+            var lab = w.Page<LabPage>(PageNames.Lab);
+            lab.SetFile(Tone);
+            lab.SelectProfile("insane");
+            var run = lab.RunAsync();
+            Assert.Equal(["The Lab run"], w.Host.RunningOperations); // the tray's exit question names it too
+            Assert.Equal(["The Lab run"], w.OperationsStoppedByClosing());
+            w.Close();
+            PageShots.Pump();
+            Assert.Equal(["The Lab run is still running. Closing the window stops it."], asked);
+            Assert.True(w.IsVisible); // kept, and the run goes on
+            Assert.True(lab.Running || run.IsCompleted);
+
+            // The self-test's close asks nothing and still stops the run.
+            asked.Clear();
+            w.CloseDiscarding();
+            await PageShots.Until(() => run.IsCompleted, 60_000);
+            Assert.Empty(asked);
+            Assert.False(w.IsVisible);
+            Assert.False(lab.Running);
+            Assert.Empty(w.Host.RunningOperations);
+        }
+        finally { Ui.Unattended = before; }
+    });
+
+    [Fact]
+    public void TheClosingQuestionNamesTheRunningWorkThenTheUnsavedPages()
+    {
+        Assert.Equal("The Lab run is still running. Closing the window stops it.\nSettings has changes that are not saved. Closing the window discards them.",
+            MainWindow.CloseQuestion(["Settings"], ["The Lab run"]));
+        Assert.Equal("The Lab run and The tune are still running. Closing the window stops them.", MainWindow.CloseQuestion([], ["The Lab run", "The tune"]));
+        Assert.Equal(MainWindow.UnsavedQuestion(["Rules", "Settings"]), MainWindow.CloseQuestion(["Rules", "Settings"], []));
+    }
 
     // ------------------------------------------------------------------ rules
 
@@ -164,6 +249,15 @@ public class ToolPagesTests
     });
 
     // ------------------------------------------------------------------ cluster
+
+    [Fact]
+    public void ALendingPcShowsWhatItsWorkerHasDone()
+    {
+        Assert.Equal("This PC is a worker on port 46510.", ClusterPage.LendingText(46510, null));
+        string text = ClusterPage.LendingText(46510, new Desktop.Link.WorkerFigures(2, 1, 17, 3L << 20));
+        Assert.StartsWith("This PC is a worker on port 46510: 2 coordinator(s), 1 running, 17 task(s) done, ", text, StringComparison.Ordinal);
+        Assert.EndsWith(" received.", text, StringComparison.Ordinal);
+    }
 
     [Fact]
     public Task TheClusterKeyIsASecretBoxAndCopyKeepsItOutOfHistory() => Headless.Run(async () =>

@@ -6,7 +6,9 @@ using System.Security.Principal;
 using Avalonia;
 using Avalonia.Controls.ApplicationLifetimes;
 using Osmium.Core.Serialization;
+using Osmium.Desktop.Jobs;
 using Osmium.Desktop.Link;
+using Osmium.Desktop.Settings;
 using Osmium.Ui.Host;
 using Osmium.Ui.Shell;
 
@@ -83,8 +85,13 @@ internal static partial class Program
                 return 0;
         }
 
+        // A self-test run's window keeps to the run's folder, as its tray process does (honoured only after a self-test
+        // handshake).
+        if (connection.Mode == LinkMode.SelfTest && parsed.SelfTest && parsed.SelfTestOut is { } runOut)
+            AppPaths.Override = Path.Combine(Path.GetFullPath(runOut), "data");
         ModuleCheck.CheckThisProcess(trayProcess: false); // its lines reach the tray's log once the window runs
         var host = HostLink.ConnectBeforeUi(connection.Transport!, connection.Mode);
+        host.Encoders = new WindowEncoders(new EncoderChoice(WindowEncoders.DefaultMarkerPath));
         MainWindow.StartOsmium = () => ProgramStarter.Start(ProgramFiles.Tray, "--tray")?.Handle.Dispose();
         App.Startup = desktop =>
         {
@@ -94,13 +101,23 @@ internal static partial class Program
             life.Attach(desktop);
             life.Start();
             AppLog.Info("Osmium's window is linked.");
+            // Self-test switches count only when the tray's handshake said self-test.
+            if (connection.Mode == LinkMode.SelfTest && parsed.SelfTest && parsed.SelfTestOut is { } outDir)
+                Avalonia.Threading.Dispatcher.UIThread.Post(() =>
+                {
+                    if (parsed.SelfTestProbe is { } page) SelfTest.SelfTest.ShowForProbe(host, outDir, page);
+                    else SelfTest.SelfTest.RunLinked(host, life, outDir, parsed.SelfTestDark);
+                }, Avalonia.Threading.DispatcherPriority.Background);
         };
         return BuildAvaloniaApp().StartWithClassicDesktopLifetime(args, Avalonia.Controls.ShutdownMode.OnExplicitShutdown);
     }
 
     /// <summary>Avalonia on the Win32 platform with Skia drawing and HarfBuzz shaping; no other platform is probed.</summary>
     public static AppBuilder BuildAvaloniaApp() =>
-        AppBuilder.Configure<App>().UseWin32().UseSkia().UseHarfBuzz();
+        AppBuilder.Configure<App>().UseWin32().UseSkia().UseHarfBuzz()
+            // The GPU first; then OpenGL; then software drawing (remote sessions, virtual machines and PCs without a
+            // working GPU driver), so the window never stays black.
+            .With(new Win32PlatformOptions { RenderingMode = [Win32RenderingMode.AngleEgl, Win32RenderingMode.Wgl, Win32RenderingMode.Software] });
 
     /// <summary>Shows the main window on an offline host, logs the time from the process's start to its first frame,
     /// and exits with 0 (1 when no frame came within 30 s).</summary>

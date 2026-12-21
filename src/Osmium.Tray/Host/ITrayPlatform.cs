@@ -57,7 +57,7 @@ internal sealed class RecordingPlatform : ITrayPlatform
     public bool ApplyIntegration(OsmiumSettings settings) { Record("integration"); return true; }
     public void SetStartup(bool enabled) => Record("startup: " + enabled);
     public void Reveal(string path) => Record("reveal: " + path);
-    public void SetBusy(bool busy, PriorityLevel priority, bool keepAwake) => Record($"busy: {busy}");
+    public void SetBusy(bool busy, PriorityLevel priority, bool keepAwake) => Record($"busy: {busy} keep awake: {keepAwake}");
     public void ShowMenu(IReadOnlyList<TrayMenuItem> items, int x, int y) { LastMenu = items; Record("menu"); }
     public void ApplyMenuTheme() => Record("menu theme");
     public void ShowError(string text) => Record("error: " + text);

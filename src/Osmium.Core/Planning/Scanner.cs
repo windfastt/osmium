@@ -42,6 +42,8 @@ public static class Scanner
             var full = Path.GetFullPath(input.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
             string rootName = Path.GetFileName(full);
             if (string.IsNullOrEmpty(rootName)) rootName = "root";
+            // As for the names below it: two such names that differ would still be stored as one.
+            if (HasUnpairedSurrogate(rootName)) { skipped.Add($"{full}: its name is not valid Unicode, left out"); continue; }
             string unique = rootName;
             for (int i = 2; !usedRoots.Add(unique); i++) unique = $"{rootName} ({i})";
 

@@ -9,13 +9,15 @@
     <IsAotCompatible>true</IsAotCompatible>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="ZstdSharp.Port" Version="0.8.8" />
+    <PackageReference Include="ZstdSharp.Port" Version="0.9.1" />
     <PackageReference Include="SharpCompress" Version="1.0.0" />
     <PackageReference Include="LZMA-SDK" Version="22.1.1" />
     <PackageReference Include="System.IO.Hashing" Version="10.0.15" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Osmium.Core.Tests" />
+    <!-- The command-line tests simulate the destination's free space (FreeSpace.Simulate). -->
+    <InternalsVisibleTo Include="Osmium.Cli.Tests" />
     <!-- The two executables write Core's part of the parity document (Serialization/CoreParity.cs). -->
     <InternalsVisibleTo Include="Osmium.App" />
     <InternalsVisibleTo Include="Osmium.Window" />

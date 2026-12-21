@@ -4,6 +4,9 @@ using Osmium.Core.IO;
 
 namespace Osmium.Core.Pipeline;
 
+/// <summary>A number or size too large (or too small) for a value.</summary>
+public sealed class ValueOutOfRangeException(string text) : FormatException($"'{text}': value out of range.");
+
 /// <summary>
 /// Immutable, ordered set of named integer parameters for one pipeline stage.
 /// Every parameter in Osmium is an integer (booleans are 0/1, enums are indices, sizes are bytes),
@@ -70,10 +73,15 @@ public sealed class ParamValues : IEquatable<ParamValues>
         var r = new BlobReader(blob);
         int n = r.Int(256);
         var d = new SortedDictionary<string, long>(StringComparer.Ordinal);
+        string? previous = null;
         for (int i = 0; i < n; i++)
         {
             string name = r.Str(64);
+            // The writer stores names once each, in ordinal order: any other order or a repeat is not its output.
+            if (previous is not null && string.CompareOrdinal(previous, name) >= 0)
+                throw new InvalidDataException($"Parameter '{name}' is out of order or repeated.");
             d[name] = r.I();
+            previous = name;
         }
         if (!r.End) throw new InvalidDataException("Trailing bytes in parameter blob.");
         return new ParamValues(d);
@@ -101,20 +109,23 @@ public sealed class ParamValues : IEquatable<ParamValues>
             int eq = part.IndexOf('=');
             if (eq <= 0) throw new FormatException($"Expected name=value but got '{part}'.");
             string name = part[..eq].Trim().ToLowerInvariant();
-            d[name] = ParseNumber(part[(eq + 1)..].Trim());
+            if (!d.TryAdd(name, ParseNumber(part[(eq + 1)..].Trim()))) throw new FormatException($"'{name}' is given twice.");
         }
         return new ParamValues(d);
     }
 
+    /// <summary>A whole number, a size with K, M or G (optionally followed by "iB" or "B"), a decimal with a dot, or
+    /// on/off. Spaces around the number and before its unit, and a leading '+', are allowed. The same under every
+    /// regional setting; a value too large for a number throws <see cref="ValueOutOfRangeException"/>.</summary>
     public static long ParseNumber(string s)
     {
-        if (s.Length == 0) throw new FormatException("Empty value.");
-        string lower = s.ToLowerInvariant();
+        string lower = s.Trim().ToLowerInvariant();
+        if (lower.Length == 0) throw new FormatException("Empty value.");
         if (lower is "true" or "on" or "yes") return 1;
         if (lower is "false" or "off" or "no") return 0;
         long mul = 1;
         string num = lower;
-        if (num.EndsWith("ib")) num = num[..^2];
+        if (num.EndsWith("ib", StringComparison.Ordinal)) num = num[..^2];
         else if (num.EndsWith('b')) num = num[..^1];
         char last = num.Length > 0 ? num[^1] : ' ';
         switch (last)
@@ -123,9 +134,23 @@ public sealed class ParamValues : IEquatable<ParamValues>
             case 'm': mul = 1L << 20; num = num[..^1]; break;
             case 'g': mul = 1L << 30; num = num[..^1]; break;
         }
-        if (num.Contains('.'))
-            return checked((long)Math.Round(double.Parse(num, CultureInfo.InvariantCulture) * mul));
-        return checked(long.Parse(num, NumberStyles.Integer, CultureInfo.InvariantCulture) * mul);
+        num = num.TrimEnd();
+        // A sign, then a digit or a dot and a digit.
+        int d = num.Length > 0 && num[0] is '+' or '-' ? 1 : 0;
+        if (d < num.Length && num[d] == '.') d++;
+        if (d >= num.Length || !char.IsAsciiDigit(num[d]))
+            throw new FormatException($"'{s}' is not a number or a size.");
+        try
+        {
+            if (num.Contains('.'))
+            {
+                double v = double.Parse(num, NumberStyles.Float, CultureInfo.InvariantCulture) * mul;
+                if (!double.IsFinite(v) || Math.Abs(v) >= 9.2e18) throw new ValueOutOfRangeException(s);
+                return (long)Math.Round(v);
+            }
+            return checked(long.Parse(num, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture) * mul);
+        }
+        catch (OverflowException) { throw new ValueOutOfRangeException(s); }
     }
 
     public static string FormatSize(long v)

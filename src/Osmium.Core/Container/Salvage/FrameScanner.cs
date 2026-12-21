@@ -343,6 +343,21 @@ internal sealed class FrameScanner
         return true;
     }
 
+    /// <summary>At most this many frames that do not check out (damaged or set aside), or one per 4 KiB of the file
+    /// when that is more, are listed by <see cref="ScanAll"/>; further ones are counted in <see cref="Unrecorded"/>
+    /// (each would take memory, and a file can hold millions of frame headers). Every intact frame is listed.</summary>
+    public int MaxNotIntactListed { get; init; } = 4096;
+
+    /// <summary>Frames found but not listed by the last <see cref="ScanAll"/> (<see cref="MaxNotIntactListed"/>).</summary>
+    public long Unrecorded { get; private set; }
+
+    /// <summary>Whether a block frame that failed authentication was found by the last <see cref="ScanAll"/>, listed or not.</summary>
+    public bool AnyFailedAuthentication { get; private set; }
+
+    /// <summary>Whether a frame that is not encrypted was found in an encrypted archive by the last <see cref="ScanAll"/>,
+    /// listed or not.</summary>
+    public bool AnyPlaintextInEncrypted { get; private set; }
+
     /// <summary>
     /// Scans from <paramref name="start"/> to the end of the file. A frame whose body verified is skipped as a whole
     /// (whatever it holds, e.g. another archive stored in it, is content). After a frame that did not verify, the scan
@@ -353,6 +368,9 @@ internal sealed class FrameScanner
     {
         var frames = new List<SalvageFrame>();
         long pos = start, claimedEnd = 0, claimant = -1;
+        long notIntact = 0, mayList = Math.Max(MaxNotIntactListed, _src.Length / 4096);
+        Unrecorded = 0;
+        AnyFailedAuthentication = AnyPlaintextInEncrypted = false;
         // Frames inside the bytes a damaged frame claims are checked within a budget. Honest damage puts few frames
         // there, but a crafted file can stack thousands whose claimed bodies all run to the end of the file, and
         // checking each would cost the whole rest of the file. Frames outside such bytes never overlap.
@@ -376,7 +394,10 @@ internal sealed class FrameScanner
                 Verify(f, fh.Flags);
                 if (f.EnclosingOffset is not null && !f.Intact) spent += _bytesChecked - before;
             }
-            frames.Add(f);
+            AnyFailedAuthentication |= f.FailedAuthentication && !f.IsIndex;
+            AnyPlaintextInEncrypted |= f.State == SalvageFrameState.Ignored && f.Problem == PlaintextInEncrypted;
+            if (!f.Intact && ++notIntact > mayList) Unrecorded++;
+            else frames.Add(f);
             bool plausible = fh.BodyLength >= 0 && fh.BodyLength <= MaxBody;
             long end = plausible ? Math.Min(_src.Length, fh.Offset + Osa.FrameHeaderSize + fh.BodyLength) : fh.Offset + 1;
             if (f.Intact) pos = end;
@@ -490,7 +511,6 @@ internal sealed class FrameScanner
 
     private void Accept(SalvageFrame f, in BodyPrefix p)
     {
-        f.Intact = true;
         f.RawHash = p.RawHash;
         f.PayloadHash = p.PayloadHash;
         f.PayloadLength = p.PayloadLength;
@@ -506,6 +526,8 @@ internal sealed class FrameScanner
             f.Reject(SalvageFrameState.Damaged, "invalid pipeline descriptor: " + ex.Message.TrimEnd('.'));
             return;
         }
+        // Intact only now: a frame whose descriptor cannot be read is damaged, and the scan looks for frames inside it.
+        f.Intact = true;
         f.Descriptor = d;
         f.RawSize = d.RawSize;
         if (d.NewerVersion is { } newer)
@@ -549,10 +571,12 @@ internal sealed class FrameScanner
     private byte[]? TryOpen(SalvageFrame f)
     {
         var body = _src.Read(f.Offset + Osa.FrameHeaderSize, (int)f.BodyLength);
-        _bytesChecked += body.Length;
         var key = Key!;
         foreach (var headerBytes in f.IsIndex ? [key.HeaderBytes, .. key.OtherHeaderBytes ?? []] : new[] { Array.Empty<byte>() })
         {
+            // Each attempt decrypts the whole body: each is charged, and Cancel works between them.
+            _ct.ThrowIfCancellationRequested();
+            _bytesChecked += body.Length;
             try
             {
                 var plain = key.Key.Open(key.ArchiveId, f.Number, body, headerBytes);
@@ -573,7 +597,18 @@ internal sealed class FrameScanner
     /// most 8 and at most <see cref="ConfirmBudget"/> bytes of bodies. True when one authenticates, false when some
     /// were tried and none did, null when there was nothing to try.
     /// </summary>
-    public bool? Authenticates(ArchiveKey key, byte[] archiveId)
+    public bool? Authenticates(ArchiveKey key, byte[] archiveId) => Authenticated(key, archiveId, 1) switch
+    {
+        null => null,
+        0 => false,
+        _ => true,
+    };
+
+    /// <summary>
+    /// How many block frames authenticate under a candidate key, counting up to <paramref name="enough"/>, tried as
+    /// <see cref="Authenticates"/> tries them; null when there was nothing to try.
+    /// </summary>
+    public int? Authenticated(ArchiveKey key, byte[] archiveId, int enough)
     {
         var usable = new List<FrameHeader>();
         long pos = 0;
@@ -584,22 +619,24 @@ internal sealed class FrameScanner
                 && fh.BodyLength >= 16 && fh.BodyLength <= Osa.MaxBlockBodyBytes && fh.BodyLength <= _src.Length - fh.Offset - Osa.FrameHeaderSize)
                 usable.Add(fh);
         }
-        int tried = 0;
+        int tried = 0, opened = 0;
         long spent = 0;
         foreach (var fh in usable.OrderBy(h => h.BodyLength).ThenBy(h => h.Offset))
         {
-            if (tried == 8 || spent + fh.BodyLength > ConfirmBudget) break;
+            if (opened == enough || tried == 8 || spent + fh.BodyLength > ConfirmBudget) break;
+            _ct.ThrowIfCancellationRequested();
             tried++;
             spent += fh.BodyLength;
+            _bytesChecked += fh.BodyLength;
             var body = _src.Read(fh.Offset + Osa.FrameHeaderSize, (int)fh.BodyLength);
             try
             {
                 key.Open(archiveId, fh.Number, body);
-                return true;
+                opened++;
             }
             catch (CorruptDataException) { }
         }
-        return tried == 0 ? null : false;
+        return tried == 0 ? null : opened;
     }
 
     /// <summary>

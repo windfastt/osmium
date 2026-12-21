@@ -136,28 +136,8 @@ public class Argon2idHeavyTests
         long available = info.TotalAvailableMemoryBytes;
         if (bytes > available / 2)
             Assert.Skip($"Needs {bytes >> 20:N0} MiB for the work area, more than half of the {available >> 20:N0} MiB this test run may use.");
-        if (FreeNow() is { } free && bytes + (1L << 30) > free)
+        if (FreeMemory.Now() is { } free && bytes + (1L << 30) > free)
             Assert.Skip($"Needs {bytes >> 20:N0} MiB for the work area and 1 GiB to spare, but only {free >> 20:N0} MiB are free on this machine now.");
-    }
-
-    /// <summary>Memory the machine can give now: MemAvailable on Linux (the runtime's memory load counts the page
-    /// cache there), the runtime's figure elsewhere; null when unknown.</summary>
-    private static long? FreeNow()
-    {
-        if (OperatingSystem.IsLinux())
-        {
-            try
-            {
-                foreach (var line in File.ReadLines("/proc/meminfo"))
-                    if (line.StartsWith("MemAvailable:", StringComparison.Ordinal))
-                        return long.Parse(line.Split(' ', StringSplitOptions.RemoveEmptyEntries)[1], System.Globalization.CultureInfo.InvariantCulture) * 1024;
-            }
-            catch (IOException) { }
-            return null;
-        }
-        var info = GC.GetGCMemoryInfo();
-        long free = info.TotalAvailableMemoryBytes - info.MemoryLoadBytes;
-        return free > 0 ? free : null;
     }
 
     [Theory]

@@ -3,7 +3,8 @@
     <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Version>0.1.1</Version>
+    <!-- The version being developed; a release build gets the version of its tag, which CI checks against this. -->
+    <Version>0.4.0-dev</Version>
     <Authors>Osmium contributors</Authors>
     <Product>Osmium</Product>
     <Copyright>Copyright (c) 2026 Osmium contributors</Copyright>
@@ -12,6 +13,9 @@
     <ContinuousIntegrationBuild Condition="'$(GITHUB_ACTIONS)' == 'true'">true</ContinuousIntegrationBuild>
     <InvariantGlobalization>false</InvariantGlobalization>
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
-    <NoWarn>$(NoWarn);CA1416</NoWarn>
+    <!-- CI fails on any warning, a known vulnerability in a direct or transitive package included; local builds only
+         report them. -->
+    <TreatWarningsAsErrors Condition="'$(GITHUB_ACTIONS)' == 'true'">true</TreatWarningsAsErrors>
+    <NuGetAuditMode>all</NuGetAuditMode>
   </PropertyGroup>
 </Project>

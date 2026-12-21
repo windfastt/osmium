@@ -55,7 +55,8 @@ worth keeping: it shrinks the chosen pipeline by 2–8 % per group.
   whose blocks are all intact are restored, everything else is reported, and nothing unverified is written as good.
 - **Smarter grouping:** similar files placed next to each other inside a solid block, and the faster decoder
   preferred when two candidates are within 0.1 %. Kept only where the benchmark folders show a gain.
-- **App:** settings that no longer revert changes made elsewhere, cluster keys that can be shown, pasted with
+- **App:** a new window and tray, compiled to native code, whose Archives page and Explorer menu open every format
+  Osmium reads; settings that no longer revert changes made elsewhere, cluster keys that can be shown, pasted with
   spaces or line breaks, and validated, keyboard and display fixes, an About screen, and an option (off by default)
   to move the originals to the Recycle Bin after a verified compression.
 - **Quality:** golden tests for every `cm` model set and every filter, planner tests with simulated trials, tests on

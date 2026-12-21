@@ -12,7 +12,7 @@ public abstract class SameLengthFilter : MethodBase
 
     public sealed override byte[] Encode(ReadOnlyMemory<byte> input, ParamValues p, CodecContext ctx)
     {
-        var output = Forward(input.Span, p);
+        var output = Forward(input.Span, p, ctx);
         ctx.Checkpoint(input.Length);
         return output;
     }
@@ -20,13 +20,28 @@ public abstract class SameLengthFilter : MethodBase
     public sealed override byte[] Decode(ReadOnlyMemory<byte> input, int outputLength, ParamValues p, CodecContext ctx)
     {
         if (input.Length != outputLength) throw new InvalidDataException($"{Name}: length mismatch.");
-        var output = Inverse(input.Span, p);
+        var output = Inverse(input.Span, p, ctx);
         ctx.Checkpoint(outputLength);
         return output;
     }
 
-    protected abstract byte[] Forward(ReadOnlySpan<byte> input, ParamValues p);
-    protected abstract byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p);
+    /// <param name="ctx">For the long loops: pause and cancel reach them through <see cref="Checkpoints"/>.</param>
+    protected abstract byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx);
+    protected abstract byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx);
+
+    /// <summary>A checkpoint every few MiB of a filter's loop: call <see cref="At"/> with the bytes done so far.</summary>
+    internal struct Checkpoints(CodecContext ctx)
+    {
+        public const int Stride = 4 << 20;
+        private long _next = Stride;
+
+        public void At(long done)
+        {
+            if (done < _next) return;
+            ctx.Checkpoint(done);
+            _next = done + Stride;
+        }
+    }
 }
 
 /// <summary>
@@ -44,8 +59,8 @@ public sealed class X86Filter : SameLengthFilter
     public override string DisplayName => "x86/x64 branch converter";
     public override string Description => "Converts relative CALL/JMP targets to absolute addresses so repeated calls look identical. For .exe/.dll (not .NET IL).";
 
-    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p) => Transform(input, true);
-    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p) => Transform(input, false);
+    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx) => Transform(input, true);
+    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx) => Transform(input, false);
 
     internal static byte[] Transform(ReadOnlySpan<byte> input, bool encode)
     {
@@ -86,8 +101,8 @@ public sealed class Arm64Filter : SameLengthFilter
     public override string DisplayName => "ARM64 branch converter";
     public override string Description => "Converts relative BL targets to absolute so repeated calls match. For ARM64 executables.";
 
-    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p) => Transform(input, true);
-    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p) => Transform(input, false);
+    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx) => Transform(input, true);
+    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx) => Transform(input, false);
 
     private static byte[] Transform(ReadOnlySpan<byte> input, bool encode)
     {
@@ -117,7 +132,7 @@ public sealed class DeltaFilter : SameLengthFilter
     public override string Description => "Stores differences between bytes that are 'stride' apart. Great for tables, raw audio, sensor logs.";
     public override IReadOnlyList<ParamDef> Params => Defs;
 
-    protected override byte[] Forward(ReadOnlySpan<byte> x, ParamValues p)
+    protected override byte[] Forward(ReadOnlySpan<byte> x, ParamValues p, CodecContext ctx)
     {
         int s = (int)Get(p, "stride");
         var y = new byte[x.Length];
@@ -125,7 +140,7 @@ public sealed class DeltaFilter : SameLengthFilter
         return y;
     }
 
-    protected override byte[] Inverse(ReadOnlySpan<byte> y, ParamValues p)
+    protected override byte[] Inverse(ReadOnlySpan<byte> y, ParamValues p, CodecContext ctx)
     {
         int s = (int)Get(p, "stride");
         var x = new byte[y.Length];
@@ -146,7 +161,7 @@ public sealed class TransposeFilter : SameLengthFilter
     public override string Description => "Groups the k-th byte of every record together. Helps numeric arrays, floats, UTF-16.";
     public override IReadOnlyList<ParamDef> Params => Defs;
 
-    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p)
+    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         int s = (int)Get(p, "stride");
         int m = input.Length / s;
@@ -158,7 +173,7 @@ public sealed class TransposeFilter : SameLengthFilter
         return o;
     }
 
-    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p)
+    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         int s = (int)Get(p, "stride");
         int m = input.Length / s;
@@ -233,7 +248,7 @@ public sealed class Pcm16Filter : SameLengthFilter
         return ((int)off, (int)(len / (2 * ch)), ch);
     }
 
-    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p)
+    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         var o = input.ToArray();
         var (start, frames, ch) = Region(input.Length, p, Get);
@@ -241,8 +256,10 @@ public sealed class Pcm16Filter : SameLengthFilter
         bool split = Get(p, "split") != 0;
         int count = frames * ch;
         var chans = Enumerable.Range(0, ch).Select(_ => new Channel(order)).ToArray();
+        var check = new Checkpoints(ctx);
         for (int i = 0; i < count; i++)
         {
+            check.At(2L * i);
             var c = chans[i % ch];
             int s = BinaryPrimitives.ReadInt16LittleEndian(input.Slice(start + 2 * i));
             int pred = c.Predict(out int p1);
@@ -255,7 +272,7 @@ public sealed class Pcm16Filter : SameLengthFilter
         return o;
     }
 
-    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p)
+    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         var o = input.ToArray();
         var (start, frames, ch) = Region(input.Length, p, Get);
@@ -263,8 +280,10 @@ public sealed class Pcm16Filter : SameLengthFilter
         bool split = Get(p, "split") != 0;
         int count = frames * ch;
         var chans = Enumerable.Range(0, ch).Select(_ => new Channel(order)).ToArray();
+        var check = new Checkpoints(ctx);
         for (int i = 0; i < count; i++)
         {
+            check.At(2L * i);
             var c = chans[i % ch];
             ushort z = split
                 ? (ushort)(input[start + i] | (input[start + count + i] << 8))
@@ -332,10 +351,12 @@ public sealed class Image2DFilter : SameLengthFilter
         return Med(v[idx - g.Bpp], v[idx - g.Stride], v[idx - g.Stride - g.Bpp]);
     }
 
-    private static void ColorTransform(byte[] d, Geo g, bool forward)
+    /// <summary>Subtract-green over the region, or its inverse. <paramref name="before"/> is the work done before this
+    /// pass, so the checkpoints count both passes as one running total. Returns the total after this pass.</summary>
+    private static long ColorTransform(byte[] d, Geo g, bool forward, ref Checkpoints check, long before)
     {
-        if (!g.Green) return;
-        for (int r = 0; r < g.Rows; r++)
+        if (!g.Green) return before;
+        for (int r = 0; r < g.Rows; r++, check.At(before + (long)r * g.Stride))
             for (int x = 0; x < g.Width; x++)
             {
                 int i = g.Offset + r * g.Stride + x * g.Bpp; // BGR(A)
@@ -343,15 +364,17 @@ public sealed class Image2DFilter : SameLengthFilter
                 d[i] = (byte)(forward ? d[i] - green : d[i] + green);
                 d[i + 2] = (byte)(forward ? d[i + 2] - green : d[i + 2] + green);
             }
+        return before + (long)g.Rows * g.Stride;
     }
 
-    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p)
+    protected override byte[] Forward(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         var g = Geometry(input.Length, p);
         var src = input.ToArray();
-        ColorTransform(src, g, forward: true);
+        var check = new Checkpoints(ctx);
+        long done = ColorTransform(src, g, forward: true, ref check, 0);
         var o = (byte[])src.Clone();
-        for (int r = 0; r < g.Rows; r++)
+        for (int r = 0; r < g.Rows; r++, check.At(done + (long)r * g.Stride))
             for (int x = 0; x < g.Width; x++)
                 for (int ch = 0; ch < g.Bpp; ch++)
                 {
@@ -361,18 +384,19 @@ public sealed class Image2DFilter : SameLengthFilter
         return o;
     }
 
-    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p)
+    protected override byte[] Inverse(ReadOnlySpan<byte> input, ParamValues p, CodecContext ctx)
     {
         var g = Geometry(input.Length, p);
         var o = input.ToArray();
-        for (int r = 0; r < g.Rows; r++)
+        var check = new Checkpoints(ctx);
+        for (int r = 0; r < g.Rows; r++, check.At((long)r * g.Stride))
             for (int x = 0; x < g.Width; x++)
                 for (int ch = 0; ch < g.Bpp; ch++)
                 {
                     int idx = g.Offset + r * g.Stride + x * g.Bpp + ch;
                     o[idx] = (byte)(input[idx] + Predict(o, g, r, x, ch));
                 }
-        ColorTransform(o, g, forward: false);
+        ColorTransform(o, g, forward: false, ref check, (long)g.Rows * g.Stride);
         return o;
     }
 }

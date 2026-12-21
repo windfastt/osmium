@@ -59,4 +59,21 @@ public class SettingValidationTests
         Assert.Equal("Osmium — idle\nNot lending this PC: the worker stopped", TrayText.Tooltip([], "Not lending this PC: the worker stopped"));
         Assert.True(TrayText.Tooltip([job], new string('w', 400)).Length <= TrayText.TooltipMax);
     }
+
+    [Fact]
+    public void TheTooltipWithAWarningNeverCutsAMarkerInTheJobName()
+    {
+        // Every character of the name becomes a marker: wherever the job line is cut, it must be between two of them.
+        var job = new JobSnapshot(Guid.NewGuid(), string.Concat(Enumerable.Repeat("\u202E\u0007\U000E0001", 40)), JobKind.Compress,
+            JobState.Running, "Compressing", 0.5, 1, 1, 2, TimeSpan.FromSeconds(3), null, null, null, null, DateTime.Now, []);
+        for (int n = 1; n <= 70; n++)
+        {
+            string warned = TrayText.Tooltip([job], new string('w', n));
+            Assert.True(warned.Length <= TrayText.TooltipMax, warned.Length.ToString());
+            string line = warned[..warned.IndexOf('\n')];
+            Assert.EndsWith("…", line);
+            string name = line[(line.IndexOf(": ", StringComparison.Ordinal) + 2)..^1];
+            Assert.Matches(@"^(<U\+202E>|\\u0007|<U\+E0001>)*$", name);
+        }
+    }
 }

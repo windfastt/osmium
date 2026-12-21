@@ -61,7 +61,7 @@ compressed in parallel; the mixed folder has no group over 32 MiB and is unchang
 
 ### Windows application folder — 124.0 MiB, 284 files
 
-Osmium's own self-contained win-x64 publish output: 273 DLLs (.NET ReadyToRun assemblies, which carry IL plus precompiled x64 code, and native runtime DLLs), 3 EXEs, 4 PDBs and 4 JSON files — the kind of payload an installer ships.
+Osmium 0.1.1's self-contained win-x64 publish output: 273 DLLs (.NET ReadyToRun assemblies, which carry IL plus precompiled x64 code, and native runtime DLLs), 3 EXEs, 4 PDBs and 4 JSON files — the kind of payload an installer ships.
 
 | Tool | Size (bytes) | Of original | vs `xz -9e` | Compress | Extract | Round trip |
 |---|---:|---:|---:|---:|---:|---|

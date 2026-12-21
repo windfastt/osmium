@@ -136,6 +136,7 @@ public sealed class OsaReader : IDisposable
         ArchiveKey? key = null;
         try
         {
+            Osmium.Core.Archives.ArchiveSources.OpenedOverride?.Invoke(path);
             long length = RandomAccess.GetLength(handle.Handle);
             var warnings = new List<string>();
             var (header, ft, usedSpareHeader) = ReadEnds(handle, length);
@@ -312,8 +313,8 @@ public sealed class OsaReader : IDisposable
     /// </summary>
     private static bool IsDamage(Exception e) =>
         e is InvalidDataException
-        || (e is IOException && e is not (NewerVersionException or ModifiedArchiveException or KdfMemoryLimitException or KdfCostException
-            or WeakProtectionException or EntryLimitException));
+        || (e is IOException && e is not (NewerVersionException or ModifiedArchiveException or UnprotectedDataException
+            or KdfMemoryLimitException or KdfCostException or WeakProtectionException or EntryLimitException));
 
     /// <summary>The open archive file. Every read goes through it, so that a test can make a range unreadable.</summary>
     private sealed class ArchiveFile(SafeFileHandle handle, Func<long, int, bool>? unreadable) : IDisposable

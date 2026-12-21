@@ -454,6 +454,34 @@ public class SalvageTests
     }
 
     [Fact]
+    public async Task APasswordTheDamagedCheckValueRefusesIsUsedWhenSeveralFramesAuthenticate()
+    {
+        using var t = new TempDir();
+        var path = await Build(t, Password);
+        var l = Read(path, Password);
+        var res = Salvage(t, Damage(t, path, b => Flip(b, 80, 1)), Password); // inside the verifier
+        // The blocks come back; the file list, which is authenticated together with the exact header, cannot.
+        Assert.Null(res.KeyProblem);
+        Assert.Equal(l.Blocks.Count, res.BlocksVerified);
+        Assert.Contains(res.Notes, n => n.Contains("did not match the check value"));
+    }
+
+    [Fact]
+    public async Task APasswordTheDamagedCheckValueRefusesIsNotUsedOnOneFrame()
+    {
+        using var t = new TempDir();
+        Directory.CreateDirectory(t.Sub("one"));
+        File.WriteAllText(Path.Combine(t.Sub("one"), "a.txt"), "a single block");
+        var path = await Compress(t.Sub("one"), t.Sub("one.osa"), Password);
+        using (var r = OsaReader.Open(path, () => Password)) Assert.Single(r.Blocks);
+        var res = Salvage(t, Damage(t, path, b => Flip(b, 80, 1)), Password);
+        Assert.Equal(2, res.ExitCode);
+        Assert.Equal(0, res.BlocksVerified);
+        Assert.Contains("did not match its check value", res.KeyProblem);
+        Assert.Empty(res.Written);
+    }
+
+    [Fact]
     public async Task DataPrependedToAnEncryptedArchiveIsSkipped()
     {
         using var t = new TempDir();
@@ -640,7 +668,7 @@ public class SalvageTests
                 Path = p, Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)], Hash = XxHash128.HashToUInt128(data),
             };
             w.Finish([Entry("../evil.txt"), Entry("ok/../../evil2.txt"), Entry("/abs.txt"), Entry("ok.txt"), Entry("sub/CON"),
-                new ArchiveEntry { Path = "../evil-dir", Kind = EntryKind.Directory }]);
+                new ArchiveEntry { Path = "../evil-dir", Kind = EntryKind.Directory }], ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
 
@@ -654,9 +682,9 @@ public class SalvageTests
     }
 
     /// <summary>An archive with no blocks whose index holds these raw bytes, framed and checksummed as a writer would.</summary>
-    private static string ArchiveWithIndex(TempDir t, byte[] rawIndex)
+    private static string ArchiveWithIndex(TempDir t, byte[] rawIndex, string creator = "crafted")
     {
-        var header = new ArchiveHeader { Creator = "crafted" };
+        var header = new ArchiveHeader { Creator = creator };
         var headerBytes = header.Serialize();
         var (desc, payload) = PipelineExecutor.Encode(PipelineSpec.Parse("store", MethodRegistry.Default), rawIndex, CodecContext.None);
         var prefix = new BlockBody(desc, BlockBody.Hash128(rawIndex), payload).SerializePrefix();
@@ -671,6 +699,18 @@ public class SalvageTests
         string path = t.Sub("crafted.osa");
         File.WriteAllBytes(path, [.. headerBytes, .. frameHeader, .. prefix, .. payload, .. footer]);
         return path;
+    }
+
+    [Fact]
+    public void AHeadersCreatorIsShownNoLongerThanOpeningTheArchiveShowsIt()
+    {
+        using var t = new TempDir();
+        var path = ArchiveWithIndex(t, new BlobWriter().U(ArchiveIndex.Version).U(0).U(0).U(0).ToArray(), new string('A', 100_000));
+
+        var res = Salvage(t, path);
+        Assert.NotNull(res.Creator);
+        Assert.True(res.Creator!.Length <= OsaReader.MaxCreatorBytes, $"creator of {res.Creator.Length} characters");
+        Assert.All(res.Summary(), l => Assert.True(l.Length < 1000, $"a summary line of {l.Length} characters"));
     }
 
     [Fact]
@@ -826,7 +866,7 @@ public class SalvageTests
             {
                 Path = $"copy{i:D2}.bin", Kind = EntryKind.File, Size = data.Length, Segments = [new Segment(frame, 0, data.Length)],
                 Hash = XxHash128.HashToUInt128(data),
-            }));
+            }), ct: TestContext.Current.CancellationToken);
             w.Commit(overwrite: false);
         }
 
@@ -1347,7 +1387,9 @@ public class SalvageTests
         {
             var scanner = new FrameScanner(src, MethodRegistry.Default, null, Ct);
             var frames = scanner.ScanAll(0);
-            Assert.Equal(20_000, frames.Count);
+            // Those not checked are set aside at once: past 4,096 that do not check out, they are counted, not listed.
+            Assert.Equal(20_000, frames.Count + scanner.Unrecorded);
+            Assert.True(scanner.Unrecorded > 0);
             Assert.All(frames, f => Assert.False(f.Intact));
             Assert.True(scanner.BytesChecked < (64L << 20) + 3L * bytes.Length, $"{scanner.BytesChecked:N0} bytes checked");
             Assert.Contains(frames, f => f.Problem!.StartsWith("not checked", StringComparison.Ordinal));

@@ -1,5 +1,5 @@
 /*
- * osmium_native: native LZMA and Zstandard encoders for Osmium (MIT).
+ * osmium_native: native LZMA and Zstandard encoders for Osmium (MITNC-1.0).
  *
  * A flat C interface with fixed-width types. Every function returns a status (OSN_OK or an OSN_E_* code) except the
  * three that return constants. Every parameter is checked before upstream code sees it; nothing is ever written
@@ -85,7 +85,7 @@ typedef int32_t (*osn_progress)(void* user, uint64_t input_done);
 
 OSN_API int32_t     osn_abi(void);
 OSN_API const char* osn_generation(void);   /* e.g. "native-1" */
-OSN_API const char* osn_versions(void);     /* e.g. "lzma-sdk 26.06; zstd 1.5.7" */
+OSN_API const char* osn_versions(void);     /* e.g. "lzma-sdk 26.06; zstd 1.6.0" */
 
 /* Largest output of an n-byte input: LZMA n + n/3 + 128, Zstandard ZSTD_compressBound(n). OSN_E_PARAM when n is
  * above OSN_MAX_INPUT or bound is NULL. */

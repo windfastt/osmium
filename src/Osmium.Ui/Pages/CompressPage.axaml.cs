@@ -306,7 +306,8 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         UpdateButtons();
     }
 
-    private void Clear()
+    /// <summary>Empties the list (its Clear command; also the self-test between its jobs).</summary>
+    internal void Clear()
     {
         _analyzeCts?.Cancel();
         _sizeCts?.Cancel();
@@ -481,18 +482,20 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
         return rules;
     }
 
-    /// <summary>Analyzes the listed files (at most eight at a time, like the planner); Clear, Remove, leaving the page or
-    /// a new analysis stop it, and results for files no longer listed are dropped. Completes once the result is shown.</summary>
+    /// <summary>Analyzes the listed files, as many at a time as the job's planner (<see cref="CompressPreview.AnalysisDegree"/>);
+    /// Clear, Remove, leaving the page or a new analysis stop it, and results for files no longer listed are dropped.
+    /// Completes once the result is shown.</summary>
     public async Task AnalyzeAsync()
     {
         _analyzeCts?.Cancel();
         var cts = _analyzeCts = new CancellationTokenSource();
         var ct = cts.Token;
         var files = _rows.Where(r => !r.IsFolder).Select(r => r.Path).ToList();
+        int degree = CompressPreview.AnalysisDegree(Host.Settings.Current);
         var results = new System.Collections.Concurrent.ConcurrentDictionary<string, FileAnalysis>(StringComparer.OrdinalIgnoreCase);
         try
         {
-            await Parallel.ForEachAsync(files, new ParallelOptions { MaxDegreeOfParallelism = Math.Min(8, Environment.ProcessorCount), CancellationToken = ct },
+            await Parallel.ForEachAsync(files, new ParallelOptions { MaxDegreeOfParallelism = degree, CancellationToken = ct },
                 (f, c) =>
                 {
                     try { results[f] = Sniffer.Analyze(f, 16); }
@@ -720,13 +723,7 @@ public partial class CompressPage : UserControl, IFileDropTarget, IUnsavedChange
     }
 
     /// <summary>Shows a file or folder selected in Explorer.</summary>
-    private static void Reveal(string path)
-    {
-        if (!OperatingSystem.IsWindows()) return;
-        string explorer = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe");
-        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(explorer) { Arguments = $"/select,\"{path}\"", UseShellExecute = false }); }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { AppLog.Warn("Explorer could not be opened: " + e.Message); }
-    }
+    private static void Reveal(string path) => ShellStart.ShowInExplorer(path);
 }
 
 /// <summary>The profile: a ghost button that names the chosen profile and opens a menu of them (one checked). Its

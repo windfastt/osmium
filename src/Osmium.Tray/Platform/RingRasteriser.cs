@@ -1,10 +1,12 @@
+using Osmium.Desktop.Theming;
+
 namespace Osmium.Tray.Platform;
 
 /// <summary>
 /// Draws the notification-area icon's job-progress frames without GDI+: an anti-aliased ring (a track, and the done part
 /// clockwise from the top) around a small dense square, into 32-bit premultiplied BGRA pixels at the icon size for the
-/// taskbar's DPI. The colours follow today's frames: running blue, paused amber, failed red; the track and the square
-/// follow the taskbar's light or dark colour.
+/// taskbar's DPI. The done part is Live while a job runs, Warning while it is paused and Danger when it failed; the
+/// track and the square follow the taskbar's light or dark colour.
 /// </summary>
 public static class RingRasteriser
 {
@@ -19,7 +21,7 @@ public static class RingRasteriser
         bucket = Math.Clamp(bucket, 0, Steps);
         var pixels = new uint[size * size];
         uint track = lightTaskbar ? Argb(70, 0, 0, 0) : Argb(90, 255, 255, 255);
-        uint fill = failed ? Argb(255, 232, 70, 60) : paused ? Argb(255, 240, 170, 40) : Argb(255, 40, 170, 230);
+        uint fill = Token(failed ? ColorToken.Danger : paused ? ColorToken.Warning : ColorToken.Live, dark: !lightTaskbar);
         uint core = lightTaskbar ? Argb(255, 58, 42, 150) : Argb(255, 220, 228, 255);
         double pen = Math.Max(2.0, size / 7.0);
         double c = size / 2.0;
@@ -50,6 +52,14 @@ public static class RingRasteriser
                 pixels[y * size + x] = p;
             }
         return pixels;
+    }
+
+    /// <summary>The ring's colour for a state: running Live, paused Warning, failed Danger, from the product's tokens for
+    /// the taskbar's light or dark colours.</summary>
+    public static uint Token(ColorToken token, bool dark)
+    {
+        uint rgb = (uint)ColorTokens.Get(token, dark);
+        return Argb(255, (int)(rgb >> 16) & 0xFF, (int)(rgb >> 8) & 0xFF, (int)rgb & 0xFF);
     }
 
     /// <summary>A straight colour as premultiplied 0xAARRGGBB.</summary>

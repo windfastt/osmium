@@ -22,6 +22,22 @@ public class LinkTests
     private static LinkMessage Ask(TrayRig rig, LinkMessage request) => rig.Loop.Run(() => rig.Window.RequestAsync(request));
 
     [Fact]
+    public void TheWindowsOwnLinesComeBackToItMarkedAsTheWindows()
+    {
+        using var rig = Linked();
+        rig.Loop.Advance(TimeSpan.FromSeconds(2)); // the timers stop once nothing needs them
+        string marker = "line " + Guid.NewGuid().ToString("N");
+        rig.Loop.Run(async () => { await rig.Window.SendAsync(new WindowLog([new LogEntry(DateTime.Now, "warn", marker)])); return true; });
+        rig.Until(() =>
+        {
+            rig.Loop.Advance(TimeSpan.FromMilliseconds(100));
+            return rig.Window.Received.OfType<LogAppended>().SelectMany(a => a.Entries).Any(e => e.Message == "window: " + marker && e.Level == "warn");
+        }, "the line back from the tray's log");
+        rig.Loop.Advance(TimeSpan.FromSeconds(2));
+        Assert.False(rig.Host.TimersRunning); // and the timers stop again once it is sent
+    }
+
+    [Fact]
     public void TheWholeStateIsSentOnConnectPartByPart()
     {
         using var rig = Linked();
@@ -241,6 +257,84 @@ public class LinkTests
         Assert.True(first.Completed());
         Assert.False(second.Completed());
         Assert.Equal(["ask First?", "ask Second?"], rig.Window.Requests.Where(r => r.StartsWith("ask", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public void RulesAndKeyRefusalsArriveAsRefusalsAndASavedRulesFileIsAnnounced()
+    {
+        using var rig = Linked();
+        // A rules file too large to edit: a refusal with the reason, never an empty document.
+        Directory.CreateDirectory(Path.GetDirectoryName(Desktop.Settings.AppPaths.RulesFile)!);
+        try
+        {
+            using (var f = new FileStream(Desktop.Settings.AppPaths.RulesFile, FileMode.Create)) f.SetLength(LinkProtocol.MaxMessage);
+            Assert.Contains("too large", Assert.IsType<Failed>(Ask(rig, new LoadRules())).Reason, StringComparison.Ordinal);
+            // A document the rules reader refuses gets an answer (never a window left waiting).
+            Assert.IsType<Failed>(Ask(rig, new SaveRules("{ \"rules\": [ { \"match\": 5 } ] ")));
+            Assert.IsType<Failed>(Ask(rig, new SaveRules("not json")));
+            // An invalid cluster key is refused with its reason.
+            Assert.IsType<Failed>(Ask(rig, new SaveClusterKey("not a key")));
+            // A saved rules file is announced to the window.
+            Assert.IsType<Done>(Ask(rig, new SaveRules(new Core.Planning.RuleSet().ToJson())));
+            rig.Until(() => rig.Window.Received.OfType<RulesChanged>().Any(), "the rules-changed message");
+        }
+        finally { File.Delete(Desktop.Settings.AppPaths.RulesFile); }
+    }
+
+    [Fact]
+    public void SelfTestRequestsAreRefusedOutsideASelfTestRun()
+    {
+        using var rig = Linked();
+        bool called = false;
+        rig.Host.SelfTestHandler = _ => { called = true; return new Done(); };
+        Assert.IsType<Failed>(Ask(rig, new SelfTestRequest("shoot-tray-menu", "tray-menu.png")));
+        Assert.IsType<Failed>(Ask(rig, new SelfTestRequest("hand-over", "0")));
+        Assert.False(called);
+    }
+
+    [Fact]
+    public void TheTrayChecksOfASelfTestRunReportEachPath()
+    {
+        var lines = new List<string>();
+        SelfTest.TraySteps.Line = lines.Add;
+        try
+        {
+            string dir = Path.Combine(AppContext.BaseDirectory, "test-work", "tray-steps-" + Guid.NewGuid().ToString("N")[..6]);
+            Directory.CreateDirectory(dir);
+            string there = Path.Combine(dir, "there.txt"), gone = Path.Combine(dir, "gone.txt");
+            File.WriteAllText(there, "x");
+            Assert.True(SelfTest.TraySteps.Run($"ExpectFilesExist: {there}"));
+            Assert.True(SelfTest.TraySteps.Run($"ExpectFilesGone: {gone}"));
+            Assert.True(SelfTest.TraySteps.Run($"ExpectFilesExist: {there}|{gone}"));
+            Assert.True(SelfTest.TraySteps.Run("KillWindowWithPendingQuestion: 0f8fad5b-d9cb-469f-a165-70867728950e"));
+            Assert.False(SelfTest.TraySteps.Run("NoSuchCheck: x"));
+            Assert.StartsWith("ok", lines[0], StringComparison.Ordinal);
+            Assert.StartsWith("ok", lines[1], StringComparison.Ordinal);
+            Assert.StartsWith("FAIL", lines[2], StringComparison.Ordinal);
+            Assert.StartsWith("skip", lines[3], StringComparison.Ordinal); // no window process runs here
+            Assert.StartsWith("FAIL", lines[4], StringComparison.Ordinal);
+            Directory.Delete(dir, recursive: true);
+        }
+        finally { SelfTest.TraySteps.Line = null; }
+    }
+
+    [Fact]
+    public void ASelfTestRunNamesItsOutputAndTheme()
+    {
+        var cmd = Desktop.Shell.AppCommand.Parse(["--selftest-ui", "out", "dark"]);
+        Assert.Equal(("selftest", "out"), (cmd.Kind, cmd.Arg));
+        Assert.Equal(["dark"], cmd.Paths!);
+        Assert.Null(Desktop.Shell.AppCommand.Parse(["--selftest-ui", "out"]).Paths);
+    }
+
+    [Fact]
+    public void ExitNamesTheWindowsRunningOperations()
+    {
+        var window = new RecordingWindow { RunningOperations = ["Lab run"] };
+        using var rig = new TrayRig(window: window);
+        window.Answers.Enqueue(false);
+        Assert.False(rig.Loop.Run(() => rig.Host.ExitAppAsync(confirm: true)));
+        Assert.Contains("Lab run is still running. Exiting stops it.", window.Requests[^1], StringComparison.Ordinal);
     }
 
     [Fact]

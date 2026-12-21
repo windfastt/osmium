@@ -8,7 +8,7 @@ namespace Osmium.Cli.Tests;
 [Collection(ConsoleCollection.Name)]
 public sealed class EncoderOptionTests : IDisposable
 {
-    private readonly string _dir = Path.Combine(Path.GetTempPath(), "osmium-enc-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _dir = TestFolder.Create("osmium-enc-");
     private readonly List<(EncoderMode Mode, string? Reason)> _configured = [];
     private readonly Action<EncoderMode, string?> _real = Cli.ConfigureEncoders;
 
@@ -22,7 +22,7 @@ public sealed class EncoderOptionTests : IDisposable
     public void Dispose()
     {
         Cli.ConfigureEncoders = _real;
-        try { Directory.Delete(_dir, true); } catch (IOException) { }
+        TestFolder.Delete(_dir);
     }
 
     private string P(params string[] parts) => Path.Combine([_dir, .. parts]);

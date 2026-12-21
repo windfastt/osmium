@@ -1,3 +1,4 @@
+using System.IO;
 namespace Osmium.Ui.UiaProbe;
 
 /// <summary>An element of the automation tree as the probe sees it: its name, control type, patterns and children.</summary>
@@ -42,7 +43,7 @@ public sealed class ProbeContext(ProbeElement root, TextWriter output)
     }
 }
 
-/// <summary>The probe's run: the shell and kit checks, then each page's scenario.</summary>
+/// <summary>The probe's run: the shell and kit checks, and each page's scenario on the window that page's run leaves.</summary>
 public static partial class Probe
 {
     /// <summary>The Archives page's scenario.</summary>
@@ -51,19 +52,4 @@ public static partial class Probe
     static partial void CompressScenario(ProbeContext ctx);
     /// <summary>The other pages' scenarios.</summary>
     static partial void PagesScenario(ProbeContext ctx);
-
-    /// <summary>Does nothing yet; the walk of the published app comes with the accessibility checks.</summary>
-    public static int Main(string[] args)
-    {
-        _ = args;
-        return 0;
-    }
-
-    /// <summary>Runs the page scenarios on <paramref name="ctx"/>.</summary>
-    internal static void RunScenarios(ProbeContext ctx)
-    {
-        ArchivesScenario(ctx);
-        CompressScenario(ctx);
-        PagesScenario(ctx);
-    }
 }

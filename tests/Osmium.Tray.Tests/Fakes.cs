@@ -279,14 +279,14 @@ internal sealed class TrayRig : IDisposable
     public TrayHost Host { get; }
     public string Folder { get; } = Work.NewFolder();
 
-    public TrayRig(Action<OsmiumSettings>? configure = null, AppCommand? command = null, IWindow? window = null, LinkMode mode = LinkMode.Normal)
+    public TrayRig(Action<OsmiumSettings>? configure = null, AppCommand? command = null, IWindow? window = null, LinkMode mode = LinkMode.Normal,
+        Func<string, SettingsStore>? store = null)
     {
         Starter = new FakeStarter(Listener);
         Launcher = new WindowLauncher(Loop, Starter, Listener, mode);
         var settings = new OsmiumSettings();
         configure?.Invoke(settings);
-        var store = new SettingsStore(Path.Combine(Folder, "settings.json"));
-        Host = new TrayHost(store, settings, command ?? new AppCommand("tray"), null, new TrayParts(Loop, Icon, Platform), _ => window ?? Launcher);
+        Host = new TrayHost(store?.Invoke(Folder) ?? new SettingsStore(Path.Combine(Folder, "settings.json")), settings, command ?? new AppCommand("tray"), null, new TrayParts(Loop, Icon, Platform), _ => window ?? Launcher);
         if (window is null) Launcher.Attach(Host);
         Loop.Post(Host.Start);
         Loop.Pump();
@@ -303,6 +303,6 @@ internal sealed class TrayRig : IDisposable
     public void Dispose()
     {
         Host.Dispose();
-        try { Directory.Delete(Folder, recursive: true); } catch (IOException) { }
+        TestFolder.Delete(Folder);
     }
 }

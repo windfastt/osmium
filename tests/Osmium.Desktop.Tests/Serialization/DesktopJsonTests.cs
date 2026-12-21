@@ -77,6 +77,7 @@ public class DesktopJsonTests
             new SettingsStore(back).Save(s);
 
             var before = JsonSerializer.Deserialize<OsmiumSettings>(Settings011, ReflectionSettings)!;
+            SettingsNormalizer.Normalize(before); // out-of-range numbers are clamped on load
             Assert.Equal(JsonSerializer.Serialize(before, ReflectionSettings), File.ReadAllText(back));
             Assert.Contains("\"zFuture\": 1.0e3", File.ReadAllText(back), StringComparison.Ordinal);
             Assert.Contains("\"outputFolder\": \"D:\\\\Archives\\\\\\u00DCn\\u00EFc\\u00F8d\\u00E9 \\u003C\\u0026\\u003E \\u0027q\\u0027 \\u0022dq\\u0022 \\t tab\"",
@@ -103,7 +104,9 @@ public class DesktopJsonTests
         string a = JsonSerializer.Serialize(generated, DesktopSettingsJson.Default.OsmiumSettings);
         Assert.Equal(JsonSerializer.Serialize(reflected, ReflectionSettings), a);
         Assert.Equal(JsonSerializer.Serialize(generated, ReflectionSettings), a);
-        Assert.Equal(a, JsonSerializer.Serialize(generated.Clone(), SettingsStore.Json));
+        // A clone is repaired as a load is.
+        SettingsNormalizer.Normalize(reflected);
+        Assert.Equal(JsonSerializer.Serialize(reflected, ReflectionSettings), JsonSerializer.Serialize(generated.Clone(), SettingsStore.Json));
     }
 
     [Fact]
@@ -131,22 +134,21 @@ public class DesktopJsonTests
     }
 
     [Theory]
-    [InlineData("""{ "general": { "theme": "Purple" } }""")]
-    [InlineData("""{ "compression": { "profile": "" } }""")]
-    [InlineData("""{ "general": { "theme": true } }""")]
-    public void AnUnknownEnumNameFailsAsBefore(string json)
+    [InlineData("""{ "general": { "theme": "Purple" } }""", "Theme")]
+    [InlineData("""{ "compression": { "profile": "" } }""", "Default profile")]
+    [InlineData("""{ "general": { "theme": null } }""", "Theme")]
+    [InlineData("""{ "performance": { "priority": 99 } }""", "Process priority")]
+    [InlineData("""{ "performance": { "priority": -1.5 } }""", "Process priority")]
+    public void AnEnumValueThisVersionDoesNotKnowTakesTheDefaultAndIsReported(string json, string label)
     {
-        var before = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<OsmiumSettings>(json, ReflectionSettings));
-        var now = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, DesktopSettingsJson.Default.OsmiumSettings));
-        Assert.Equal(before.Message, now.Message);
-
-        string path = Temp("settings-bad");
+        string path = Temp("settings-newer");
         try
         {
             File.WriteAllText(path, json);
             var store = new SettingsStore(path);
             Assert.Equal(JsonSerializer.Serialize(new OsmiumSettings(), ReflectionSettings), JsonSerializer.Serialize(store.Load(), SettingsStore.Json));
-            Assert.Equal(before.Message, store.LastError);
+            Assert.Null(store.LastError);
+            Assert.StartsWith(label + ":", Assert.Single(store.Warnings), StringComparison.Ordinal);
         }
         finally
         {
@@ -154,22 +156,22 @@ public class DesktopJsonTests
         }
     }
 
-    [Theory]
-    [InlineData("""{ "performance": { "priority": "Normal, Idle" } }""")]
-    [InlineData("""{ "performance": { "priority": " belownormal " } }""")]
-    [InlineData("""{ "performance": { "priority": "2" } }""")]
-    [InlineData("""{ "performance": { "priority": 99 } }""")]
-    [InlineData("""{ "performance": { "priority": -1.5 } }""")]
-    [InlineData("""{ "general": { "theme": null } }""")]
-    public void OddEnumValuesAreReadAsBefore(string json)
+    [Fact]
+    public void AnEnumWrittenAsSomethingElseIsStillDamage()
     {
-        static string Outcome(Func<OsmiumSettings?> read, JsonSerializerOptions write)
-        {
-            try { return JsonSerializer.Serialize(read(), write); }
-            catch (JsonException e) { return "error: " + e.Message; }
-        }
-        Assert.Equal(Outcome(() => JsonSerializer.Deserialize<OsmiumSettings>(json, ReflectionSettings), ReflectionSettings),
-            Outcome(() => JsonSerializer.Deserialize(json, DesktopSettingsJson.Default.OsmiumSettings), SettingsStore.Json));
+        const string json = """{ "general": { "theme": true } }""";
+        Assert.Throws<JsonException>(() => JsonSerializer.Deserialize(json, DesktopSettingsJson.Default.OsmiumSettings));
+    }
+
+    [Theory]
+    [InlineData("""{ "performance": { "priority": "Normal, Idle" } }""", PriorityLevel.Normal)]
+    [InlineData("""{ "performance": { "priority": " belownormal " } }""", PriorityLevel.BelowNormal)]
+    [InlineData("""{ "performance": { "priority": "2" } }""", PriorityLevel.Normal)]
+    [InlineData("""{ "performance": { "priority": "idle" } }""", PriorityLevel.Idle)]
+    public void OddButKnownEnumValuesAreReadAsBefore(string json, PriorityLevel expected)
+    {
+        Assert.Equal(expected, JsonSerializer.Deserialize<OsmiumSettings>(json, ReflectionSettings)!.Performance.Priority);
+        Assert.Equal(expected, JsonSerializer.Deserialize(json, DesktopSettingsJson.Default.OsmiumSettings)!.Performance.Priority);
     }
 
     // ------------------------------------------------------------------ history.json

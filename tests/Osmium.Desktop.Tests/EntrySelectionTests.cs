@@ -9,14 +9,13 @@ namespace Osmium.Desktop.Tests;
 public sealed class EntrySelectionTests : IDisposable
 {
     private static CancellationToken Ct => TestContext.Current.CancellationToken;
-    private readonly string _root = Path.Combine(Path.GetTempPath(), "osm-selection-" + Guid.NewGuid().ToString("N")[..8]);
+    private readonly string _root = TestFolder.Create("osm-selection-");
 
     public EntrySelectionTests() => Directory.CreateDirectory(_root);
 
     public void Dispose()
     {
-        try { Directory.Delete(_root, recursive: true); }
-        catch (IOException) { }
+        TestFolder.Delete(_root);
     }
 
     [Fact]

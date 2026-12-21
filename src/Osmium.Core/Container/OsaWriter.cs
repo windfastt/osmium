@@ -108,14 +108,17 @@ public sealed class OsaWriter : IDisposable
 
     /// <summary>
     /// Checks the options (an empty password or text that cannot be stored: <see cref="ArgumentException"/>; key
-    /// derivation outside the limits or below the minimum, or needing more memory than this PC has or than
+    /// derivation outside the limits, below the minimum or above the work of the strongest preset, or needing more
+    /// memory than this PC has or than
     /// <see cref="OsaWriterOptions.KdfMemoryLimit"/>: refused), derives the key, and only then creates the temporary file.
     /// </summary>
     public OsaWriter(string finalPath, OsaWriterOptions? options = null)
     {
         _options = options ?? new OsaWriterOptions();
         FinalPath = Path.GetFullPath(finalPath);
-        TempPath = FinalPath + ".partial-" + Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+        // Named as extraction names its part files: the archive's name is cut short (whole characters) so that the
+        // temporary name fits the 255 characters a file name may have.
+        TempPath = Extractor.PartName(FinalPath, ".partial-", 4);
         if (_options.TestFixedArchiveId is { Length: not 16 }) throw new ArgumentException("An archive id is 16 bytes.", nameof(options));
         if (_options.TestFixedSalt is { Length: not 32 }) throw new ArgumentException("A salt is 32 bytes.", nameof(options));
         if (_options.TestFixedSalt is not null && !string.IsNullOrEmpty(_options.Password) && !_options.TestFixedSaltAcknowledged)
@@ -175,6 +178,9 @@ public sealed class OsaWriter : IDisposable
 
     /// <summary>The header as written (its EncryptionInfo, archive id and bytes).</summary>
     internal ArchiveHeader Header => _header;
+
+    /// <summary>How many times <see cref="Finish"/> compressed the file list (tests: once).</summary>
+    internal int IndexEncodes { get; private set; }
 
     /// <summary>Frames sealed so far (tests).</summary>
     internal int Seals => Volatile.Read(ref _seals);
@@ -268,8 +274,12 @@ public sealed class OsaWriter : IDisposable
     /// Writes the index frame and footer and flushes to disk. With spare copies (<see cref="OsaWriterOptions.SpareCopies"/>)
     /// the index frame is written twice, with the header copy between the two (FORMAT §4.1): the first copy's offset is
     /// in the index (<see cref="ArchiveIndex.SparesKey"/>), so the index is sealed once and both copies are the same bytes.
+    /// <paramref name="ct"/> and <paramref name="gate"/> are the job's: compressing a large file list takes a while, and
+    /// Pause and Cancel work during it as they do while blocks are compressed. A cancelled Finish throws
+    /// <see cref="OperationCanceledException"/> and the writer fails, as after any other error.
     /// </summary>
-    public void Finish(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata = null, MethodRegistry? registry = null)
+    public void Finish(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata = null, MethodRegistry? registry = null,
+        CancellationToken ct = default, PauseGate? gate = null)
     {
         registry ??= MethodRegistry.Default;
         lock (_lock)
@@ -278,7 +288,7 @@ public sealed class OsaWriter : IDisposable
             if (_finished) throw new InvalidOperationException("Archive already finished.");
             try
             {
-                FinishLocked(entries, metadata, registry);
+                FinishLocked(entries, metadata, registry, new CodecContext { Token = ct, Gate = gate });
             }
             catch
             {
@@ -288,14 +298,17 @@ public sealed class OsaWriter : IDisposable
         }
     }
 
-    private void FinishLocked(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata, MethodRegistry registry)
+    private void FinishLocked(IEnumerable<ArchiveEntry> entries, IReadOnlyDictionary<string, byte[]>? metadata, MethodRegistry registry, CodecContext ctx)
     {
+        ctx.Checkpoint(0);
         var index = new ArchiveIndex();
         index.Blocks.AddRange(_blocks);
         index.Entries.AddRange(entries);
         foreach (var e in index.Entries)
             foreach (var s in e.Segments)
-                if (s.Frame < 0 || s.Frame >= _blocks.Count || s.Offset + s.Length > _blocks[s.Frame].RawSize)
+                // As the reader checks it: unsigned, so that a negative or huge offset or length cannot wrap around.
+                if (s.Frame < 0 || s.Frame >= _blocks.Count || s.Offset < 0 || s.Length < 0
+                    || (ulong)s.Offset > (ulong)_blocks[s.Frame].RawSize || (ulong)s.Length > (ulong)(_blocks[s.Frame].RawSize - s.Offset))
                     throw new InvalidOperationException($"Entry '{e.Path}' references an invalid block region.");
         if (metadata is not null) foreach (var kv in metadata) index.Metadata[kv.Key] = kv.Value;
         // The writer owns the creator, as it owns the spares key: one source, in every archive.
@@ -309,34 +322,34 @@ public sealed class OsaWriter : IDisposable
         };
         var spec = PipelineSpec.Parse(_options.IndexPipeline, registry);
         // The writer owns the spares key: it says where this archive's spare copy is, or that it has none.
-        (byte[] Prefix, byte[] Payload) Encode(bool withSpares)
-        {
-            if (withSpares) index.Metadata[ArchiveIndex.SparesKey] = SpareCopies.OffsetValue(spareOffset);
-            else index.Metadata.Remove(ArchiveIndex.SparesKey);
-            var raw = index.Serialize();
-            var (desc, payload) = PipelineExecutor.Encode(spec, raw, CodecContext.None);
-            return (new BlockBody(desc, BlockBody.Hash128(raw), payload).SerializePrefix(), payload);
-        }
-        // The plaintext body of the index frame: exact, or padded to the Padmé length in Argon2id archives.
-        long PlainLength(byte[] prefix, byte[] payload) =>
-            PadsIndex ? BlockBody.PaddedLength(prefix.Length + payload.Length) : prefix.Length + payload.Length;
-        var (prefix, payload) = Encode(spares);
-        // Auto: only where the copy costs little next to the data. The frame's length is known before it is sealed
-        // (the padding is fixed by the length, and the tag adds 16 bytes), so the index is never sealed twice.
-        long frameLength = Osa.FrameHeaderSize + PlainLength(prefix, payload) + (_key is null ? 0 : 16);
-        if (spares && _options.SpareCopies == SpareCopyPolicy.Auto && frameLength * SpareCopies.MaxIndexShare > blockFrames)
+        if (spares) index.Metadata[ArchiveIndex.SparesKey] = SpareCopies.OffsetValue(spareOffset);
+        else index.Metadata.Remove(ArchiveIndex.SparesKey);
+        var raw = index.Serialize();
+        // Auto: only where the copy costs little next to the data, judged from the file list before it is compressed
+        // (FORMAT §4.1), so that it is compressed once either way.
+        if (spares && _options.SpareCopies == SpareCopyPolicy.Auto
+            && SpareCopies.IndexFrameEstimate(raw.Length, _key is not null, PadsIndex) * SpareCopies.MaxIndexShare > blockFrames)
         {
             spares = false;
-            (prefix, payload) = Encode(false);
-            frameLength = Osa.FrameHeaderSize + PlainLength(prefix, payload) + (_key is null ? 0 : 16);
+            index.Metadata.Remove(ArchiveIndex.SparesKey);
+            raw = index.Serialize();
         }
+        ctx.Checkpoint(0);
+        IndexEncodes++;
+        var (desc, encoded) = PipelineExecutor.Encode(spec, raw, ctx);
+        byte[] prefix = new BlockBody(desc, BlockBody.Hash128(raw), encoded).SerializePrefix(), payload = encoded;
+        // The plaintext body of the index frame: exact, or padded to the Padmé length in Argon2id archives. The frame's
+        // length is known before it is sealed (the padding is fixed by the length, and the tag adds 16 bytes).
+        long plainLength = PadsIndex ? BlockBody.PaddedLength(prefix.Length + payload.Length) : prefix.Length + payload.Length;
+        long frameLength = Osa.FrameHeaderSize + plainLength + (_key is null ? 0 : 16);
         // Readers refuse a larger index frame before they read it (256 MiB with Argon2id, the bound of any frame
         // otherwise); nothing is sealed or written then.
         long maxIndexFrame = PadsIndex ? _options.MaxIndexFrame : Osa.MaxFrameBytes;
         if (frameLength > maxIndexFrame)
             throw new IOException($"The file list of this archive is too large (more than {SizeText.Format(maxIndexFrame)} compressed).");
+        ctx.Checkpoint(0); // the last moment to stop: nothing of the end of the archive is written yet
         // Sealed once: the spare copy repeats the same ciphertext, so no plaintext is encrypted twice.
-        var (fh, sealedBody, bodyLen) = BuildFrame(Osa.IndexFrameNumber, Osa.FrameFlagIndex, prefix, payload, PlainLength(prefix, payload));
+        var (fh, sealedBody, bodyLen) = BuildFrame(Osa.IndexFrameNumber, Osa.FrameFlagIndex, prefix, payload, plainLength);
         void WriteIndexFrame()
         {
             Write(fh);

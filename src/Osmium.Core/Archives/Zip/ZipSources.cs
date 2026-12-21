@@ -176,6 +176,7 @@ internal static partial class ZipSources
     [LibraryImport("libc", SetLastError = true)]
     private static partial int open([MarshalAs(UnmanagedType.LPUTF8Str)] string path, int flags);
 
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     [LibraryImport("kernel32.dll", StringMarshalling = StringMarshalling.Utf16, SetLastError = true)]
     private static partial SafeFileHandle CreateFileW(string fileName, uint access, uint share, IntPtr security, uint disposition,
         uint flags, IntPtr template);

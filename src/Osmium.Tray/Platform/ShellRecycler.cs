@@ -1,6 +1,7 @@
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.Marshalling;
+using System.Runtime.Versioning;
 using Microsoft.Win32.SafeHandles;
 using Osmium.Desktop.Jobs;
 
@@ -22,6 +23,7 @@ namespace Osmium.Tray.Platform;
 /// <item>an item counts as moved only when the shell reports the new item it created in the Recycle Bin.</item>
 /// </list>
 /// </summary>
+[SupportedOSPlatform("windows")]
 internal sealed partial class ShellRecycler : IRecycler
 {
     private const uint FOF_SILENT = 0x0004, FOF_NOCONFIRMATION = 0x0010, FOF_ALLOWUNDO = 0x0040, FOF_NOERRORUI = 0x0400,
@@ -263,6 +265,7 @@ internal sealed partial class ShellRecycler : IRecycler
 /// it will be recycled. The shell may call it on any thread.
 /// </summary>
 [GeneratedComClass]
+[SupportedOSPlatform("windows")]
 internal sealed partial class RecycleSink(RecycleGate gate, RecycleGate.Item? item) : IFileOperationProgressSink
 {
     public int PreDeleteItem(uint dwFlags, nint psiItem)

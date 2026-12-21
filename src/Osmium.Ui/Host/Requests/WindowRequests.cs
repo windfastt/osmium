@@ -54,6 +54,9 @@ internal sealed class WindowRequests(HostLink host)
     {
         switch (request)
         {
+            case ShowPage { Page: "About" }:
+                host.ShowAbout();
+                return new Done();
             case ShowPage s:
                 host.ShowMain(s.Page);
                 return new Done();
@@ -80,7 +83,7 @@ internal sealed class WindowRequests(HostLink host)
             case UnsavedPagesRequest:
                 return new NamesReply(host.Main?.PagesWithUnsavedChanges() ?? []);
             case RunningOperationsRequest:
-                return new NamesReply([]);
+                return new NamesReply(host.RunningOperations);
             case ExitWindow:
                 host.RequestExit();
                 return null;

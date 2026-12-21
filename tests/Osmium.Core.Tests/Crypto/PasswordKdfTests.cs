@@ -156,6 +156,74 @@ public class PasswordKdfTests
     }
 
     [Fact]
+    public void MoreThanThisPcHasIsAReasonOfItsOwn()
+    {
+        var pc = Assert.Throws<KdfMemoryLimitException>(() => PasswordKdf.AdmitForWriting(KdfPresets.Standard, long.MaxValue, totalBytes: 512L << 20));
+        Assert.Equal("This password protection needs 1 GiB of memory to make the archive, more than this PC has.", pc.Message);
+        Assert.Equal((true, false, 1L << 30), (pc.MoreThanThisPcHas, pc.NotEnoughFreeMemory, pc.NeededBytes));
+        // Over the Memory limit only: raising the limit helps.
+        var limit = Assert.Throws<KdfMemoryLimitException>(() => PasswordKdf.AdmitForWriting(KdfPresets.Standard, 512L << 20, totalBytes: 16L << 30));
+        Assert.Equal((false, false), (limit.MoreThanThisPcHas, limit.NotEnoughFreeMemory));
+        // Reading: the archive's derivation over the limit.
+        var reading = Assert.Throws<KdfMemoryLimitException>(() => PasswordKdf.Admit(KdfPresets.Standard, Run(limit: 512L << 20)));
+        Assert.False(reading.MoreThanThisPcHas);
+    }
+
+    [Fact]
+    public void TheWriterRefusesMoreWorkThanTheStrongestPreset()
+    {
+        var p = KdfParameters.Argon2id(4, 4 << 20, 4); // 16 GiB-passes; Maximum is 12
+        Assert.True(p.WorkKiB > KdfLimits.QuestionWorkKiB);
+        var e = Assert.Throws<KdfCostException>(() => PasswordKdf.AdmitForWriting(p, long.MaxValue, totalBytes: 64L << 30));
+        Assert.Equal("This password protection (Argon2id, 4 GiB, 4 passes) takes more work than any Osmium preset; Osmium does not make archives with it.", e.Message);
+        PasswordKdf.AdmitForWriting(KdfPresets.Maximum, long.MaxValue, totalBytes: 64L << 30);
+    }
+
+    [Fact]
+    public async Task Pbkdf2DoesNotWaitForAnArgon2idDerivation()
+    {
+        using var entered = new ManualResetEventSlim();
+        using var release = new ManualResetEventSlim();
+        var argon = Task.Run(() =>
+        {
+            Argon2id.Allocating = _ => { entered.Set(); release.Wait(Ct); };
+            try { return Master(Secret, Small); }
+            finally { Argon2id.Allocating = null; }
+        }, Ct);
+        try
+        {
+            Assert.True(entered.Wait(TimeSpan.FromSeconds(30), Ct), "the Argon2id derivation did not start");
+            var pbkdf2 = Task.Run(() => Master(Secret, KdfParameters.Pbkdf2(1000)), Ct);
+            Assert.True(await Task.WhenAny(pbkdf2, Task.Delay(TimeSpan.FromSeconds(30), Ct)) == pbkdf2, "PBKDF2 waited for the Argon2id derivation");
+            await pbkdf2;
+
+            // A second Argon2id derivation waits for the first, and a cancel ends its wait.
+            using var cts = new CancellationTokenSource();
+            var waiting = Task.Run(() => PasswordKdf.DeriveMaster(Secret, Salt, Small, Run() with { Cancellation = cts.Token }, creating: false), Ct);
+            Assert.True(await Task.WhenAny(waiting, Task.Delay(300, Ct)) != waiting, "the second Argon2id derivation did not wait");
+            cts.Cancel();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        }
+        finally { release.Set(); }
+        Assert.Equal(64, (await argon).Length);
+
+        // A PBKDF2 derivation that is already canceled does not start either.
+        using var canceled = new CancellationTokenSource();
+        canceled.Cancel();
+        Assert.ThrowsAny<OperationCanceledException>(() =>
+            PasswordKdf.DeriveMaster(Secret, Salt, KdfParameters.Pbkdf2(1000), Run() with { Cancellation = canceled.Token }, creating: false));
+    }
+
+    [Fact]
+    public void OnlyTheUnprotectedDataRefusalIsLiftedByTheOverride()
+    {
+        // The override lifts UnprotectedDataException only; a ModifiedArchiveException is never lifted, so the one must
+        // not be a kind of the other (a handler for one would otherwise catch both).
+        Assert.False(typeof(ModifiedArchiveException).IsAssignableFrom(typeof(UnprotectedDataException)));
+        Assert.True(typeof(CorruptDataException).IsAssignableFrom(typeof(UnprotectedDataException)));
+    }
+
+    [Fact]
     public async Task TwoDerivationsNeverHoldAWorkAreaAtOnce()
     {
         int live = 0, most = 0, allocations = 0;
@@ -241,16 +309,43 @@ public class PasswordKdfTests
             {
                 if (method == setter) continue;
                 var il = method.GetMethodBody()?.GetILAsByteArray();
-                if (il is null) continue;
-                for (int i = 0; i + 4 < il.Length; i++)
-                {
-                    int token = BitConverter.ToInt32(il, i + 1);
-                    if ((il[i] == 0x80 && token == field.MetadataToken) || (il[i] is 0x28 or 0x6F && token == setter.MetadataToken))
-                        setters.Add($"{type.FullName}.{method.Name}");
-                }
+                if (il is not null && ReachesTheSwitch(il, field.MetadataToken, setter.MetadataToken))
+                    setters.Add($"{type.FullName}.{method.Name}");
             }
         Assert.Empty(setters);
         Assert.Null(PasswordKdf.WeakAllowedHere);
         Assert.True(PasswordKdf.WeakAllowedByDefault); // this assembly's module initializer
+    }
+
+    [Fact]
+    public void TheSwitchGuardSeesEveryWayToReachIt()
+    {
+        const int Field = 0x04000123, Setter = 0x06000456, Other = 0x06000457;
+        static byte[] Il(params byte[][] parts) => [0x00, .. parts.SelectMany(p => p), 0x2A]; // nop, ..., ret
+        static byte[] Op(int token, params byte[] opcode) => [.. opcode, .. BitConverter.GetBytes(token)];
+        Assert.True(ReachesTheSwitch(Il(Op(Field, 0x80)), Field, Setter));        // stsfld: a store
+        Assert.True(ReachesTheSwitch(Il(Op(Field, 0x7F)), Field, Setter));        // ldsflda: its address, to store through
+        Assert.True(ReachesTheSwitch(Il(Op(Setter, 0x28)), Field, Setter));       // call
+        Assert.True(ReachesTheSwitch(Il(Op(Setter, 0x6F)), Field, Setter));       // callvirt
+        Assert.True(ReachesTheSwitch(Il(Op(Setter, 0xFE, 0x06)), Field, Setter)); // ldftn: a delegate or function pointer
+        Assert.True(ReachesTheSwitch(Il(Op(Setter, 0xFE, 0x07)), Field, Setter)); // ldvirtftn
+        Assert.False(ReachesTheSwitch(Il(Op(Field, 0x7E)), Field, Setter));       // ldsfld: reading it is fine
+        Assert.False(ReachesTheSwitch(Il(Op(Other, 0x28), Op(Other, 0xFE, 0x06)), Field, Setter));
+    }
+
+    /// <summary>
+    /// Whether method body <paramref name="il"/> stores to the switch or takes its address (stsfld, ldsflda), or calls
+    /// the per-test override's setter or loads a pointer to it (call, callvirt, ldftn, ldvirtftn). A byte scan: it may
+    /// flag a match by chance, never miss one.
+    /// </summary>
+    private static bool ReachesTheSwitch(byte[] il, int fieldToken, int setterToken)
+    {
+        for (int i = 0; i + 4 < il.Length; i++)
+        {
+            int token = BitConverter.ToInt32(il, i + 1);
+            if ((il[i] is 0x80 or 0x7F && token == fieldToken) || (il[i] is 0x28 or 0x6F && token == setterToken)) return true;
+            if (il[i] == 0xFE && i + 5 < il.Length && il[i + 1] is 0x06 or 0x07 && BitConverter.ToInt32(il, i + 2) == setterToken) return true;
+        }
+        return false;
     }
 }

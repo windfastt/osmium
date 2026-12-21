@@ -11,13 +11,13 @@ public sealed class NativeEncodersCollection;
 
 /// <summary>
 /// Encoder vectors per generation: for a fixed grid of inputs (VectorInputs) and parameters, the SHA-256 and length
-/// of the LZMA and Zstandard output, in Native/Vectors/&lt;generation&gt;.txt. managed-1 is checked in every process
-/// (through the built-in encoders directly); native-1 whenever the native library is active, which CI forces with
+/// of the LZMA and Zstandard output, in Native/Vectors/&lt;generation&gt;.txt. managed-2 is checked in every process
+/// (through the built-in encoders directly); native-2 whenever the native library is active, which CI forces with
 /// OSMIUM_ENCODERS=native on Linux, Windows x64 and Windows ARM64: the same file must pass on all three. Every LZMA
 /// case is encoded with one and with two threads (one line covers both), and every output must decode with the
 /// built-in decoder to its input.
 /// <para>Regenerate a generation that is not shipped with
-/// <c>OSMIUM_ENCODERS=native OSMIUM_REGENERATE_VECTORS=native-1 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.EncoderVectorTests</c>;
+/// <c>OSMIUM_ENCODERS=native OSMIUM_REGENERATE_VECTORS=native-2 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.EncoderVectorTests</c>;
 /// a shipped generation's file is never overwritten.</para>
 /// </summary>
 [Collection("Native encoders")]
@@ -130,7 +130,7 @@ public sealed class EncoderVectorTests
     }
 
     [Fact]
-    public void Managed1VectorsMatch()
+    public void Managed2VectorsMatch()
     {
         var lines = new List<string>();
         foreach (var c in Cases)
@@ -146,14 +146,14 @@ public sealed class EncoderVectorTests
             CheckDecodes(c, m, p, input, output);
             lines.Add(Line(c, input, output, p, m));
         }
-        VectorFile.Check(EncoderGeneration.Managed1, lines);
+        VectorFile.Check(EncoderGeneration.Managed2, lines);
     }
 
     [Fact]
-    public void Native1VectorsMatch()
+    public void Native2VectorsMatch()
     {
         NativeTestSupport.RequireNative();
-        Assert.Equal(EncoderGeneration.Native1, EncoderGeneration.Active);
+        Assert.Equal(EncoderGeneration.Native2, EncoderGeneration.Active);
         var lines = new List<string>();
         foreach (var c in Cases)
         {
@@ -180,7 +180,7 @@ public sealed class EncoderVectorTests
             CheckDecodes(c, m, p, input, one);
             lines.Add(Line(c, input, one, p, m));
         }
-        VectorFile.Check(EncoderGeneration.Native1, lines);
+        VectorFile.Check(EncoderGeneration.Native2, lines);
     }
 
     [Fact]
@@ -208,8 +208,8 @@ public sealed class EncoderVectorTests
     [Fact]
     public void TheGenerationIdsMatchTheLibrarysGenerationFile()
     {
-        Assert.Equal(NativeExpected.Generation, EncoderGeneration.Native1.Id);
-        Assert.Equal("lzma-sdk 26.06; zstd 1.5.7", NativeExpected.Versions);
+        Assert.Equal(NativeExpected.Generation, EncoderGeneration.Native2.Id);
+        Assert.Equal("lzma-sdk 26.06; zstd 1.6.0", NativeExpected.Versions);
     }
 
     [Fact]

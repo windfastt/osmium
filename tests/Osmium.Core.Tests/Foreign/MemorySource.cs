@@ -57,7 +57,8 @@ internal sealed class MemorySource : ForeignSource
             var d = _data[e.Index];
             try
             {
-                op.Sink.Accept(e, rel, () => new EntryContent(new CountingStream(new Data(d), op.Guard), d.Verified));
+                // A hard link carries no data of its own, as in the archive formats.
+                op.Sink.Accept(e, rel, e.Type == EntryType.HardLink ? null : () => new EntryContent(new CountingStream(new Data(d), op.Guard), d.Verified));
             }
             catch (EntryDataException) { }
         }

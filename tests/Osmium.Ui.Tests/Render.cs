@@ -156,6 +156,44 @@ public static class Render
     public static Color Expected(Window w, ColorToken token) =>
         w.ActualThemeVariant == Tokens.HighContrast ? Tokens.HighContrastColorOf(token) : Tokens.ColorOf(token, w.ActualThemeVariant == ThemeVariant.Dark);
 
+    /// <summary>
+    /// Asserts that every brush in the window's visual tree (backgrounds, borders, text, glyphs and shapes) is one of the
+    /// high-contrast dictionary's system colours, or transparent, and that the layout audit is clean: a high-contrast
+    /// render of a page or dialog draws in system colours only.
+    /// </summary>
+    public static void AssertHighContrast(Window w)
+    {
+        Assert.Equal(Tokens.HighContrast, w.ActualThemeVariant);
+        var allowed = Enum.GetValues<ColorToken>().Select(Tokens.HighContrastColorOf).Append(Tokens.HighContrastDisabledText())
+            .Select(c => c.ToUInt32()).ToHashSet();
+        var bad = new List<string>();
+        void Check(object? brush, Visual v, string what)
+        {
+            switch (brush)
+            {
+                case null: return;
+                case ISolidColorBrush s when s.Color.A == 0 || s.Opacity == 0 || allowed.Contains(Color.FromRgb(s.Color.R, s.Color.G, s.Color.B).ToUInt32()):
+                    return;
+                case ISolidColorBrush s: bad.Add($"{what} {s.Color} on {v.GetType().Name}{(v is Control { Name: { } n } ? "#" + n : "")} in {string.Join("<", v.GetVisualAncestors().OfType<Avalonia.Controls.Primitives.TemplatedControl>().Take(3).Select(a => a.GetType().Name))}"); return;
+                default: bad.Add($"{what} {brush.GetType().Name} on {v.GetType().Name}"); return;
+            }
+        }
+        foreach (var v in w.GetVisualDescendants().Where(v => v.IsEffectivelyVisible))
+        {
+            switch (v)
+            {
+                case Avalonia.Controls.Border b: Check(b.Background, v, "background"); Check(b.BorderBrush, v, "border"); break;
+                case Avalonia.Controls.Panel p: Check(p.Background, v, "background"); break;
+                case TextBlock t: Check(t.Foreground, v, "text"); break;
+                case Avalonia.Controls.Shapes.Shape s: Check(s.Fill, v, "fill"); Check(s.Stroke, v, "stroke"); break;
+                case Osmium.Ui.Controls.Icon i: Check(i.Foreground, v, "glyph"); break;
+            }
+        }
+        Assert.True(bad.Count == 0, "not a system colour in high contrast:\n" + string.Join("\n", bad.Distinct().Take(30)));
+        var findings = Osmium.Ui.Controls.LayoutAudit.Run(w);
+        Assert.True(findings.Count == 0, string.Join("\n", findings));
+    }
+
     /// <summary>The automation tree under <paramref name="root"/> as (role, name) pairs, in tree order.</summary>
     public static IReadOnlyList<(AutomationControlType Role, string Name)> Automation(Control root)
     {

@@ -12,7 +12,8 @@ equivalent to, not byte-identical with, the one measured for 0.1.1: docs/benchma
 the exact files of that run.
 
 "winapp" is Osmium's own self-contained Windows build (build/publish.ps1 -Arch x64 -SkipInstaller writes it to
-artifacts/publish/win-x64), the kind of payload an installer ships.
+artifacts/publish/win-x64), the kind of payload an installer ships. The 0.1.1 run measured 0.1.1's build, mostly .NET
+ReadyToRun DLLs; a build of later sources is native code and a different folder.
 
 Each folder gets a MANIFEST.sha256 next to it (outside the folder, so it is not benchmarked).
 """

@@ -1,8 +1,8 @@
 # Encoder generation fixtures
 
 `encoders-<generation>.osa` is a small archive (at most 64 KiB) written with one encoder generation's LZMA and
-Zstandard encoders: `encoders-managed-1.osa` with the built-in encoders, `encoders-native-1.osa` with the native
-library. Every build of Osmium, with or without the native library, must open, test and extract them to the inputs
+Zstandard encoders: `encoders-managed-1.osa` and `encoders-managed-2.osa` with the built-in encoders,
+`encoders-native-1.osa` and `encoders-native-2.osa` with the native library. Every build of Osmium, with or without the native library, must open, test and extract them to the inputs
 that `GenerationFixtureTests` generates (`VectorInputs`, integer arithmetic only). They stay in the repository for as
 long as Osmium reads `.osa`.
 
@@ -24,8 +24,8 @@ Each file of the archive has its own block, with the pipeline named in `Generati
 A fixture is written once, by the test itself, in a process of that generation:
 
 ```
-OSMIUM_ENCODERS=managed OSMIUM_REGENERATE_FIXTURES=managed-1 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.GenerationFixtureTests
-OSMIUM_ENCODERS=native OSMIUM_REGENERATE_FIXTURES=native-1 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.GenerationFixtureTests
+OSMIUM_ENCODERS=managed OSMIUM_REGENERATE_FIXTURES=managed-2 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.GenerationFixtureTests
+OSMIUM_ENCODERS=native OSMIUM_REGENERATE_FIXTURES=native-2 dotnet test -c Release --project tests/Osmium.Core.Tests --filter-class Osmium.Core.Tests.Native.GenerationFixtureTests
 ```
 
 The fixture of a generation marked shipped in `EncoderGeneration.cs` is never rewritten; a new generation adds its

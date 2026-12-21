@@ -12,8 +12,9 @@ Only the screenshots the page shows (build.py's GALLERY, light and dark) are imp
 manifest entry, converted to lossless WebP and written to docs/img with a new docs/img/manifest.json that records the
 commit the screenshots were rendered from. Then run `python3 tools/site/build.py`.
 
-The branch content is treated as data: names must match [a-z0-9-]+.png, images are size-checked, and nothing is
-written outside docs/img.
+The branch content is treated as data: names must match [a-z0-9-]+.png, each image's size is checked from its header
+before it is decoded, git gets the branch and file names after --end-of-options, and nothing is written outside
+docs/img.
 """
 import argparse
 import io
@@ -32,7 +33,9 @@ sys.path.insert(0, str(SITE))
 from build import GALLERY  # noqa: E402  (same folder; defines the ids the page uses)
 
 NAME = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*\.png$")
+MANIFEST = re.compile(r"manifest(-[a-z]+)?\.json")
 MAX_SIDE, MAX_BYTES = 4096, 16 << 20
+Image.MAX_IMAGE_PIXELS = MAX_SIDE * MAX_SIDE   # Pillow refuses anything larger before decoding it
 
 
 def git(*args, binary=False):
@@ -44,22 +47,23 @@ def git(*args, binary=False):
 
 def from_branch(ref):
     remote, _, branch = ref.partition("/")
-    git("fetch", "--quiet", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
-    names = git("ls-tree", "--name-only", ref).split()
-    message = git("log", "-1", "--format=%s%n%b", ref).strip()
-    files = {n: git("show", f"{ref}:{n}", binary=True) for n in names if n.endswith((".png", ".json"))}
+    git("fetch", "--quiet", "--end-of-options", remote, f"+refs/heads/{branch}:refs/remotes/{remote}/{branch}")
+    names = git("ls-tree", "--name-only", "-z", "--end-of-options", ref).split("\0")
+    message = git("log", "-1", "--format=%s%n%b", "--end-of-options", ref).strip()
+    files = {n: git("show", "--end-of-options", f"{ref}:{n}", binary=True) for n in names if NAME.match(n) or MANIFEST.fullmatch(n)}
     return files, message
 
 
 def from_folder(folder):
-    files = {p.name: p.read_bytes() for p in folder.iterdir() if p.is_file() and p.suffix in (".png", ".json")}
+    files = {p.name: p.read_bytes() for p in folder.iterdir()
+             if p.is_file() and (NAME.match(p.name) or MANIFEST.fullmatch(p.name)) and p.stat().st_size <= MAX_BYTES}
     return files, f"local folder {folder}"
 
 
 def entries(files):
     """Merge manifest.json and any manifest-*.json (a dark run may write its own)."""
     merged = {}
-    for name in sorted(n for n in files if re.fullmatch(r"manifest(-[a-z]+)?\.json", n)):
+    for name in sorted(n for n in files if MANIFEST.fullmatch(n)):
         data = json.loads(files[name])
         if isinstance(data, dict):  # tolerate {"screenshots": [...]} or {"files": [...]}
             data = data.get("screenshots") or data.get("files") or []
@@ -95,12 +99,16 @@ def main():
         if not NAME.match(name) or len(files[name]) > MAX_BYTES:
             problems.append(f"{name}: unexpected name or size, skipped")
             continue
-        im = Image.open(io.BytesIO(files[name]))
-        im.load()
+        try:
+            im = Image.open(io.BytesIO(files[name]), formats=["PNG"])   # reads the header only
+        except (OSError, Image.DecompressionBombError) as ex:
+            problems.append(f"{name}: not a PNG that can be read ({ex}), skipped")
+            continue
         w, h = im.size
         if w > MAX_SIDE or h > MAX_SIDE or (w, h) != (int(e["width"]), int(e["height"])):
             problems.append(f"{name}: {w}x{h} does not match the manifest ({e['width']}x{e['height']}), skipped")
             continue
+        im.load()   # decoded only once its size is known to be sane
         caption = " ".join(str(e.get("caption", "")).split())
         if not caption:
             problems.append(f"{name}: no caption, skipped")

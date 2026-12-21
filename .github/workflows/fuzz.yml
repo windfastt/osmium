@@ -33,8 +33,8 @@ jobs:
       matrix:
         harness: [fuzz_lzma_encode, fuzz_zstd_encode, fuzz_shim_args]
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/cache@v4
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-cache
           key: native-sources-${{ hashFiles('native/sources.lock') }}
@@ -46,7 +46,7 @@ jobs:
             sudo apt-get update && sudo apt-get install -y "libclang-rt-$(clang -dumpversion | cut -d. -f1)-dev"
           fi
       - name: Corpus from earlier runs
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: artifacts/native-fuzz/corpus/${{ matrix.harness }}
           key: fuzz-corpus-${{ matrix.harness }}-${{ github.run_id }}
@@ -69,7 +69,7 @@ jobs:
       - name: Statistics
         if: always()
         run: grep -E '^(stat::|#[0-9]+ +DONE)|cov:' fuzz.log | tail -12 || true
-      - uses: actions/upload-artifact@v6
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         if: failure()
         with:
           name: fuzz-crashes-${{ matrix.harness }}

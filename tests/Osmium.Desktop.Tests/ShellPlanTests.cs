@@ -14,6 +14,16 @@ public class ShellPlanTests
     private static readonly string[] Archives = [".zip", ".7z", ".tar", ".gz", ".tgz", ".tbz", ".tbz2", ".bz2", ".xz", ".txz", ".zst", ".tzst"];
 
     [Fact]
+    public void AnAllUsersRegistrationWritesNoRunValue()
+    {
+        Assert.Equal(ShellFeatures.ContextMenu | ShellFeatures.Association, ShellRegistrationPlan.ForScope("machine", ShellFeatures.All));
+        Assert.DoesNotContain(Plan(ShellRegistrationPlan.ForScope("machine", ShellFeatures.All)), v => v.Key == ShellRegistrationPlan.RunKey);
+        // The user's own registration keeps Start with Windows.
+        Assert.Equal(ShellFeatures.All, ShellRegistrationPlan.ForScope("user", ShellFeatures.All));
+        Assert.Contains(Plan(ShellRegistrationPlan.ForScope("user", ShellFeatures.Startup)), v => v.Key == ShellRegistrationPlan.RunKey);
+    }
+
+    [Fact]
     public void EachArchiveTypeHasExactlyOneMenuWithTheFiveVerbs()
     {
         var plan = Plan();
@@ -130,5 +140,13 @@ public class AppCommandArchiveTests
             Assert.Equal(@"C:\", ShellPaths.Accept("C:\""));
             Assert.Equal(@"C:\", ShellPaths.Accept(@"C:\."));
         }
+    }
+
+    [Fact]
+    public void DevicePathsWithMixedSeparatorsAreRefused()
+    {
+        if (!OperatingSystem.IsWindows()) Assert.Skip("Only Windows reads these spellings as device paths.");
+        foreach (var raw in new[] { @"\/.\PhysicalDrive0", @"\/?\GLOBALROOT\Device\Harddisk0", @"/\.\pipe\x", @"/\?/C:\x", @"\\.//PhysicalDrive0" })
+            Assert.Null(ShellPaths.Accept(raw));
     }
 }

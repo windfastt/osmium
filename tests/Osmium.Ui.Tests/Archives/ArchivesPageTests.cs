@@ -26,7 +26,7 @@ namespace Osmium.Ui.Tests.Archives;
 /// <summary>Shared files of the Archives page tests: the nested archive and the temporary folders.</summary>
 public sealed class ArchivesFixture : IDisposable
 {
-    public string Root { get; } = Path.Combine(Path.GetTempPath(), "osm-archpage-" + Guid.NewGuid().ToString("N")[..8]);
+    public string Root { get; } = TestFolder.Create("osm-archpage-");
     private readonly Lazy<string> _nested;
 
     public ArchivesFixture()
@@ -42,7 +42,7 @@ public sealed class ArchivesFixture : IDisposable
     public void Dispose()
     {
         ArchiveTemp.Reset();
-        try { Directory.Delete(Root, recursive: true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+        TestFolder.Delete(Root);
     }
 }
 
@@ -406,7 +406,7 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
         p.EnterFolder(p.Shown!.Tree.Find("docs")!);
         Pump();
         var tree = Render.Automation(p);
-        Assert.Contains(tree, a => a.Role == AutomationControlType.List && a.Name == "Folders in the archive");
+        Assert.Contains(tree, a => a.Role == AutomationControlType.Tree && a.Name == "Folders in the archive");
         Assert.Contains(tree, a => a.Role == AutomationControlType.TreeItem && a.Name == "docs");
         Assert.Contains(tree, a => a.Role == AutomationControlType.List && a.Name == "Files in docs");
         Assert.Contains(tree, a => a.Role == AutomationControlType.ListItem && a.Name.StartsWith("readme.txt, 15 bytes", StringComparison.Ordinal));
@@ -617,6 +617,30 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
     // ------------------------------------------------------------------ drag and copy
 
     [Fact]
+    public Task AReadyLineIsNotShownForASelectionChangedWhilePreparing() => Headless.Run(async () =>
+    {
+        var (p, w) = Page();
+        await Settle(p.OpenArchiveAsync(fx.Nested));
+        p.EnterFolder(p.Shown!.Tree.Find("docs/img")!);
+        p.FileList.Inner.SelectedItems!.Add(Row(p, "photo1.png"));
+        p.FileList.Inner.SelectedItems!.Add(Row(p, "photo2.png"));
+        Pump();
+        try
+        {
+            var drag = p.DragAsync(null); // no button held: the line says the files are ready
+            p.FileList.Inner.SelectedItems!.Remove(Row(p, "photo2.png"));
+            await Settle(drag);
+            Pump();
+            Assert.DoesNotContain("Ready", p.SelectionLine, StringComparison.Ordinal);
+            Assert.StartsWith("1 file", p.SelectionLine, StringComparison.Ordinal);
+            // The selection it was made for gets it.
+            await Settle(p.DragAsync(null));
+            Assert.StartsWith("Ready: 1 file", p.SelectionLine, StringComparison.Ordinal);
+        }
+        finally { p.CloseArchive(); w.Close(); }
+    });
+
+    [Fact]
     public Task DragAndCopyHandOutThePreparedFiles() => Headless.Run(async () =>
     {
         var (p, w) = Page();
@@ -637,6 +661,22 @@ public sealed class ArchivesPageTests(ArchivesFixture fx, ITestOutputHelper outp
             await Settle(p.CopyFilesAsync());
             Assert.Equal(dragged, copied); // the same prepared files, not extracted again
             Assert.Equal("Copied 2 files. They can be pasted until Osmium exits.", p.SelectionLine);
+            // Another selection gets its own line back; so does the folder after a close and a reopen.
+            p.FileList.Inner.SelectedItems!.Remove(Row(p, "photo2.png"));
+            Pump();
+            Assert.StartsWith("1 file", p.SelectionLine, StringComparison.Ordinal);
+            Assert.DoesNotContain("Copied", p.SelectionLine, StringComparison.Ordinal);
+            p.FileList.Inner.SelectedItems!.Add(Row(p, "photo2.png"));
+            await Settle(p.CopyFilesAsync());
+            p.CloseArchive();
+            await Settle(p.OpenArchiveAsync(fx.Nested));
+            p.EnterFolder(p.Shown!.Tree.Find("docs")!);
+            Pump();
+            Assert.Equal("2 items in this folder", p.SelectionLine);
+            p.EnterFolder(p.Shown!.Tree.Find("docs/img")!);
+            p.FileList.Inner.SelectedItems!.Add(Row(p, "photo1.png"));
+            p.FileList.Inner.SelectedItems!.Add(Row(p, "photo2.png"));
+            Pump();
             // Over the limit: a banner, no drag.
             ArchivesPage.Limits = (1, 1L << 20);
             dragged = null;

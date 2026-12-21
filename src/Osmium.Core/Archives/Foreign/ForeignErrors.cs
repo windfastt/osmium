@@ -62,7 +62,7 @@ internal static class ForeignErrors
 
     /// <summary>"<paramref name="name"/>: damaged data (reason)", the name escaped for display.</summary>
     public static CorruptDataException Damaged(string name, Exception e) =>
-        new($"{DisplayText.Escape(name)}: damaged data ({DisplayText.Escape(Reason(e))})", e);
+        new($"{DisplayText.Escape(name)}: damaged data ({DisplayText.Message(Reason(e))})", e);
 
     /// <summary>Runs <paramref name="action"/> and maps decoder failures (see <see cref="Damaged"/>).</summary>
     public static T Guard<T>(string name, Func<T> action)

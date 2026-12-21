@@ -4,7 +4,8 @@ namespace Osmium.Ui.Archives;
 
 /// <summary>
 /// Starting what the user chose from the Archives page: a file opened from an archive (the "open" verb), a folder shown
-/// in Explorer, a recovery report. Only through ShellExecuteExW, only with a path Osmium wrote. Tests replace the launch
+/// in Explorer, a recovery report. Only through ShellExecuteExW (<see cref="Host.ShellStart"/>, with the Windows folder as
+/// the working folder), only with a path Osmium wrote. Tests replace the launch
 /// (<see cref="Override"/>) and record the path instead.
 /// </summary>
 internal static partial class ShellLaunch
@@ -32,52 +33,18 @@ internal static partial class ShellLaunch
         catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException) { return false; }
     }
 
-    private static unsafe string? Execute(string path)
-    {
-        nint verb = Marshal.StringToHGlobalUni("open"), file = Marshal.StringToHGlobalUni(path);
-        try
-        {
-            var info = new ShellExecuteInfo
-            {
-                Size = (uint)sizeof(ShellExecuteInfo),
-                Mask = 0x00000100, // SEE_MASK_NOASYNC; the shell's own "open with" question stays
-                Verb = verb,
-                File = file,
-                Show = 1, // SW_SHOWNORMAL
-            };
-            if (ShellExecuteExW(ref info) != 0) return null;
-            int error = Marshal.GetLastPInvokeError();
-            return error == 1155 /* no association */ ? "Windows has no program for this kind of file." : $"Windows could not open the file (error {error}).";
-        }
-        finally
-        {
-            Marshal.FreeHGlobal(verb);
-            Marshal.FreeHGlobal(file);
-        }
-    }
+    /// <summary>What opening <paramref name="path"/> hands to the shell: the "open" verb, waiting for the shell to finish
+    /// (the shell's own "open with" question stays), and the Windows folder as the working folder.</summary>
+    internal static Host.ShellStart.Request RequestFor(string path) =>
+        Host.ShellStart.For(path, 0x00000100 /* SEE_MASK_NOASYNC */, Host.ShellStart.WorkingFolder);
 
-    [StructLayout(LayoutKind.Sequential)]
-    private struct ShellExecuteInfo
+    private static string? Execute(string path)
     {
-        public uint Size;
-        public uint Mask;
-        public nint Window;
-        public nint Verb;
-        public nint File;
-        public nint Parameters;
-        public nint Directory;
-        public int Show;
-        public nint InstApp;
-        public nint IdList;
-        public nint Class;
-        public nint ClassKey;
-        public uint HotKey;
-        public nint IconOrMonitor;
-        public nint Process;
+        int error = Host.ShellStart.Execute(RequestFor(path));
+        return error == 0 ? null
+            : error == 1155 /* no association */ ? "Windows has no program for this kind of file."
+            : $"Windows could not open the file (error {error}).";
     }
-
-    [LibraryImport("shell32.dll", SetLastError = true)]
-    private static partial int ShellExecuteExW(ref ShellExecuteInfo info);
 
     [LibraryImport("shlwapi.dll", StringMarshalling = StringMarshalling.Utf16)]
     private static partial int AssocIsDangerous(string association);
