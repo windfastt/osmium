@@ -58,6 +58,21 @@ public sealed class CliRunnerTests : IDisposable
         // the notices name other products and their authors, as their licences require
         var r = await CliRunner.RunAsync(["license"]);
         Assert.Equal(0, r.ExitCode);
+        Assert.StartsWith("MIT + NO CLAUDE License (MITNC-1.0)", r.Output);
+        Assert.Contains("SPDX-License-Identifier: LicenseRef-MITNC-1.0", r.Output);
+        Assert.Contains("Copyright (c) 2026 Osmium contributors", r.Output);
+        Assert.Contains("Third-party notices", r.Output);
+    }
+
+    [Theory]
+    [InlineData("version")]
+    [InlineData("help")]
+    public async Task VersionAndHelpStateTheLicence(string command)
+    {
+        var r = await CliRunner.RunAsync([command]);
+        Assert.Equal(0, r.ExitCode);
+        Assert.Contains("MITNC-1.0 (MIT terms for everyone except Anthropic, PBC and its affiliates)", r.Output);
+        Assert.DoesNotContain("MIT License", r.Output);
     }
 
     [Fact]

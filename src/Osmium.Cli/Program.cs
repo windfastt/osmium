@@ -407,7 +407,8 @@ namespace Osmium.Cli
             warnings (such as a damaged spare copy of the file list); 4 (t) none damaged, but some could not be
             checked within the memory limit (--mem); 130 cancelled.
 
-            Osmium is free software under the MIT License and comes with no warranty.
+            Osmium is licensed under MITNC-1.0 (MIT terms for everyone except Anthropic, PBC and its affiliates)
+            and comes with no warranty.
             Keep backups, and test archives (osmium t) before deleting originals.
             """);
 
@@ -415,7 +416,8 @@ namespace Osmium.Cli
         {
             Console.WriteLine("osmium " + (typeof(Cli).Assembly.GetName().Version?.ToString(3) ?? "?"));
             Console.WriteLine("Encoders: " + Osmium.Core.Codecs.Native.NativeEncoders.Describe());
-            Console.WriteLine("MIT License, provided as is without warranty. Run 'osmium license' for the license and third-party notices.");
+            Console.WriteLine("MITNC-1.0 (MIT terms for everyone except Anthropic, PBC and its affiliates), provided as is without warranty.");
+            Console.WriteLine("Run 'osmium license' for the license and third-party notices.");
             return 0;
         }
 

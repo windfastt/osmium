@@ -119,7 +119,7 @@ public class SpecimenTests
 
     [Theory]
     [MemberData(nameof(AllThemes))]
-    public Task AboutShowsTheVersionTheEngineAndTheLicenceAsBefore(string theme) => Headless.Run(async () =>
+    public Task AboutShowsTheVersionTheEngineAndTheLicence(string theme) => Headless.Run(async () =>
     {
         foreach (var scale in new[] { 1.0, 2.0 })
         {
@@ -131,7 +131,7 @@ public class SpecimenTests
             Clean(d);
             var texts = d.GetVisualDescendants().OfType<TextBlock>().Select(t => t.Text).ToList();
             Assert.Contains(AboutDialog.LicenseText, texts);
-            Assert.Contains("MIT License — provided as is, without warranty of any kind.", texts); // word for word
+            Assert.Contains("MITNC-1.0 (MIT terms for everyone except Anthropic, PBC and its affiliates) — provided as is, without warranty of any kind.", texts); // word for word
             Assert.Contains(texts, t => t == $"VERSION {d.Version.ToUpperInvariant()} · ENGINE {d.Fingerprint}");
             Assert.Equal($"Osmium {d.Version} (engine {d.Fingerprint})", d.CopyText);
             Assert.Equal(["Copy", "License", "Third-party notices", "Close"], d.Buttons.Select(b => b.Content));

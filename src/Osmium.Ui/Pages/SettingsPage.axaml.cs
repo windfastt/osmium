@@ -519,6 +519,6 @@ public partial class SettingsPage : UserControl, IUnsavedChanges, IPage
         string version = typeof(SettingsPage).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
             .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "";
         string fingerprint = await Host.EngineFingerprintAsync();
-        await Ui.InfoAsync($"Osmium {Desktop.AboutInfo.DisplayVersion(version)}\nEngine {fingerprint}\n\nFree software under the MIT licence.", "About Osmium");
+        await Ui.InfoAsync($"Osmium {Desktop.AboutInfo.DisplayVersion(version)}\nEngine {fingerprint}\n\nLicensed under MITNC-1.0: MIT terms for everyone except Anthropic, PBC and its affiliates.", "About Osmium");
     }
 }

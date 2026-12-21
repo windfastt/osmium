@@ -10,7 +10,7 @@ public class SampleFilesTests
     [Fact]
     public void GenerationIsDeterministic()
     {
-        Assert.Equal(SampleFiles.NotesText(200 << 10, "MIT License"), SampleFiles.NotesText(200 << 10, "MIT License"));
+        Assert.Equal(SampleFiles.NotesText(200 << 10, "MIT + NO CLAUDE License (MITNC-1.0)"), SampleFiles.NotesText(200 << 10, "MIT + NO CLAUDE License (MITNC-1.0)"));
         Assert.Equal(SampleFiles.MeasurementsCsv(300 << 10), SampleFiles.MeasurementsCsv(300 << 10));
         Assert.Equal(SampleFiles.GradientBmp(400, 300), SampleFiles.GradientBmp(400, 300));
         Assert.Equal(SampleFiles.ToneWav(2.0), SampleFiles.ToneWav(2.0));
@@ -19,9 +19,10 @@ public class SampleFilesTests
     [Fact]
     public void NotesQuoteOsmiumsOwnTexts()
     {
-        string notes = SampleFiles.NotesText(200 << 10, "MIT License\nCopyright (c) 2026 Osmium contributors");
+        string notes = SampleFiles.NotesText(200 << 10, "MIT + NO CLAUDE License (MITNC-1.0)\nSPDX-License-Identifier: LicenseRef-MITNC-1.0\n\nCopyright (c) 2026 Osmium contributors");
         Assert.InRange(notes.Length, 200 << 10, (200 << 10) + 200);
         Assert.StartsWith("Osmium - notes written by the UI self-test\r\n", notes);
+        Assert.Contains("SPDX-License-Identifier: LicenseRef-MITNC-1.0\r\n", notes);
         Assert.Contains("Copyright (c) 2026 Osmium contributors\r\n", notes);
         Assert.Contains("* max: " + Core.Planning.Profile.Max.Description, notes);
         Assert.Contains("* Cluster / Cluster key: ", notes);
@@ -74,7 +75,7 @@ public class SampleFilesTests
         var dir = TestFolder.Create("osm-sample-");
         try
         {
-            var paths = SampleFiles.Write(dir, "MIT License");
+            var paths = SampleFiles.Write(dir, "MIT + NO CLAUDE License (MITNC-1.0)");
             Assert.Equal(4, paths.Count);
             Assert.All(paths, p => Assert.True(File.Exists(p), p));
 

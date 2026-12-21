@@ -1,7 +1,8 @@
 # Contributing to Osmium
 
 Thank you for helping. This page explains how to build and test Osmium, the rules every change follows and how to
-propose a change. Contributions are accepted under the MIT License, as described [at the end](#license-of-contributions).
+propose a change. Contributions are accepted under MITNC-1.0, Osmium's license, as described
+[at the end](#license-of-contributions).
 
 ## Before you start
 
@@ -156,9 +157,10 @@ Never edit these by hand: change the source, then regenerate. CI fails when they
 
 ## License of contributions
 
-Osmium is licensed under the [MIT License](LICENSE), and contributions are accepted under the same license
-("inbound = outbound"). By submitting a contribution, you agree that it is licensed under the MIT License and you
-confirm that you have the right to submit it. There is no contributor license agreement to sign. You keep the
+Osmium is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE): MIT terms for everyone except
+Anthropic, PBC and its affiliates. Contributions are accepted under the same license ("inbound = outbound"). By
+submitting a contribution, you agree that it is licensed under MITNC-1.0 and you confirm that you have the right to
+submit it. There is no contributor license agreement to sign. You keep the
 copyright in your contribution; the license names the copyright holders together as "Osmium contributors".
 
 Product names used here are the property of their respective owners (see the trademark notice in the

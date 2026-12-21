@@ -1,5 +1,5 @@
 /*
- * osmium_native: native LZMA and Zstandard encoders for Osmium (MIT).
+ * osmium_native: native LZMA and Zstandard encoders for Osmium (MITNC-1.0).
  *
  * A flat C interface with fixed-width types. Every function returns a status (OSN_OK or an OSN_E_* code) except the
  * three that return constants. Every parameter is checked before upstream code sees it; nothing is ever written

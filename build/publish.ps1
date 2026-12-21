@@ -92,7 +92,9 @@ if ($clashes.Count -gt 0) { throw "files that two publishes ship differently: $(
 Write-Host '== License files'
 # Every download carries Osmium's license, the third-party notices and the .NET runtime's own license and notices: the
 # CLI ships the runtime, and the native executables are compiled from it.
-Copy-Item LICENSE "$out/LICENSE.txt"
+# Setup's license page reads a text file as ANSI unless it starts with a UTF-8 byte order mark, and the license has
+# characters beyond ASCII: the folder's copy, which setup shows, gets the mark. The text stays the same.
+Set-Content "$out/LICENSE.txt" -Value (Get-Content LICENSE -Raw -Encoding utf8) -Encoding utf8BOM -NoNewline
 Copy-Item THIRD-PARTY-NOTICES.md "$out/THIRD-PARTY-NOTICES.txt"
 $packages = ((dotnet nuget locals global-packages --list) -replace '^global-packages:\s*', '').Trim()
 $runtimeConfig = Get-Content "$out/osmium.runtimeconfig.json" -Raw | ConvertFrom-Json

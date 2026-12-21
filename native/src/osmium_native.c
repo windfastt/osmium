@@ -1,5 +1,5 @@
 /*
- * osmium_native: the interface layer between Osmium and the upstream LZMA SDK and Zstandard encoders (MIT).
+ * osmium_native: the interface layer between Osmium and the upstream LZMA SDK and Zstandard encoders (MITNC-1.0).
  *
  * Every setting below is part of the encoder generation in generation.txt: changing one (mc, contentSizeFlag, the
  * LzFindPrepare call, a parameter check, the chunk handling) is a new generation and a new ABI number.

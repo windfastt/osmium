@@ -43,6 +43,18 @@ public partial class InstallerSyncTests
         Assert.Contains("any kept copies of files you changed after opening them from an archive?", iss, StringComparison.Ordinal);
     }
 
+    [Fact]
+    public void TheLicensePageReadsTheLicenseAsUtf8()
+    {
+        // Setup reads a plain-text license file as ANSI unless it starts with a UTF-8 byte order mark; the license has
+        // characters beyond ASCII. The page shows the program folder's copy, which the build writes with the mark.
+        Assert.Contains("\nLicenseFile={#SourceDir}\\LICENSE.txt\n", Script(), StringComparison.Ordinal);
+        string publish = RepoFile("build", "publish.ps1");
+        Assert.Contains("\nSet-Content \"$out/LICENSE.txt\" -Value (Get-Content LICENSE -Raw -Encoding utf8) "
+            + "-Encoding utf8BOM -NoNewline\n", publish, StringComparison.Ordinal);
+        Assert.DoesNotContain("Copy-Item LICENSE ", publish, StringComparison.Ordinal);
+    }
+
     /// <summary>The body of the [Code] function or procedure <paramref name="name"/>.</summary>
     private static string Body(string iss, string name)
     {

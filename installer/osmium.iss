@@ -61,7 +61,9 @@ OutputBaseFilename=Osmium-{#AppVersion}-win-{#Arch}-setup
 SetupIconFile=..\assets\osmium.ico
 UninstallDisplayIcon={app}\{#AppExe}
 UninstallDisplayName=Osmium
-LicenseFile=..\LICENSE
+; The program folder's copy of the license: build\publish.ps1 gives it the UTF-8 byte order mark without which setup
+; would read the text as ANSI.
+LicenseFile={#SourceDir}\LICENSE.txt
 ChangesAssociations=yes
 ChangesEnvironment=yes
 CloseApplications=force

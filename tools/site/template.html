@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <!-- The project keeps a low profile: please do not index. -->
 <meta name="robots" content="noindex, nofollow">
-<meta name="description" content="Osmium is an MIT-licensed file compressor for Windows that plans a compression pipeline for each kind of data.">
+<meta name="description" content="Osmium is a free file compressor for Windows that plans a compression pipeline for each kind of data.">
 <title>Osmium</title>
 <script>document.documentElement.classList.add("js");</script>
 <link rel="icon" href="{{FAVICON}}">
@@ -490,7 +490,7 @@ footer { padding-block: 44px 56px; border-top: 1px solid var(--line-soft); color
           <a class="btn btn-primary" href="https://github.com/windfastt/osmium/releases/latest">Download for Windows</a>
           <a class="btn btn-ghost" href="#bench">See the benchmarks</a>
         </div>
-        <p class="meta">Version {{VERSION}} · Windows 11, or Windows 10 version 1809 or later · {{PLATFORMS}} · MIT license, no warranty</p>
+        <p class="meta">Version {{VERSION}} · Windows 11, or Windows 10 version 1809 or later · {{PLATFORMS}} · {{LICENSE}} license, no warranty</p>
       </div>
 
 {{HERO}}
@@ -818,8 +818,10 @@ pwsh build/publish.ps1 -Arch x64</pre>
 <footer>
   <div class="wrap">
     <div class="legal">
-      <div><h4>License and warranty</h4><p>Osmium is free software under the <a href="https://github.com/windfastt/osmium/blob/main/LICENSE">MIT License</a>.
-        It is provided “as is”, without warranty of any kind, and its authors are not liable for any damages, including lost
+      <div><h4>License and warranty</h4><p>Osmium is licensed under the
+        <a href="https://github.com/windfastt/osmium/blob/main/LICENSE">MIT + NO CLAUDE License (MITNC-1.0)</a>: MIT terms for
+        everyone except Anthropic, PBC and its affiliates. Releases up to 0.1.1 remain under the MIT License. It is
+        provided “as is”, without warranty of any kind, and its authors are not liable for any damages, including lost
         data. Keep backups, and test archives with <code>osmium t</code> before you delete the originals.</p></div>
       <div><h4>Third-party software</h4><p>The downloads include third-party components under their own licenses, listed with
         their full license texts in <a href="https://github.com/windfastt/osmium/blob/main/THIRD-PARTY-NOTICES.md">THIRD-PARTY-NOTICES</a>.</p></div>
@@ -833,7 +835,7 @@ pwsh build/publish.ps1 -Arch x64</pre>
         The app sends nothing over the internet; it uses your local network only if you set up a cluster.</p></div>
     </div>
     <div class="foot">
-      <span>Osmium {{VERSION}} · MIT license</span>
+      <span>Osmium {{VERSION}} · {{LICENSE}} license</span>
       <nav aria-label="Project links">
         <a href="https://github.com/windfastt/osmium">Source</a>
         <a href="https://github.com/windfastt/osmium/blob/main/CHANGELOG.md">Changelog</a>

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Osmium is licensed under the MIT License (see `LICENSE`). Its own code — the Osmium CM context-mixing codec, all
+Osmium is licensed under the MIT + NO CLAUDE License, MITNC-1.0 (see `LICENSE`). Its own code — the Osmium CM context-mixing codec, all
 filters, the `.osa` container, the planner, the cluster protocol, the command-line tool and the Windows app — is
 original. Osmium CM uses techniques from the PAQ/lpaq family of compressors but contains no code from them.
 
@@ -723,8 +723,8 @@ section. Its third-party notices (which include xxHash) are the .NET runtime not
 
 Osmium's native encoders (`native/README.md`): `osmium_native-x64.dll` or `osmium_native-arm64.dll`, built by Osmium
 from the published upstream sources. A build that includes the library ships it beside the executables; without it,
-Osmium uses its built-in encoders. Osmium's interface layer (`native/src`) is under Osmium's MIT license; the library
-also contains the following code.
+Osmium uses its built-in encoders. Osmium's interface layer (`native/src`) is under Osmium's license, MITNC-1.0; the
+library also contains the following code.
 
 ### LZMA SDK 26.06 (`LzmaEnc.c`, `LzFind.c`, `LzFindMt.c`, `LzFindOpt.c`, `Threads.c`, `CpuArch.c`, `Alloc.c`)
 

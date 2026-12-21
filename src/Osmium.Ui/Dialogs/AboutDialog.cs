@@ -12,7 +12,7 @@ namespace Osmium.Ui.Dialogs;
 
 /// <summary>
 /// Version, engine fingerprint and licence: the 64-DIP app icon beside "Osmium" in Title, a spec line with the version
-/// and the engine's fingerprint, the licence wording of the app it replaces word for word, the project's link, and the
+/// and the engine's fingerprint, the licence in one line (MITNC-1.0 and what it means), the project's link, and the
 /// licence files shipped in the program folder (opened with the program Windows uses for them). <b>Copy</b> copies
 /// "Osmium &lt;version&gt; (engine &lt;fingerprint&gt;)". Close is the default.
 /// </summary>
@@ -21,8 +21,9 @@ public sealed class AboutDialog : ThemedDialog
 {
     public const string ProjectUrl = "https://github.com/windfastt/osmium";
 
-    /// <summary>The license wording, unchanged from the app it replaces.</summary>
-    public const string LicenseText = "MIT License — provided as is, without warranty of any kind.";
+    /// <summary>The license in one line: its name, whom it covers, and that Osmium comes without warranty.</summary>
+    public const string LicenseText =
+        "MITNC-1.0 (MIT terms for everyone except Anthropic, PBC and its affiliates) — provided as is, without warranty of any kind.";
 
     private readonly TextBlock _spec;
 

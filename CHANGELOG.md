@@ -344,7 +344,7 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   Archives with a CM2 or x86v2 block need Osmium 0.2.0 or later. Osmium 0.1.x refuses such an archive whole while it
   reads the file list, extracts nothing and says "Method 8 is not supported by this version of Osmium (archive made
   by a newer version?)." (71 for x86v2). Osmium CM stays unchanged, so existing archives decode as before.
-- `osmium license` prints the license and third-party notices; `osmium version` and the help text state the MIT
+- `osmium license` prints the license and third-party notices; `osmium version` and the help text state Osmium's
   license and that Osmium comes without warranty.
 - **`osmium salvage <archive> <destination>`** recovers what can be trusted from a damaged archive. It scans for
   intact frames without relying on the footer or the index, writes only files whose blocks and own hash verify (or,
@@ -379,6 +379,9 @@ version of its own, independent of the app version: 1.0 up to Osmium 0.1.x, 1.1 
   settings-editing tests.
 
 ### Changed
+- **License:** Osmium is now licensed under the MIT + NO CLAUDE License (MITNC-1.0, SPDX `LicenseRef-MITNC-1.0`):
+  MIT terms for everyone except Anthropic, PBC and its affiliates, to whom it grants no rights. Releases up to 0.1.1
+  remain under the MIT License.
 - **Zstandard 1.6.0 in the built-in codec (ZstdSharp 0.9.1).** It fixes CVE-2026-124851, through which a crafted
   `.zst` file or Zstandard entry in a ZIP file could put uninitialized memory or stale data into the extracted file.
   Zstandard blocks compressed with long-distance matching (which windows of 128 MiB and more turn on) get slightly

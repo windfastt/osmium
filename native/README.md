@@ -215,4 +215,4 @@ encoders* or the command line's `--encoders managed`, which the advisory names.
 
 The LZMA SDK is in the public domain (`DOC/lzma-sdk.txt`). Zstandard is dual-licensed under the BSD license and the
 GPLv2; Osmium uses it under the BSD license (`LICENSE` in the Zstandard archive). Both texts are reproduced in
-THIRD-PARTY-NOTICES.md. Osmium's own files here are MIT, like the rest of Osmium.
+THIRD-PARTY-NOTICES.md. Osmium's own files here are under MITNC-1.0, like the rest of Osmium.

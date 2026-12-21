@@ -99,6 +99,11 @@ def platforms(v):
     return PLATFORMS[v]
 
 
+def licence(v):
+    """The license a release's downloads carry: MIT up to 0.1.1, MITNC-1.0 from the next release on."""
+    return "MIT" if semver_key(v) <= semver_key("0.1.1") else "MITNC-1.0"
+
+
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?")
 
 
@@ -357,6 +362,7 @@ def build():
     v = version()
     return fill((SITE / "template.html").read_text(), {
         "{{FAVICON}}": FAVICON, "{{VERSION}}": html.escape(v), "{{PLATFORMS}}": html.escape(platforms(v)),
+        "{{LICENSE}}": html.escape(licence(v)),
         "{{SETTINGS_COUNT}}": html.escape(settings), "{{PARAMETER_COUNT}}": html.escape(parameters),
         "{{CONDITIONS}}": cond, "{{BENCH_DISCLAIMER}}": disclaimer, "{{HERO}}": hero, "{{GALLERY}}": gallery,
         "/*BENCH*/": data,

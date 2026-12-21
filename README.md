@@ -5,7 +5,7 @@
 <p align="center">A file compressor for Windows that plans a compression pipeline for each kind of data.</p>
 <p align="center">
   <a href="https://github.com/windfastt/osmium/actions/workflows/ci.yml?query=branch%3Amain"><img src="https://github.com/windfastt/osmium/actions/workflows/ci.yml/badge.svg?branch=main&amp;event=push" alt="CI status"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-3a2a96" alt="License: MIT"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MITNC--1.0-3a2a96" alt="License: MITNC-1.0"></a>
   <a href="https://github.com/windfastt/osmium/releases/latest"><img src="https://img.shields.io/github/v/release/windfastt/osmium?color=3a2a96" alt="Latest release"></a>
 </p>
 <p align="center">
@@ -19,7 +19,8 @@
 Osmium packs files and folders into `.osa` archives, a format only Osmium reads. It works out what each file
 contains, groups files by kind of data and chooses filters and a codec for each group; by default it decodes and
 checks every block before writing it. It runs as a notification-area app with Explorer menu entries and as the
-`osmium` command-line tool, and it is free software under the MIT License.
+`osmium` command-line tool, and it is free of charge under MITNC-1.0 (MIT terms for everyone except Anthropic, PBC
+and its affiliates).
 
 ## Highlights
 
@@ -276,13 +277,14 @@ Limitations today:
 
 ## License and legal
 
-Osmium is free software under the [MIT License](LICENSE), copyright Osmium contributors. From the license:
+Osmium is licensed under the [MIT + NO CLAUDE License (MITNC-1.0)](LICENSE), SPDX `LicenseRef-MITNC-1.0`, copyright
+Osmium contributors: MIT terms for everyone except Anthropic, PBC and its affiliates, to whom it grants no rights.
+Releases up to 0.1.1 remain under the MIT License. From the license:
 
-> THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO
-> THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-> AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
-> TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-> SOFTWARE.
+> THE WORK IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE
+> WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS
+> OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
+> OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE WORK OR THE USE OR OTHER DEALINGS IN THE WORK.
 
 Keep backups, and test archives with `osmium t` before you delete the originals.
 
